@@ -6,7 +6,7 @@ arguments = ``{"code": "<脚本源码>", "language": "python" | "r" | …, "time
 
 路由的三条硬纪律（§7.4「无匹配执行器显式失败，不静默换语言」）：
 
-1. 别名归一（python3 / py → python、rscript → r、北太天元 → baltamatica）；
+1. 别名归一（python3 / py → python、rscript → r）；
 2. 语言认得但本部署没启用 / 尚无执行器 / 运行时没装 → ``failed`` + 可行动文案
    （列出当前真的能跑的语言），**绝不**悄悄改用别的语言跑；
 3. 认不出的语言名 → ``[E210]`` 参数错误（观察，可修复）。
@@ -17,7 +17,7 @@ arguments = ``{"code": "<脚本源码>", "language": "python" | "r" | …, "time
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from omm_agent_core import ToolResult
@@ -26,9 +26,11 @@ from omm_agent_core.ports import ArtifactStore
 from .registry import ToolCallContext, ToolSpec
 from .runners import (
     LANGUAGE_SPECS,
+    OUTPUT_LIMIT,
     PLANNED_LANGUAGES,
     LanguageProbe,
     SubprocessRunner,
+    capped_timeout,
     describe_available,
     normalize_language,
 )
@@ -49,7 +51,8 @@ class CodeRunSandbox:
     ``executables`` 按语言指定可执行文件（测试注入替身、ExecutorProfile 指定解释器）。
     启用但运行时没装的语言留在表里——调用时显式失败并说明装什么，探测时报
     ``available=False``，好让 §13.3 的能力路由和 §7.4 的 ``IMPLEMENTATION_LANGUAGES``
-    解锁都以真实探测为准。
+    解锁都以真实探测为准。``timeout_s`` / ``output_limit`` / ``should_stop`` 原样交给每种
+    语言的执行核（``None`` = 不限时 / 不截断）。
     """
 
     TOOL_NAME = CODE_RUN_TOOL_NAME
@@ -58,11 +61,13 @@ class CodeRunSandbox:
         self,
         workspace: TaskWorkspace,
         *,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = 60.0,
         store: ArtifactStore | None = None,
         languages: Sequence[str] | None = None,
         executables: Mapping[str, str] | None = None,
         default_language: str = DEFAULT_LANGUAGE,
+        output_limit: int | None = OUTPUT_LIMIT,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self._workspace = workspace
         self.timeout_s = timeout_s
@@ -89,6 +94,8 @@ class CodeRunSandbox:
                 executable=overrides.get(language),
                 timeout_s=timeout_s,
                 store=store,
+                output_limit=output_limit,
+                should_stop=should_stop,
             )
         if self.default_language not in self._runners:
             raise ValueError(
@@ -129,7 +136,7 @@ class CodeRunSandbox:
             handler=self._handle,
             risk="high",
             # 与 python_run 同理：真正的杀进程在执行核里，调用器的线程守卫只是后手。
-            timeout_s=self.timeout_s + 10.0,
+            timeout_s=None if self.timeout_s is None else self.timeout_s + 10.0,
             required_args=("code",),
             tier="execute",
         )
@@ -145,7 +152,7 @@ class CodeRunSandbox:
         if runner is None:
             return ToolResult(status="failed", error=self._routing_error(language, raw_language))
 
-        timeout_s = min(float(arguments.get("timeout_s", self.timeout_s)), self.timeout_s)
+        timeout_s = capped_timeout(arguments.get("timeout_s"), self.timeout_s)
         result = runner.run(code, ctx, timeout_s)
         output = dict(result.output)
         output["language"] = language

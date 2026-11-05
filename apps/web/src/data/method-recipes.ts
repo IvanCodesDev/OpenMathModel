@@ -4,7 +4,7 @@ export type MethodRecipe = {
   code: {
     python: string;
     r: string;
-    /** MATLAB 语法，绝大多数片段在 Octave 下同样可运行；不兼容处已在注释中标注。 */
+    /** MATLAB 代码示例。 */
     matlab: string;
   };
 };
@@ -14,7 +14,7 @@ export type RecipeLanguage = keyof MethodRecipe["code"];
 export const RECIPE_LANGUAGES: { id: RecipeLanguage; label: string }[] = [
   { id: "python", label: "Python" },
   { id: "r", label: "R" },
-  { id: "matlab", label: "MATLAB / Octave" },
+  { id: "matlab", label: "MATLAB" },
 ];
 
 /** 按方法 id 关联 method-library.ts 中的条目。 */
@@ -24,7 +24,7 @@ export const methodRecipes: Record<string, MethodRecipe> = {
     code: {
       python: "import pandas as pd\nfrom sklearn.experimental import enable_iterative_imputer  # noqa: F401\nfrom sklearn.impute import IterativeImputer\n\nq1, q3 = df[col].quantile([.25, .75])\niqr = q3 - q1\ndf['is_outlier'] = (df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)\nimputer = IterativeImputer(random_state=42)\ndf[num_cols] = imputer.fit_transform(df[num_cols])",
       r: "library(mice)\n\nq <- quantile(df[[col]], c(.25, .75), na.rm = TRUE)\niqr <- q[2] - q[1]\ndf$is_outlier <- df[[col]] < q[1] - 1.5 * iqr | df[[col]] > q[2] + 1.5 * iqr\n\nimp <- mice(df[num_cols], m = 5, method = \"pmm\", seed = 42, printFlag = FALSE)\ndf[num_cols] <- complete(imp, 1)",
-      matlab: "q = quantile(T.(col), [0.25 0.75]);\niqr_v = q(2) - q(1);\nT.is_outlier = T.(col) < q(1) - 1.5*iqr_v | T.(col) > q(2) + 1.5*iqr_v;\n\n% Octave 无 fillmissing，改用 inpaint/手工中位数填补\nX = T{:, num_cols};\nfor j = 1:size(X, 2)\n    m = isnan(X(:, j));\n    X(m, j) = median(X(~m, j));\nend\nT{:, num_cols} = X;",
+      matlab: "q = quantile(T.(col), [0.25 0.75]);\niqr_v = q(2) - q(1);\nT.is_outlier = T.(col) < q(1) - 1.5*iqr_v | T.(col) > q(2) + 1.5*iqr_v;\n\n% 按列使用中位数填补缺失值\nX = T{:, num_cols};\nfor j = 1:size(X, 2)\n    m = isnan(X(:, j));\n    X(m, j) = median(X(~m, j));\nend\nT{:, num_cols} = X;",
     },
   },
   "interpolation-fitting": {

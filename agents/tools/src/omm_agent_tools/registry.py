@@ -43,7 +43,9 @@ class ToolSpec:
     description: str
     handler: ToolHandler
     risk: str = "low"  # "low" | "medium" | "high"
-    timeout_s: float = 30.0
+    #: Invoker thread-join guard; ``None`` waits for the handler (subprocess tools
+    #: configured without a time limit end their own process tree).
+    timeout_s: float | None = 30.0
     #: Names of required argument keys; validated before the handler runs.
     required_args: tuple[str, ...] = ()
     #: Permission tier this tool demands from its caller (§4.3).

@@ -64,7 +64,7 @@ test("fence language aliases normalise to one id and a display label", () => {
   assert.deepEqual(codeLanguage("py"), { id: "python", label: "Python" });
   assert.deepEqual(codeLanguage("Sh"), { id: "bash", label: "Bash" });
   assert.deepEqual(codeLanguage("tex"), { id: "latex", label: "LaTeX" });
-  assert.deepEqual(codeLanguage("octave"), { id: "matlab", label: "Octave" }, "同一语法、各自的显示名");
+  assert.deepEqual(codeLanguage("matlab"), { id: "matlab", label: "MATLAB" });
   assert.deepEqual(codeLanguage("html"), { id: "xml", label: "HTML" });
   assert.deepEqual(codeLanguage("c++"), { id: "cpp", label: "C++" });
   assert.deepEqual(codeLanguage("txt"), { id: "plaintext", label: "Text" }, "纯文本：有标签、不高亮");

@@ -48,7 +48,9 @@ class Settings(BaseSettings):
     # 实验代码的隔离工作区根（每个 run 一个子目录）与单次执行时限。
     # 工作区是执行暂存；产物文件通过 ArtifactStore 端口进内容寻址存储。
     workspaces_dir: Path = SERVICE_ROOT / "data" / "workspaces"
-    experiment_timeout_seconds: float = 120.0
+    # 单次沙盒运行的时限（秒）：默认不限（2026-10-14 拍板），卡死的脚本靠取消任务杀掉；
+    # 给正数恢复硬时限，0 / 负数同样视为不限。
+    experiment_timeout_seconds: float | None = None
     # 上传大小上限（字节）；对象存储直传落地前的临时护栏
     artifact_max_bytes: int = 50 * 1024 * 1024
     # 正文抽取上限（字节）：比上传上限更严，超过的附件只保留原文件不抽正文，

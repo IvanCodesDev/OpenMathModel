@@ -73,7 +73,6 @@ const CODE_LANGUAGE_TABLE: ReadonlyArray<readonly [string, string, string]> = [
   ["r rlang", "r", "R"],
   ["julia jl", "julia", "Julia"],
   ["matlab m", "matlab", "MATLAB"],
-  ["octave", "matlab", "Octave"],
   ["scilab sci", "scilab", "Scilab"],
   ["mathematica wolfram wl mma", "mathematica", "Mathematica"],
   ["maxima", "maxima", "Maxima"],

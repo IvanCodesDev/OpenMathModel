@@ -3,11 +3,13 @@
 统一执行契约（§7.4，语言中立）：脚本落到 ``steps/<step_id>/<main.ext>``、子进程
 cwd = 工作区根、环境白名单、超时杀进程、stdout / stderr 截断、新建或改写的文件
 按后缀归类采集为产物；指标协议同样语言中立——脚本自己打印 ``OMM_METRICS_JSON: {...}``
-行 / 落 ``metrics.json``，执行核不解析（那是执行体与节点的事）。
+行 / 落 ``metrics.json``，执行核不解析（那是执行体与节点的事）。超时与截断都可由装配方
+关掉（``timeout_s=None`` / ``output_limit=None``）；不限时的部署要给 ``should_stop``，
+任务取消时由它把正在跑的脚本连同子进程一起杀掉。
 
 每语言一个 :class:`LanguageSpec`（启动命令、脚本名、可执行文件候选、额外需要
 透传的环境变量、版本 / 包探测），共用同一个 :class:`SubprocessRunner` 执行核。
-本刀落地 Python 与 R；MATLAB / Octave / 北太天元 只登记为「已知语言、尚无执行器」，
+本刀落地 Python 与 R；MATLAB 只登记为「已知语言、尚无执行器」，
 路由到它们**显式失败、不静默换语言**（§7.4 硬约束）。
 
 沙箱边界与 python_runner 相同（Tier0，§7.2）：进程级隔离，网络与孙进程未拦截，
@@ -32,7 +34,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,7 @@ __all__ = [
     "SubprocessRunner",
     "artifact_kind",
     "base_sandbox_env",
+    "capped_timeout",
     "clear_probe_cache",
     "clip_output",
     "describe_available",
@@ -121,16 +124,14 @@ KIND_BY_SUFFIX: Mapping[str, str] = {
 LANGUAGE_ALIASES: Mapping[str, str] = {
     "python": "python", "python3": "python", "py": "python", "cpython": "python",
     "r": "r", "rscript": "r", "r language": "r", "r 语言": "r",
-    "matlab": "matlab", "octave": "octave", "gnu octave": "octave",
-    "julia": "julia", "baltamatica": "baltamatica", "北太天元": "baltamatica",
+    "matlab": "matlab",
+    "julia": "julia",
 }
 
 #: §7.4 v3.42 拍板的后续语言：已登记、本刀无执行器。路由到它们时错误文案说清
 #: 「尚无执行器」而不是「未知语言」，好让方案阶段的 G1 确认与执行阶段的失败对得上。
 PLANNED_LANGUAGES: Mapping[str, str] = {
     "matlab": "MATLAB（仅本地，随本地执行代理切片 ②）",
-    "octave": "Octave（随 MATLAB 同批，CI 替身）",
-    "baltamatica": "北太天元（复用 MATLAB 微技能兼容子集）",
     "julia": "Julia（未列入 v3.42 拍板范围）",
 }
 
@@ -529,16 +530,38 @@ def probe_language(
 
 @dataclass(frozen=True)
 class CompletedRun:
-    """一次子进程运行的事实：超时时 returncode 为 None、stdout / stderr 为被杀前的部分输出。"""
+    """一次子进程运行的事实。
+
+    超时或被叫停时 returncode 为 None，stdout / stderr 为被杀前的部分输出。
+    """
 
     returncode: int | None
     stdout: str
     stderr: str
     timed_out: bool
+    stopped: bool = False
 
 
 #: 杀掉进程树后再收管道的宽限：正常情况瞬时；只有被杀漏的孤儿还握着管道才会等满。
 _DRAIN_AFTER_KILL_S = 5.0
+
+#: 给了 ``should_stop`` 时多久问它一次：任务取消到脚本被杀最多差这么久。
+_STOP_POLL_S = 1.0
+
+
+def _stop_requested(should_stop: Callable[[], bool]) -> bool:
+    try:
+        return bool(should_stop())
+    except Exception:  # noqa: BLE001 - 问不到就当没叫停，绝不因探针故障杀掉正常运行
+        return False
+
+
+def capped_timeout(requested: Any, ceiling: float | None) -> float | None:
+    """调用方请求的时限与装配上限取小；``None`` 表示不限时（两边都没给就不限）。"""
+    if requested is None:
+        return ceiling
+    value = float(requested)
+    return value if ceiling is None else min(value, ceiling)
 
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -569,12 +592,19 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
 
 
 def run_process_tree(
-    command: Sequence[str], *, cwd: str, env: Mapping[str, str], timeout_s: float
+    command: Sequence[str],
+    *,
+    cwd: str,
+    env: Mapping[str, str],
+    timeout_s: float | None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> CompletedRun:
     """``subprocess.run(capture_output, timeout)`` 的进程树安全版。
 
     超时 → 杀整棵树 → 再收一次管道拿部分输出（``communicate`` 超时后输出不丢，
     杀完再调一次就能取回）。收管道也设宽限，孤儿握管道不至于挂死工具线程。
+    ``timeout_s=None`` 不限时；``should_stop`` 给了就每 ``_STOP_POLL_S`` 秒问一次，
+    返回真同样杀整棵树（``stopped=True``）。
     """
     popen_kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
@@ -607,10 +637,25 @@ def run_process_tree(
         reader.start()
 
     timed_out = False
-    try:
-        proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    stopped = False
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    while True:
+        wait_s = _STOP_POLL_S if should_stop is not None else None
+        if deadline is not None:
+            remaining = max(deadline - time.monotonic(), 0.0)
+            wait_s = remaining if wait_s is None else min(wait_s, remaining)
+        try:
+            proc.wait(timeout=wait_s)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if deadline is not None and time.monotonic() >= deadline:
+            timed_out = True
+            break
+        if should_stop is not None and _stop_requested(should_stop):
+            stopped = True
+            break
+    if timed_out or stopped:
         _kill_process_tree(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=_DRAIN_AFTER_KILL_S)
@@ -623,10 +668,11 @@ def run_process_tree(
     # The daemon reader owns the handle and will close naturally at EOF.
 
     return CompletedRun(
-        returncode=None if timed_out else proc.returncode,
+        returncode=None if timed_out or stopped else proc.returncode,
         stdout="".join(stdout_chunks),
         stderr="".join(stderr_chunks),
         timed_out=timed_out,
+        stopped=stopped,
     )
 
 
@@ -667,8 +713,9 @@ def _written_paths(
     return {key: paths for key, paths in written.items() if paths}
 
 
-def clip_output(text: str, limit: int = OUTPUT_LIMIT) -> str:
-    if len(text) > limit:
+def clip_output(text: str, limit: int | None = OUTPUT_LIMIT) -> str:
+    """保头截断（``None`` = 原样返回）。"""
+    if limit is not None and len(text) > limit:
         return text[:limit] + f"\n...(+{len(text) - limit} chars truncated)"
     return text
 
@@ -682,6 +729,9 @@ class SubprocessRunner:
     （脚本本身不算产物）、扫全工作区（代码可在根下任意位置建文件）。快照记每个文件的
     大小与修改时间，新建和改写都算本次产物：回退重做那一轮重写上一轮同名的图 / 结果表，
     只认新建就采集不到。
+
+    ``timeout_s`` / ``output_limit`` 为 ``None`` 即不限时、不截断；``should_stop`` 返回真时
+    正在跑的脚本连同子进程被杀掉，这次运行按失败返回。
     """
 
     def __init__(
@@ -690,14 +740,18 @@ class SubprocessRunner:
         workspace: TaskWorkspace,
         *,
         executable: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = 60.0,
         store: ArtifactStore | None = None,
+        output_limit: int | None = OUTPUT_LIMIT,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self.spec = spec
         self._workspace = workspace
         self._store = store or WorkspaceArtifactStore(workspace)
         self._executable_override = executable
         self.timeout_s = timeout_s
+        self.output_limit = output_limit
+        self._should_stop = should_stop
 
     @property
     def language(self) -> str:
@@ -717,8 +771,8 @@ class SubprocessRunner:
     ) -> ToolResult:
         """运行一段代码；输出 dict = exit_code / stdout / stderr / files[/ skipped_files]，
         另有本次新建 / 改写 / 删掉的工作区相对路径（created_files / modified_files /
-        deleted_files，空的不列；超时的运行也报，它写下的文件同样留在工作区）。"""
-        limit = self.timeout_s if timeout_s is None else min(float(timeout_s), self.timeout_s)
+        deleted_files，空的不列；超时或被叫停的运行也报，它写下的文件同样留在工作区）。"""
+        limit = capped_timeout(timeout_s, self.timeout_s)
         executable = self.resolve_executable()
         if executable is None:
             probe = self.probe()
@@ -740,25 +794,34 @@ class SubprocessRunner:
             cwd=str(scan_root),
             env=runner_env(self.spec),
             timeout_s=limit,
+            should_stop=self._should_stop,
         )
         after = _file_states(scan_root)
         written = _written_paths(scan_root, before, after)
+        streams = {
+            "stdout": clip_output(completed.stdout, self.output_limit),
+            "stderr": clip_output(completed.stderr, self.output_limit),
+            # Explicit receipt: absence of changed-file fields in older runners
+            # is not proof that a diagnostic left the accepted results intact.
+            "workspace_unchanged": before == after,
+        }
         if completed.timed_out:
             return ToolResult(
                 status="timeout",
                 error=f"{self.spec.label} run exceeded {limit}s and was killed",
-                output={
-                    "stdout": clip_output(completed.stdout),
-                    "stderr": clip_output(completed.stderr),
-                    **written,
-                },
+                output={**streams, **written},
+            )
+        if completed.stopped:
+            return ToolResult(
+                status="failed",
+                error=f"任务已取消：{self.spec.label} 运行被中止，整棵进程树已结束",
+                output={**streams, **written},
             )
 
         artifacts, skipped = self._collect_artifacts(before, after, ctx)
         output: dict[str, Any] = {
             "exit_code": completed.returncode,
-            "stdout": clip_output(completed.stdout),
-            "stderr": clip_output(completed.stderr),
+            **streams,
             "files": [ref.uri for ref in artifacts],
             **written,
         }

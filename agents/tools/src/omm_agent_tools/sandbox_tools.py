@@ -46,6 +46,7 @@ WS_READ_MAX_CHARS = 20_000
 
 #: ws_read 缺省一段的长度：模型经内环读文件，loops 层把整段观察 JSON 截在 4000 字符，
 #: 一段连同元数据与 JSON 转义要装得下，``next_offset`` 才对得上模型真看到的位置。
+#: 装配方关掉观察截断时两个数都传 ``None``：缺省读到文件末尾、``limit`` 不封顶。
 WS_READ_DEFAULT_CHARS = 3_000
 
 #: env_probe 探测的第三方包候选：与实验提示词的 import 白名单同一来源口径
@@ -135,7 +136,7 @@ def _ws_list(workspace: TaskWorkspace):
     return handler
 
 
-def _non_negative_int(arguments: Mapping[str, Any], key: str, default: int) -> int:
+def _non_negative_int(arguments: Mapping[str, Any], key: str, default: int | None) -> int | None:
     raw = arguments.get(key)
     if raw is None or raw == "":
         return default
@@ -148,17 +149,20 @@ def _non_negative_int(arguments: Mapping[str, Any], key: str, default: int) -> i
     return value
 
 
-def _ws_read(workspace: TaskWorkspace):
+def _ws_read(
+    workspace: TaskWorkspace, default_chars: int | None, max_chars: int | None
+) -> ToolHandler:
     """按字符分段读：``offset`` 起读至多 ``limit`` 字符；没读完给 ``next_offset`` 续读。
 
     元数据排在 ``text`` 之前：观察被下游截断时丢的也只是正文尾巴，续读位置不丢。
+    ``default_chars`` 是没给 ``limit`` 时的段长、``max_chars`` 是段长封顶，``None`` 即不设。
     """
 
     def handler(arguments: dict[str, Any], _ctx: ToolCallContext) -> ToolResult:
         path = str(arguments.get("path") or "")
         try:
-            offset = _non_negative_int(arguments, "offset", 0)
-            limit = _non_negative_int(arguments, "limit", WS_READ_DEFAULT_CHARS)
+            offset = _non_negative_int(arguments, "offset", 0) or 0
+            limit = _non_negative_int(arguments, "limit", default_chars)
         except ValueError as exc:
             return ToolResult(status="failed", error=str(exc))
         try:
@@ -177,7 +181,10 @@ def _ws_read(workspace: TaskWorkspace):
                 status="failed",
                 error=f"offset={offset} 超出文件长度（{path} 共 {len(text)} 字符）",
             )
-        chunk = text[offset : offset + min(max(limit, 1), WS_READ_MAX_CHARS)]
+        size = None if limit is None else max(limit, 1)
+        if max_chars is not None:
+            size = max_chars if size is None else min(size, max_chars)
+        chunk = text[offset:] if size is None else text[offset : offset + size]
         end = offset + len(chunk)
         truncated = end < len(text)
         return ToolResult(
@@ -221,7 +228,11 @@ def _env_probe(probes: ProbeSource | None) -> ToolHandler:
 
 
 def sandbox_workspace_specs(
-    workspace: TaskWorkspace, probes: ProbeSource | None = None
+    workspace: TaskWorkspace,
+    probes: ProbeSource | None = None,
+    *,
+    read_chars: int | None = WS_READ_DEFAULT_CHARS,
+    max_read_chars: int | None = WS_READ_MAX_CHARS,
 ) -> list[ToolSpec]:
     """沙盒 Agent 工具集中除执行工具外的四件（执行工具 = ``python_run`` 与 / 或
     ``code_run``，由装配方一并注册；``python_run`` 保留为过渡别名，事件与预算
@@ -229,8 +240,17 @@ def sandbox_workspace_specs(
 
     ``probes`` 让 env_probe 报装配方真正启用的语言（传 ``code_run.probes``：含
     注入的可执行文件路径）；不传就按各语言缺省候选探测。探测惰性发生在第一次
-    env_probe 调用、进程内缓存，注册本身不起子进程。
+    env_probe 调用、进程内缓存，注册本身不起子进程。``read_chars`` / ``max_read_chars``
+    是 ws_read 的缺省段长与段长封顶（``None`` = 读到文件末尾 / 不封顶）。
     """
+    if read_chars is None and max_read_chars is None:
+        read_text = "从 offset（缺省 0）起读到文件末尾（给 limit 则只读这么多字符）"
+    else:
+        read_text = (
+            f"从 offset（缺省 0）起读 limit 字符（缺省 "
+            f"{read_chars if read_chars is not None else '读到文件末尾'}"
+            f"{f'、至多 {max_read_chars}' if max_read_chars is not None else ''}）"
+        )
     return [
         ToolSpec(
             name="ws_list",
@@ -243,11 +263,10 @@ def sandbox_workspace_specs(
         ToolSpec(
             name="ws_read",
             description=(
-                f"读取工作区内的 UTF-8 文本文件：从 offset（缺省 0）起读 limit 字符（缺省 "
-                f"{WS_READ_DEFAULT_CHARS}、至多 {WS_READ_MAX_CHARS}）；"
+                f"读取工作区内的 UTF-8 文本文件：{read_text}；"
                 "没读完时 truncated=true 并给 next_offset，带它续读；只读。"
             ),
-            handler=_ws_read(workspace),
+            handler=_ws_read(workspace, read_chars, max_read_chars),
             risk="low",
             timeout_s=15.0,
             required_args=("path",),

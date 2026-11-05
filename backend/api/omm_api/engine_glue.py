@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -54,6 +55,7 @@ from omm_agent_harness import (
     BudgetGovernor,
     NodeBudget,
     RunBudget,
+    SandboxLimits,
     SubagentSupervisor,
     is_unlimited,
 )
@@ -96,7 +98,7 @@ from omm_contracts import (
 )
 
 from . import approval_feedback, code_identity
-from .blobstore import ArtifactBlobStore, LocalContentStore
+from .blobstore import ArtifactBlobStore, LocalContentStore, local_content_digest
 from .config import Settings, get_settings
 from .errors import ApiError
 from .events import append_event, lock_run
@@ -118,6 +120,7 @@ from .reload_guard import RECOMMENDED_COMMAND, RECOMMENDED_FLAGS, current_reload
 from .serialize import iso_z, utcnow
 from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS
 from .usage import budget_exhausted, is_free_endpoint, record_usage
+from .workbook_input import stage_workbook
 from .workflow import NODE_COMPLETED, STAGE_LABELS, STAGES
 
 logger = logging.getLogger("omm.engine")
@@ -606,19 +609,111 @@ def _env_limit(name: str) -> int | float:
     return value if value > 0 else UNLIMITED
 
 
+def _sandbox_limits_from_env() -> SandboxLimits:
+    """沙盒执行体的配额：**默认全不设限**，环境变量给正整数才恢复对应的硬停。
+
+    2026-10-14 IvanCodesDev 拍板去掉沙盒上限：此前沙盒阶段的失败 8 次里 7 次是次数 / 回合
+    配额（一波 8 回合用完一次没运行、6 次运行用完），而不是任务真的做不出来。不设限时一个
+    沙盒阶段只在验收通过、内环结构违约 / 无进展 / 工具连败（E120 / E331 / E332）或任务取消
+    时结束；审稿轮次、R1 结构修复与产物采集上限照旧。
+
+    - ``OMM_SANDBOX_MAX_RUNS``：每个沙盒阶段（清洗 / 实验 / 检验 / 补图）的运行次数，给了就
+      四个阶段同一个数（§4.7 的 6 / 6 / 4 / 3 只在不注入的 worker 与评测里生效）；
+    - ``OMM_SANDBOX_MAX_WAVES`` / ``OMM_SANDBOX_TURNS_PER_WAVE``：断言修复波次与每波回合；
+    - ``OMM_SANDBOX_OBSERVATION_CHARS``：模型每次看到的工具结果长度。不限时 ws_read 一次读到
+      文件末尾、失败运行的 stderr / stdout 与修复反馈里的上一版代码给全文。
+
+    单次运行时限（``OMM_EXPERIMENT_TIMEOUT_SECONDS``）与 stdout / stderr 采集长度
+    （``OMM_SANDBOX_OUTPUT_CHARS``）在工具装配处（:func:`_build_tool_invoker`）。
+    """
+    return SandboxLimits(
+        max_runs=_env_limit("OMM_SANDBOX_MAX_RUNS"),
+        max_waves=_env_limit("OMM_SANDBOX_MAX_WAVES"),
+        max_turns_per_wave=_env_limit("OMM_SANDBOX_TURNS_PER_WAVE"),
+        max_observation_chars=_env_limit("OMM_SANDBOX_OBSERVATION_CHARS"),
+    )
+
+
+def _sandbox_output_limit() -> int | None:
+    """沙盒 stdout / stderr 的采集长度：默认不截断（None），
+    ``OMM_SANDBOX_OUTPUT_CHARS`` 给正整数恢复。"""
+    limit = _env_limit("OMM_SANDBOX_OUTPUT_CHARS")
+    return None if is_unlimited(limit) else int(limit)
+
+
+def _sandbox_timeout(settings: Settings) -> float | None:
+    """单次沙盒运行的时限：默认不限（None），``OMM_EXPERIMENT_TIMEOUT_SECONDS`` 给正数恢复。
+
+    不限时卡死的脚本靠取消任务结束：工具装配时把取消探针交给执行核，取消后最多一秒内
+    杀掉整棵进程树（:class:`_RunCancelProbe`）。
+    """
+    value = settings.experiment_timeout_seconds
+    return value if value is not None and value > 0 else None
+
+
+#: 取消探针两次查库的最小间隔：执行核跑脚本时每秒问一次，内环每次模型调用前问一次。
+_CANCEL_PROBE_INTERVAL_S = 1.0
+
+
+class _RunCancelProbe:
+    """任务取消探针：另借一条连接查 ``task_runs.status`` 是不是 CANCELLED。
+
+    节点在 RunnerThread 的会话里执行，取消由请求线程在另一个会话里落定（:func:`cancel_run`）；
+    探针又是从工具线程与沙盒执行体里调用的，不能借推进线程的会话，所以每次另借一条连接只读
+    这一列。查到取消后一直返回真；查库出错或查不到这条运行一律当作没取消——绝不因探针故障
+    杀掉正常运行；间隔内的重复询问直接复用上一次的结论。
+    """
+
+    def __init__(
+        self,
+        bind: Any,
+        run_id: str,
+        *,
+        interval_s: float = _CANCEL_PROBE_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._bind = bind
+        self._run_id = run_id
+        self._interval = interval_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._checked_at: float | None = None
+        self._cancelled = False
+
+    def __call__(self) -> bool:
+        with self._lock:
+            if self._cancelled:
+                return True
+            now = self._clock()
+            if self._checked_at is not None and now - self._checked_at < self._interval:
+                return False
+            self._checked_at = now
+            try:
+                with self._bind.connect() as connection:
+                    status = connection.execute(
+                        select(TaskRunRow.status).where(TaskRunRow.id == self._run_id)
+                    ).scalar_one_or_none()
+            except Exception:  # noqa: BLE001 - 探针故障绝不当作取消
+                logger.warning("run %s: cancel probe query failed", self._run_id, exc_info=True)
+                return False
+            self._cancelled = status == TaskRunStatus.CANCELLED.value
+            return self._cancelled
+
+
 def _scaled_limit(limit: int | float, quota_multiple: int) -> int | float:
     """无上限乘几份还是无上限；有限额度按修订轮数追加（ADR-0013 §3.1）。"""
     return limit if is_unlimited(limit) else limit * quota_multiple
 
 
 def _run_budget_from_env(quota_multiple: int = 1) -> RunBudget:
-    """运行级预算：默认四项全不设限，环境变量给正整数才恢复对应的硬停。
+    """运行级预算：模型调用次数始终不限，其余资源预算默认不限。
 
     ``quota_multiple`` 是修订回合的配额份数（ADR-0013 §3.1）。
     """
     return RunBudget(
         max_total_tokens=_scaled_limit(_env_limit("OMM_RUN_MAX_TOKENS"), quota_multiple),
-        max_llm_calls=_scaled_limit(_env_limit("OMM_RUN_MAX_LLM_CALLS"), quota_multiple),
+        # 2026-10-24：不再因调用次数中断建模；旧环境变量与请求额度均不启用硬停。
+        max_llm_calls=UNLIMITED,
         max_sandbox_runs=_scaled_limit(
             _env_limit("OMM_RUN_MAX_SANDBOX_RUNS"), quota_multiple
         ),
@@ -650,8 +745,8 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
     """账本从事件重建：llm_call 事件累计次数与 tokens（按 prompt 归属节点），
     python_run 工具审计累计沙箱次数。数据源与断点续写同为 run.log（事件即账本）。
 
-    每发起一轮修订就把 run/node 两级上限各追加一份（ADR-0013 §3.1）：账本是
-    全 run 累计的，不追加的话第二轮做到一半必然撞上首轮的额度而硬停。
+    每发起一轮修订就把环境变量配置的 run/node 两级有限上限各追加一份
+    （ADR-0013 §3.1）；模型调用次数始终不限，账本仍记录实际用量。
     """
     quota_multiple = 1 + revision_rounds(session, run.id)
     node_budget = NodeBudget(
@@ -720,6 +815,8 @@ _FAILURE_CLASS_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 #: 载荷里带独立 ``error_code`` 的失败直接按码归类（先于文案规则）。
 _FAILURE_CLASS_BY_CODE: dict[str, str] = {
+    # A billing failure requires a change to the external account or endpoint.
+    ErrorCode.LLM_PROVIDER_QUOTA.value: "TOOL_ENV",
     # 读题准入门：题面不全是输入缺陷，不是代码缺陷
     ErrorCode.INPUT_INSUFFICIENT.value: "DATA_DEFECT",
 }
@@ -775,7 +872,7 @@ def _budget_stop_message(error: AgentError) -> str:
     )
     return (
         f"{error}。{used}。资源预算默认不设上限，出现这条说明本机显式配置了额度："
-        "调高或删除对应环境变量（OMM_RUN_MAX_TOKENS / OMM_RUN_MAX_LLM_CALLS / "
+        "调高或删除对应环境变量（OMM_RUN_MAX_TOKENS / "
         "OMM_RUN_MAX_SANDBOX_RUNS / OMM_NODE_MAX_TOKENS，置 0 即关闭该项）后重启 API "
         "再重试，或取消任务。"
     )
@@ -1155,6 +1252,11 @@ def _llm_wiring_impl(
         # 提议人子代理在会话里并行调用知识库工具，record_external 经 _ProjectingSink
         # 写的是同一个 Session，不串行就会和过程事件 / 记账互相踩。
         "control_lock": control_lock,
+        # 沙盒配额：运行次数 / 波次 / 每波回合 / 观察长度，默认全不设限（2026-10-14 拍板）
+        "sandbox_limits": _sandbox_limits_from_env(),
+        # 任务取消探针：沙盒执行体取消后不再调模型、不再开新波；同一个探针装进沙盒工具，
+        # 正在跑的脚本连同子进程被杀掉（open_engine → _build_tool_invoker）
+        "run_cancelled": _RunCancelProbe(session.get_bind().engine, run.id),
     }
     return port, overrides, extras
 
@@ -1961,60 +2063,62 @@ def _build_engine(
     return engine, services, sink
 
 
-#: 附件数据下发：单运行至多 5 个 CSV、单文件 ≤10MB（画像判读用，超限不下发）。
 _TABLE_FILE_LIMIT = 5
 _TABLE_BYTES_LIMIT = 10 * 1024 * 1024
 
 
 def _stage_attachment_tables(
     session: Session, run: TaskRunRow, workspace: TaskWorkspace
-) -> None:
-    """把运行附件里的 CSV 数据文件下发到工作区 data/（幂等）。
-
-    这是「附件 → 沙盒可见数据」的链路（§9.1 数据阶段前置）：数据准备节点
-    经 ws_list 发现文件、table_profile 产出确定性画像。名称经 basename 清洗，
-    归属经 project_id 校验；任何一步不满足就跳过该附件，绝不让下发失败拖垮
-    tick（画像缺席时节点如实走"仅附件摘要"路径）。
-    """
+) -> dict[str, list[str]]:
+    """Stage only project-owned source tables. Record actual successes and input failures."""
+    staged: list[str] = []
+    paths: list[str] = []
+    issues: list[str] = []
     entries = (run.params or {}).get("attachment_metadata")
-    if not isinstance(entries, list):
-        return
     blobs = get_blobstore()
-    staged = 0
-    for entry in entries:
-        if staged >= _TABLE_FILE_LIMIT:
-            break
+    seen_ids: set[str] = set()
+    csv_names: set[str] = set()
+    for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        artifact_id = str(entry.get("artifact_id") or "")
-        name = str(entry.get("name") or "")
-        if not artifact_id or not name.lower().endswith(".csv"):
+        name = str(entry.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1]
+        if not name.lower().endswith((".csv", ".xlsx")):
             continue
-        safe_name = name.replace("\\", "/").rsplit("/", 1)[-1]
-        target = f"data/{safe_name}"
-        if workspace.exists(target):
-            staged += 1
+        artifact_id = str(entry.get("artifact_id") or "")
+        if artifact_id and artifact_id in seen_ids:
+            continue
+        seen_ids.add(artifact_id)
+        if len(staged) >= _TABLE_FILE_LIMIT:
+            issues.append(f"{name}：超过每次任务的 {_TABLE_FILE_LIMIT} 个数据附件上限")
             continue
         row = session.execute(
-            select(ArtifactRow).where(
-                ArtifactRow.id == artifact_id,
-                ArtifactRow.project_id == run.project_id,
-            )
+            select(ArtifactRow).where(ArtifactRow.id == artifact_id, ArtifactRow.project_id == run.project_id)
         ).scalar_one_or_none()
-        if row is None or not row.sha256:
-            continue
-        if (row.size_bytes or 0) > _TABLE_BYTES_LIMIT:
-            continue
-        handle = blobs.open(row.sha256)
-        if handle is None:
+        digest = local_content_digest(row.uri, row.sha256) if row and row.status == "READY" else None
+        if not digest or (row.size_bytes or 0) > _TABLE_BYTES_LIMIT:
+            issues.append(f"{name}：原件不可用或超过 10 MB")
             continue
         try:
+            handle = blobs.open(digest)
+            if handle is None:
+                raise ValueError("缺少上传的原文件")
             with handle:
-                workspace.write_bytes(target, handle.read())
-        except Exception:  # noqa: BLE001 - 单个附件下发失败不拖垮 tick
-            logger.exception("附件数据下发失败：%s", artifact_id)
-            continue
-        staged += 1
+                content = handle.read(_TABLE_BYTES_LIMIT + 1)
+            if len(content) > _TABLE_BYTES_LIMIT or hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError("原文件大小或摘要与上传记录不符")
+            if name.lower().endswith(".xlsx"):
+                paths.extend(stage_workbook(workspace, artifact_id, name, content, digest))
+            else:
+                path = f"data/{name}" if name.casefold() not in csv_names else f"data/{artifact_id}/{name}"
+                if not workspace.exists(path) or workspace.read_bytes(path) != content:
+                    workspace.write_bytes(path, content)
+                csv_names.add(name.casefold())
+                paths.append(path)
+            staged.append(artifact_id)
+        except Exception as exc:  # one bad input must not hide another usable table
+            logger.warning("附件 %s 下发失败：%s", artifact_id, exc)
+            issues.append(f"{name}：{str(exc)[:180]}")
+    return {"staged_ids": staged, "paths": paths, "issues": issues}
 
 
 def _build_tool_invoker(
@@ -2023,9 +2127,16 @@ def _build_tool_invoker(
     snapshot: TaskRunSnapshot,
     run: TaskRunRow,
     lock: Any = None,
+    should_stop: Callable[[], bool] | None = None,
+    extras: dict[str, Any] | None = None,
 ) -> RecordingInvoker:
     """真实节点的工具端口：沙箱 + 工作区五件套 + table_profile + 知识库两个只读
     工具，execute 最小授权。
+
+    沙箱缺省不限时、不截断 stdout / stderr（:func:`_sandbox_timeout`、
+    :func:`_sandbox_output_limit`）；``should_stop`` 是任务取消探针，执行核跑脚本时每秒问一次，
+    取消后杀掉整棵进程树。观察不限长时 ws_read 一次读到文件末尾（段长只在设了
+    ``OMM_SANDBOX_OBSERVATION_CHARS`` 时按 tools 的缺省分段，续读位置才对得上模型看到的）。
 
     产物存储注入 ApiArtifactStore：实验代码创建的文件直接进内容寻址存储，
     与其他产物同一条下载链路；工作区目录只是执行暂存。
@@ -2037,26 +2148,39 @@ def _build_tool_invoker(
     """
     settings = runtime_settings()
     workspace = TaskWorkspace(settings.workspaces_dir, run.id)
-    _stage_attachment_tables(session, run, workspace)
+    staged = _stage_attachment_tables(session, run, workspace)
+    if extras is not None:
+        extras["table_staging"] = staged
     store = ApiArtifactStore(get_blobstore())
+    timeout_s = _sandbox_timeout(settings)
+    output_limit = _sandbox_output_limit()
     sandbox = PythonSandbox(
         workspace,
-        timeout_s=settings.experiment_timeout_seconds,
+        timeout_s=timeout_s,
         store=store,
+        output_limit=output_limit,
+        should_stop=should_stop,
     )
     # 多语言统一入口（ADR-0021）：与 python_run 同一执行核、同一产物存储；本刀启用全部
     # 有 Runner 的语言（python / r），运行时没装的语言调用时显式失败、探测时如实 unavailable。
     code_run = CodeRunSandbox(
         workspace,
-        timeout_s=settings.experiment_timeout_seconds,
+        timeout_s=timeout_s,
         store=store,
+        output_limit=output_limit,
+        should_stop=should_stop,
     )
     registry = ToolRegistry()
     registry.register(sandbox.spec())
     registry.register(code_run.spec())
     registry.register(table_profile_spec(workspace))
     # env_probe 报 code_run 真正启用的语言（含可执行文件解析结果），节点按任务卡语言取指纹
-    for spec in sandbox_workspace_specs(workspace, code_run.probes):
+    read_window: dict[str, Any] = (
+        {"read_chars": None, "max_read_chars": None}
+        if is_unlimited(_env_limit("OMM_SANDBOX_OBSERVATION_CHARS"))
+        else {}
+    )
+    for spec in sandbox_workspace_specs(workspace, code_run.probes, **read_window):
         registry.register(spec)
     # 与方案节点同一份进程缓存的知识库（_llm_wiring_impl 里 ModelPlanningNode 的
     # knowledge）：提议人预检索与会话里的工具检索读同一个库
@@ -2098,7 +2222,13 @@ def open_engine(
     if services.llm is not None:
         # 工具事件要挂在当前快照的事件序列上，因此在快照重放之后绑定。
         invoker = _build_tool_invoker(
-            session, engine, snapshot, run, lock=services.extras.get("control_lock")
+            session,
+            engine,
+            snapshot,
+            run,
+            extras=services.extras,
+            lock=services.extras.get("control_lock"),
+            should_stop=services.extras.get("run_cancelled"),
         )
         governor = services.extras.get("budget_governor")
         # 沙箱运行按次预付计费：越线的那次运行根本不会启动（§4.7）

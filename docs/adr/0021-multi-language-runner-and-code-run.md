@@ -6,7 +6,7 @@
 
 ## 背景
 
-沙盒执行体（§7.1）今天只有一个执行器：`python_run` = `python -I main.py` 的 Tier0 子进程沙箱。方案阶段早已让归约人在「当前可用的实现语言」里给每张方案卡选 `language` 并随 G1 一并确认（别名归一、越界回缺省记警告），但可用列表只有 `("python",)`，语言字段是死的。业主拍板（设计文档 v3.42，2026-09-08）：**四语言全要——R、MATLAB、Octave、北太天元**；顺位 R 先行（`Rscript --vanilla` 与 `python -I` 同构、免费、CI 可回归、云 / 本地双栈，不依赖本地执行代理），MATLAB 挂本地执行代理之后，Octave 随 MATLAB 同批兼作 CI 替身，北太天元殿后。
+沙盒最初只有 `python_run`。方案卡的 `language` 随 G1 确认并由能力列表约束。2026-10-24 用户修订语言范围：产品执行范围为 **Python、R、MATLAB**；Python / R 已落地，MATLAB 随本地执行代理推进并使用本机许可证。该范围替代原 v3.42 的多语言范围。
 
 同时有三条既有纪律不能让多语言冲垮：**验收以确定性断言为准、不接受自述**；**无匹配执行器显式失败、不静默换语言**（§7.4）；**如实标未执行、不装作查过**（R-C）。
 
@@ -14,9 +14,9 @@
 
 ### 1. 一个工具名、按 `language` 分发；`python_run` 保留为过渡别名
 
-`agents/tools` 新增 `code_run`（`CodeRunSandbox`，tier `execute`）：`arguments = {code, language?, timeout_s?}`，`language` 缺省 `python`，别名归一（`python3 / py → python`、`rscript → r`、`北太天元 → baltamatica`，与 skills 的方案卡别名表逐字同口径，测试锁对照）。每种语言一个 `LanguageSpec`（脚本名、启动参数模板、可执行文件候选、额外环境透传、探测方式），共用同一个 `SubprocessRunner` 执行核——脚本落 `steps/<step>/<main.ext>`、cwd = 工作区根、环境白名单、超时、stdout / stderr 截断、新建文件按后缀采集为产物；指标协议语言中立（`OMM_METRICS_JSON:` 行 / `metrics.json`）。
+`agents/tools` 新增 `code_run`（`CodeRunSandbox`，tier `execute`）：`arguments = {code, language?, timeout_s?}`，`language` 缺省 `python`，别名归一（`python3 / py → python`、`rscript → r`，与 skills 的方案卡别名表逐字同口径，测试锁对照）。每种语言一个 `LanguageSpec`（脚本名、启动参数模板、可执行文件候选、额外环境透传、探测方式），共用同一个 `SubprocessRunner` 执行核——脚本落 `steps/<step>/<main.ext>`、cwd = 工作区根、环境白名单、超时、stdout / stderr 截断、新建文件按后缀采集为产物；指标协议语言中立（`OMM_METRICS_JSON:` 行 / `metrics.json`）。
 
-路由三条硬纪律：语言已登记但本部署无执行器（MATLAB / Octave / 北太天元 / Julia）→ `failed` + 文案「尚无执行器…当前可用：python、r。不会自动换用其它语言运行」；语言认得但未启用或运行时未安装 → `failed` + 可行动的安装提示；认不出 → `[E210]` 参数错误。**绝不**替模型换语言。
+路由三条硬纪律：语言已登记但本部署无执行器（MATLAB / Julia）→ `failed` + 文案「尚无执行器…当前可用：python、r。不会自动换用其它语言运行」；语言认得但未启用或运行时未安装 → `failed` + 可行动的安装提示；认不出 → `[E210]` 参数错误。**绝不**替模型换语言。
 
 `python_run`（`PythonSandbox`）改为同一执行核的薄壳：名字、构造签名、输出键集、文案逐字不变——预算账本（`tool == python_run` 计沙箱次数）、评测金轨迹、既有装配点继续工作，迁移到 `code_run` 是装配层的事。
 
@@ -46,7 +46,7 @@ harness `SandboxTask` 新增 `language`（缺省 `python`）与 `run_tool`（缺
 
 ### 8. 明确不做（本阶段）
 
-- MATLAB / Octave / 北太天元 Runner：按 v3.42 顺位挂本地执行代理（§13.3）之后；今天只登记为「已知语言、尚无执行器」让路由文案对得上 G1。
+- MATLAB Runner：按当前顺位挂本地执行代理（§13.3）之后；今天只登记为「已知语言、尚无执行器」让路由文案对得上 G1。
 - Tier-L 资源限额 / 禁网：随本地执行代理批次；Tier0 的诚实边界不变（网络与孙进程未拦截，只是超时现在能杀干净）。
 - 不给模型「Python or R？」的选择权：语言在方案阶段由归约人在可用列表里选、G1 确认，执行阶段只执行。
 - 不用 PDF 做图件、不引入 AI 生成示意图：图件必须是真实数据画出的 png / svg。
@@ -58,4 +58,4 @@ harness `SandboxTask` 新增 `language`（缺省 `python`）与 `run_tool`（缺
 - 沙箱超时对多进程运行时真正生效，孙进程不再拖住管道。
 - 代价与边界：R 冷启动约 1 s / 次；探测首次调用起子进程（进程内缓存）；非 Python 脚本的静态检查与符号核验为空档，靠审稿人与人补位，材料里明写。
 - 接线刀清单（2026-09-19 已全部落地）：节点任务卡带语言与 `code_run`、模板按语言选 variant、API / worker 注册 `code_run` 并给 `env_probe` 接入 `code_run.probes`、账本并计 `code_run`、`IMPLEMENTATION_LANGUAGES` 随探测解锁、静态检查 / 符号核验传 `language`；评测的脚本化工具面本就按「非工作区工具即运行」处理 `code_run`，无需改动。
-- 接线后的边界：清洗沙盒仍固定 Python（数据准备先于方案确认）；缺某语言的沙盒模板时实验节点显式失败点名模板 id、检验 / 补图如实跳过，都不换语言；补图的 R 渲染链有模板但未走查；MATLAB / Octave / 北太天元 Runner 按 v3.42 顺位仍待。
+- 接线后的边界：清洗沙盒仍固定 Python（数据准备先于方案确认）；缺某语言的沙盒模板时实验节点显式失败点名模板 id、检验 / 补图如实跳过，都不换语言；补图的 R 渲染链有模板但未走查；MATLAB Runner 按当前顺位仍待。

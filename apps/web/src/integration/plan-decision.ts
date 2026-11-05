@@ -25,9 +25,7 @@ export const LANGUAGE_LABELS: Record<string, string> = {
   python: "Python",
   r: "R",
   matlab: "MATLAB",
-  octave: "Octave",
   julia: "Julia",
-  baltamatica: "北太天元",
 };
 
 export function languageLabel(code: string | null | undefined): string | null {

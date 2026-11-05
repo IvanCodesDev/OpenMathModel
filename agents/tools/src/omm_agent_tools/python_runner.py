@@ -4,8 +4,10 @@ Executes model/experiment code inside the run workspace with:
 
 - an isolated interpreter (``-I``: no user site, no PYTHON* env influence),
 - a scrubbed environment (small Windows-safe allowlist; no user secrets),
-- a hard wall-clock timeout with process kill,
-- capped stdout/stderr capture,
+- a wall-clock timeout with process-tree kill (``timeout_s=None`` disables it),
+- an optional stop probe (``should_stop``) that kills the running script when the
+  task is cancelled,
+- capped stdout/stderr capture (``output_limit=None`` disables it),
 - automatic artifact capture of files the code creates or rewrites in the workspace.
 
 The subprocess runs with cwd at the WORKSPACE ROOT, not the per-step script
@@ -35,6 +37,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from omm_agent_core import ToolResult
@@ -50,6 +53,7 @@ from .runners import (
     PYTHON_SPEC,
     SubprocessRunner,
     artifact_kind,
+    capped_timeout,
     clip_output,
     runner_env,
 )
@@ -173,8 +177,11 @@ class PythonSandbox:
         self,
         workspace: TaskWorkspace,
         python_executable: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = 60.0,
         store: ArtifactStore | None = None,
+        *,
+        output_limit: int | None = OUTPUT_LIMIT,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self._workspace = workspace
         self._python = python_executable or sys.executable
@@ -188,6 +195,8 @@ class PythonSandbox:
             executable=self._python,
             timeout_s=timeout_s,
             store=store,
+            output_limit=output_limit,
+            should_stop=should_stop,
         )
 
     @property
@@ -202,7 +211,7 @@ class PythonSandbox:
             risk="high",
             # The invoker's thread-join guard is a backstop; the real kill
             # happens in-process below, so give it headroom to fire first.
-            timeout_s=self.timeout_s + 10.0,
+            timeout_s=None if self.timeout_s is None else self.timeout_s + 10.0,
             required_args=("code",),
             tier="execute",
         )
@@ -213,5 +222,5 @@ class PythonSandbox:
         code = arguments["code"]
         if not isinstance(code, str) or not code.strip():
             return ToolResult(status="failed", error="'code' must be a non-empty string")
-        timeout_s = min(float(arguments.get("timeout_s", self.timeout_s)), self.timeout_s)
+        timeout_s = capped_timeout(arguments.get("timeout_s"), self.timeout_s)
         return self._runner.run(code, ctx, timeout_s)

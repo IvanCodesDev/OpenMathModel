@@ -57,10 +57,6 @@ Parser = Callable[[str], Any]
 #: response_format hints upstream are never trusted (§4.1).
 Validator = Callable[[Any], list[str]]
 
-#: Observation payload cap. Oversized tool output is truncated with an honest
-#: marker; offloading to artifacts is the caller's concern (it owns the store).
-_OBSERVATION_LIMIT = 4000
-
 #: Repair feedback caps, mirroring the fixed format discipline of D4
 #: (``__repair_error`` + truncated ``__previous_output``).
 _REPAIR_PREVIOUS_LIMIT = 2000
@@ -141,19 +137,21 @@ def _answer_signature(content: str) -> str:
     return "answer:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _truncate(text: str, limit: int) -> str:
+def _truncate(text: str, limit: int | float) -> str:
     if len(text) <= limit:
         return text
-    return text[:limit] + f"…（已截断 {len(text) - limit} 字符）"
+    cut = int(limit)
+    return text[:cut] + f"…（已截断 {len(text) - cut} 字符）"
 
 
-def _observation_content(result: ToolResult) -> str:
-    """ToolResult → what the model sees next turn. Honest and bounded."""
+def _observation_content(result: ToolResult, limit: int | float) -> str:
+    """ToolResult → what the model sees next turn. Honest; oversized output is
+    truncated with a marker unless the budget lifts the cap (``UNLIMITED``)."""
     if result.ok:
         body = json.dumps(result.output, ensure_ascii=False, default=repr)
-        return _truncate(body, _OBSERVATION_LIMIT)
+        return _truncate(body, limit)
     detail = result.error or result.status
-    return _truncate(f"工具执行失败（{result.status}）：{detail}", _OBSERVATION_LIMIT)
+    return _truncate(f"工具执行失败（{result.status}）：{detail}", limit)
 
 
 def _repair_message(problems: str, previous: str) -> Message:
@@ -257,7 +255,8 @@ def run_inner_loop(
             last_error=last_error,
         )
 
-    for _ in range(max(budget.max_turns, 1)):
+    turn_limit = max(budget.max_turns, 1)  # UNLIMITED (inf) keeps going until an exit row
+    while turns < turn_limit:
         turns += 1
         # Repair retries stay inside this while: same turn, extra chat calls.
         while True:
@@ -286,7 +285,7 @@ def run_inner_loop(
                     messages.append(
                         Message(
                             role="tool",
-                            content=_observation_content(result),
+                            content=_observation_content(result, budget.max_observation_chars),
                             tool_call_id=call.id,
                         )
                     )

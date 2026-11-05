@@ -19,7 +19,8 @@ sandbox-run-report.v1 同构的报告 dict。
    不会执行（§4.7 "a started run is spent money" 的镜像），预算尽即收束报告。
    每次运行的观察都附「已用 k / N」，失败的运行另附 stderr / stdout 尾部（内环对失败
    结果只渲染 error，回溯不并进来模型就得再花一次运行把它打出来）。
-   **收尾运行**：波末最后一次运行没过验收、而更早某次运行的结果能全过时，执行体把那次
+   后续成功诊断由执行器明确确认未改动工作区时，保留已验收运行的代码与证据，无需重跑。
+   **收尾运行**：除此之外，波末最后一次运行没过验收、而更早某次运行的结果能全过时，执行体把那次
    的代码原样再跑一遍——不占 R2 预算、不计 usage.runs（与节点复跑核对同口径），经同一个
    执行器，所以工作区、产物采集、发布代码与指标都回到那一版，下游「最后一次运行」口径不变。
    调用方给了 ``discard_files`` 时，晚于来源运行、失败版新建且复跑没有重新写出的文件在验收
@@ -30,6 +31,11 @@ sandbox-run-report.v1 同构的报告 dict。
    确认下来的语言；执行体把 ``code_run`` 的 ``language`` 固定成它——模型漏传就补上，
    传了别的语言就退回一条观察（不执行、不计预算）；语言不是 python 时 ``python_run``
    同样被退回。语言路由的对面（执行器没有该语言 → 显式失败）在 tools 层。
+
+运行次数、波次、每波回合与观察长度四项配额都可以是 ``UNLIMITED``（API 装配缺省如此，
+见 :class:`SandboxLimits`）：对应的硬停不再发生，给模型的预算 / 回合文案随之改写，观察不限
+长时失败运行的 stderr / stdout 与下一波反馈里的上一版代码也给全文。这时一个阶段只在验收通过、
+内环结构违约 / 无进展 / 工具连败或任务取消（``cancelled``）时结束。
 
 依赖形状与 loops 一致：chat / 工具执行器 / 代码产物发布回调全部注入；
 harness 不 import skills（prompt 文本由调用方给）、不 import tools（语言别名归一
@@ -48,7 +54,7 @@ from typing import Any
 
 from omm_agent_core.models import ArtifactRef, ToolResult
 
-from .budget import LoopBudget
+from .budget import LoopBudget, is_unlimited
 from .context import ContextAssembler, Section
 from .gateway import Message, ToolCall, Usage
 from .loops import ChatFn, LoopOutcome, LoopTask, ToolExecutor, run_inner_loop
@@ -60,6 +66,7 @@ __all__ = [
     "RUN_TOOL_NAMES",
     "SandboxAssertion",
     "SandboxEvidence",
+    "SandboxLimits",
     "SandboxTask",
     "run_sandbox_task",
 ]
@@ -142,9 +149,11 @@ class SandboxTask:
     task_brief: str  # 数据接口/输出约定等任务说明
     assertions: tuple[SandboxAssertion, ...]
     seeds: Mapping[str, Any] = field(default_factory=dict)
-    max_runs: int = 6  # R2 预算（§5.4 单一出处的拍板值）
-    max_turns_per_wave: int = 8  # 单波内环轮数（§4.7 沙盒档位）
-    max_waves: int = 3  # 断言修复波次上限（回合用完后开的下一波也算一波）
+    max_runs: int | float = 6  # R2 预算（§5.4 单一出处的拍板值）
+    max_turns_per_wave: int | float = 8  # 单波内环轮数（§4.7 沙盒档位）
+    max_waves: int | float = 3  # 断言修复波次上限（回合用完后开的下一波也算一波）
+    #: 每条工具结果回给模型的长度上限（内环观察同口径）
+    max_observation_chars: int | float = 4000
     #: 终答除 summary 外要求的叙事键：(键名, 给模型看的一句话说明)。父节点
     #: 需要沙盒 Agent 的叙事产出（如实验节点的 approach_summary/progress_note）
     #: 时在此声明；校验与提示词由执行体统一生成，经 on_final_answer 回传。
@@ -160,6 +169,8 @@ class SandboxTask:
     #: ``code_run``（多语言统一入口）。非 Python 语言必须走 code_run。
     run_tool: str = PYTHON_TOOL_NAME
 
+    repair_gaps: Callable[[SandboxEvidence], frozenset[str]] | None = None
+
     def __post_init__(self) -> None:
         if self.run_tool not in RUN_TOOL_NAMES:
             raise ValueError(
@@ -172,6 +183,39 @@ class SandboxTask:
                 f"language {self.language!r} cannot run through {PYTHON_TOOL_NAME}; "
                 f"use run_tool={CODE_RUN_TOOL_NAME!r}"
             )
+
+
+@dataclass(frozen=True)
+class SandboxLimits:
+    """装配方对沙盒执行体配额的覆盖。
+
+    四个字段各自独立：``None`` 表示不覆盖，任务卡 / 节点沿用 §4.7 设计数；
+    给了数（含 ``UNLIMITED``）就覆盖对应维度。API 装配缺省四项都传 ``UNLIMITED``；
+    worker 与评测不注入，四个节点仍按 6 / 6 / 4 / 3 次运行、3 波、每波 8 回合。
+
+    运行次数由节点按阶段余额写入任务卡，:meth:`apply` 不覆盖它——修复波要把剩下的
+    次数传下去，不能每次都被装配总额盖回去。
+    """
+
+    max_runs: int | float | None = None
+    max_waves: int | float | None = None
+    max_turns_per_wave: int | float | None = None
+    max_observation_chars: int | float | None = None
+
+    def runs(self, default: int | float) -> int | float:
+        """一个阶段的运行总额：有覆盖用覆盖，否则用节点的设计数。"""
+        return default if self.max_runs is None else self.max_runs
+
+    def apply(self, task: SandboxTask) -> SandboxTask:
+        """把波次、每波回合、观察长度套到任务卡上；运行次数由调用方按余额写入。"""
+        changes: dict[str, Any] = {}
+        if self.max_waves is not None:
+            changes["max_waves"] = self.max_waves
+        if self.max_turns_per_wave is not None:
+            changes["max_turns_per_wave"] = self.max_turns_per_wave
+        if self.max_observation_chars is not None:
+            changes["max_observation_chars"] = self.max_observation_chars
+        return replace(task, **changes) if changes else task
 
 
 def _lenient_parse(raw: str) -> Any:
@@ -223,23 +267,32 @@ def _default_normalize_language(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def _budget_note(used: int, total: int) -> str:
+def _budget_note(used: int, total: int | float) -> str:
+    if is_unlimited(total):
+        return f"已用 {used} 次运行，运行次数不设上限（读文件用 ws_read，运行留给完整脚本）"
     left = max(total - used, 0)
     if left == 0:
         return f"已用 {used} / {total} 次运行，预算已用尽：之后的运行不会执行，请直接输出终答"
     return f"已用 {used} / {total} 次运行，剩 {left} 次（读文件用 ws_read，不占运行次数）"
 
 
-def _failure_observation(result: ToolResult) -> str:
-    """失败运行的观察正文：报错 + stderr 尾部（回溯在最后）+ stdout 尾部（跑到了哪一步）。"""
+def _failure_observation(
+    result: ToolResult, observation_chars: int | float = _OBSERVED_STDERR_CHARS
+) -> str:
+    """失败运行的观察正文：报错 + stderr / stdout。观察不限长时给全文，否则给尾部。"""
     output = result.output or {}
     parts = [str(result.error or result.status)]
+    unlimited = is_unlimited(observation_chars)
     stderr = str(output.get("stderr") or "").strip()
     if stderr:
-        parts.append("stderr（尾部）：\n" + stderr[-_OBSERVED_STDERR_CHARS:])
+        label = "stderr" if unlimited else "stderr（尾部）"
+        body = stderr if unlimited else stderr[-_OBSERVED_STDERR_CHARS:]
+        parts.append(f"{label}：\n{body}")
     stdout = str(output.get("stdout") or "").strip()
     if stdout:
-        parts.append("stdout（尾部）：\n" + stdout[-_OBSERVED_STDOUT_CHARS:])
+        label = "stdout" if unlimited else "stdout（尾部）"
+        body = stdout if unlimited else stdout[-_OBSERVED_STDOUT_CHARS:]
+        parts.append(f"{label}：\n{body}")
     return "\n".join(parts)
 
 
@@ -260,6 +313,7 @@ class _Writes:
     written: frozenset[str] = frozenset()
     deleted: frozenset[str] = frozenset()
     artifacts: tuple[ArtifactRef, ...] = ()
+    unchanged: bool = False
 
 
 def _workspace_path(value: Any) -> str:
@@ -284,6 +338,13 @@ def _run_writes(result: ToolResult) -> _Writes:
         written=created | _path_set(output.get("modified_files")),
         deleted=_path_set(output.get("deleted_files")),
         artifacts=tuple(result.artifacts),
+        unchanged=(
+            result.ok and output.get("workspace_unchanged") is True
+            and not any(output.get(key) for key in (
+                "created_files", "modified_files", "deleted_files",
+            ))
+            and not result.artifacts
+        ),
     )
 
 
@@ -320,14 +381,16 @@ class _RunTracker:
     def __init__(
         self,
         inner: ToolExecutor,
-        max_runs: int,
+        max_runs: int | float,
         *,
         language: str = DEFAULT_LANGUAGE,
         normalize_language: Callable[[Any], str] | None = None,
         run_tool: str = PYTHON_TOOL_NAME,
+        observation_chars: int | float = 4000,
     ) -> None:
         self._inner = inner
         self._max = max_runs
+        self._observation_chars = observation_chars
         self._normalize = normalize_language or _default_normalize_language
         self.language = self._normalize(language) or DEFAULT_LANGUAGE
         self.run_tool = run_tool
@@ -380,7 +443,7 @@ class _RunTracker:
             return replace(call, arguments={**call.arguments, "language": self.language})
         return call
 
-    def begin_wave(self, max_turns: int) -> None:
+    def begin_wave(self, max_turns: int | float) -> None:
         """新一波开始：本波的回合、运行与各工具调用次数清零。"""
         self._wave_max_turns = max_turns
         self.wave_turns = 0
@@ -397,6 +460,9 @@ class _RunTracker:
                 if call.name == _WS_WRITE_TOOL:
                     for result in passed_through:
                         self._note_ws_write(call, result)
+                elif call.name not in {"ws_read", "ws_list", "env_probe"}:
+                    # Unknown tools may mutate the workspace even on failure.
+                    self._timeline.append(_Writes())
                 results.extend(passed_through)
                 continue
             routed = self._route(call)
@@ -404,7 +470,7 @@ class _RunTracker:
                 self.rejected_language_calls += 1
                 results.append(routed)
                 continue
-            if self.runs + 1 > self._max:
+            if not is_unlimited(self._max) and self.runs + 1 > self._max:
                 self.exhausted = True
                 results.append(
                     ToolResult(
@@ -422,7 +488,12 @@ class _RunTracker:
         return self._turn_hinted(results)
 
     def _turn_hinted(self, results: list[ToolResult]) -> list[ToolResult]:
-        """本波还没运行过、只剩不多的回合：这一回合最后一条观察前面加回合提醒（原始结果照存）。"""
+        """本波还没运行过、只剩不多的回合：这一回合最后一条观察前面加回合提醒（原始结果照存）。
+
+        回合不设限时不出这句——没有「还剩几个回合」可提醒。
+        """
+        if is_unlimited(self._wave_max_turns):
+            return results
         left = self._wave_max_turns - self.wave_turns
         if self.wave_runs or not results or not 0 < left <= _TURN_HINT_REMAINING:
             return results
@@ -443,6 +514,16 @@ class _RunTracker:
         """收尾运行：``history[index]`` 那次模型运行的调用原样再跑一遍（不计 R2 预算）。"""
         self.finalized_from.add(index)
         return self._execute(self.history[index].call)
+
+    def can_reuse(self, index: int) -> bool:
+        """Only explicit, successful, non-mutating diagnostics may follow a run."""
+        later = self._timeline[self._positions[index] + 1 :]
+        return bool(later) and all(entry.unchanged for entry in later)
+
+    def reuse(self, index: int) -> None:
+        record = self.history[index]
+        self.last_code = str(record.call.arguments.get("code") or "")
+        self.last_result = record.result
 
     def leftovers(self, source: int, *, rerun_done: bool = True) -> dict[str, list[str]]:
         """晚于 ``history[source]`` 的执行新建、收尾复跑没有重新写出的路径 → 它们报上来的产物 id。
@@ -482,6 +563,7 @@ class _RunTracker:
         output = result.output or {}
         path = _workspace_path(output.get("path") or call.arguments.get("path"))
         if not result.ok or not path:
+            self._timeline.append(_Writes())
             return
         created = frozenset({path}) if output.get("created") else frozenset()
         self._timeline.append(_Writes(created=created, written=frozenset({path})))
@@ -502,11 +584,14 @@ class _RunTracker:
         note = _budget_note(self.runs, self._max)
         if outcome.ok:
             return replace(outcome, output={"run_budget": note, **(outcome.output or {})})
-        return replace(outcome, error=f"{_failure_observation(outcome)}\n[运行预算] {note}")
+        return replace(
+            outcome,
+            error=f"{_failure_observation(outcome, self._observation_chars)}\n[运行预算] {note}",
+        )
 
 
 def _assemble_wave_prompt(
-    task: SandboxTask, feedback: str | None, runs_left: int | None = None
+    task: SandboxTask, feedback: str | None, runs_left: int | float | None = None
 ) -> tuple[Message, ...]:
     """一波内环的任务卡 prompt：分节装配（§4.2），反馈段只在修复波出现。
 
@@ -560,7 +645,12 @@ def _run_tool_instruction(task: SandboxTask) -> str:
     )
 
 
-def _run_budget_instruction(task: SandboxTask, runs_left: int) -> str:
+def _run_budget_instruction(task: SandboxTask, runs_left: int | float) -> str:
+    if is_unlimited(runs_left):
+        return (
+            f"运行次数不设上限（每调一次 {task.run_tool} 计 1 次运行），"
+            "读文件用 ws_read、不占运行次数，运行留给完整脚本；"
+        )
     return (
         f"本任务还剩 {runs_left} 次运行（每调一次 {task.run_tool} 计 1 次，用尽后不再执行），"
         "读文件用 ws_read、不占运行次数，运行留给完整脚本；"
@@ -568,6 +658,8 @@ def _run_budget_instruction(task: SandboxTask, runs_left: int) -> str:
 
 
 def _turn_budget_instruction(task: SandboxTask) -> str:
+    if is_unlimited(task.max_turns_per_wave):
+        return "每一轮的回合数不设上限，但脚本写好就直接运行，跑通、自查达标就交终答；"
     return (
         f"每一轮最多 {task.max_turns_per_wave} 个回合（调一次工具或交一次终答各算 1 个），"
         "回合用完还没交终答这一轮就到此结束，脚本写好就直接运行；"
@@ -689,15 +781,20 @@ def _evaluate(
 
 
 def _feedback_from(
-    assertion_results: Sequence[Mapping[str, Any]], last_code: str, note: str = ""
+    assertion_results: Sequence[Mapping[str, Any]],
+    last_code: str,
+    note: str = "",
+    *,
+    observation_chars: int | float = _FEEDBACK_CODE_CHARS,
 ) -> str:
     failed = [item for item in assertion_results if not item["passed"]]
     lines = [f"- [{item['id']}] {item['detail']}" for item in failed]
-    code_part = (
-        f"\n\n上一轮最后执行的代码（节选）：\n{last_code[:_FEEDBACK_CODE_CHARS]}"
-        if last_code
-        else ""
-    )
+    if last_code and is_unlimited(observation_chars):
+        code_part = f"\n\n上一轮最后执行的代码：\n{last_code}"
+    elif last_code:
+        code_part = f"\n\n上一轮最后执行的代码（节选）：\n{last_code[:_FEEDBACK_CODE_CHARS]}"
+    else:
+        code_part = ""
     head = f"{note}\n" if note else ""
     return head + "以下验收断言未通过：\n" + "\n".join(lines) + code_part
 
@@ -718,6 +815,8 @@ def run_sandbox_task(
     on_finalize: Callable[[int], None] | None = None,
     discard_files: Callable[[Mapping[str, Sequence[str]]], Sequence[str]] | None = None,
     on_narrative_rewrite: Callable[[int, str | None], None] | None = None,
+    on_result_selected: Callable[[ToolResult], None] | None = None,
+    on_reuse: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """驱动一张任务卡到 sandbox-run-report.v1 形状的报告 dict。
 
@@ -732,6 +831,11 @@ def run_sandbox_task(
     模型运行（当前工作区清单 + 那次的 stdout / 指标；断言都是证据的纯函数，事后重评
     是准的），把它的代码原样再跑一遍，再用真实证据重评一次。过了即按通过收束；没过
     就带着「曾通过、复跑未复现」的说明进下一波。取消后不收尾。
+
+    若之后只有执行器确认 workspace_unchanged 的成功诊断及只读工具调用，直接沿用
+    那次通过重评的运行，不复跑、不改写终答。缺少回执、失败、写文件或未知工具都不走此捷径。
+    ``on_reuse`` 回传沿用的运行序号；``on_result_selected`` 在收束时同步最终采用的
+    ToolResult，让父节点的指标与报告、发布代码一致。
 
     ``on_final_answer`` 在收束前回传最后一个通过结构校验的终答对象（含
     extra_final_keys 声明的叙事键）——报告本身保持 sandbox-run-report.v1
@@ -763,6 +867,7 @@ def run_sandbox_task(
         language=task.language,
         normalize_language=normalize_language,
         run_tool=task.run_tool,
+        observation_chars=task.max_observation_chars,
     )
     total_usage = {"tokens": 0, "duration_ms": 0}
     assertion_results: list[dict[str, Any]] = []
@@ -785,6 +890,19 @@ def run_sandbox_task(
 
     def evidence() -> SandboxEvidence:
         return evidence_of(tracker.last_result, workspace_files())
+
+    def reuse_accepted() -> list[dict[str, Any]] | None:
+        files = tuple(workspace_files())
+        for index in reversed(range(len(tracker.history))):
+            if not tracker.can_reuse(index):
+                continue
+            results, ok = _evaluate(task, evidence_of(tracker.history[index].result, files))
+            if ok:
+                tracker.reuse(index)
+                if on_reuse is not None:
+                    on_reuse(index + 1)
+                return results
+        return None
 
     def finalize() -> tuple[list[dict[str, Any]], bool, int] | None:
         """收尾运行；找不到能全过的更早运行返回 None，否则 (重评结果, 是否通过, 来源下标)。"""
@@ -846,6 +964,7 @@ def run_sandbox_task(
 
     passed = False
     adopted: int | None = None  # 收尾通过时采用的模型运行（history 下标）
+    prior_gaps: list[frozenset[str]] = []
     while waves < task.max_waves:
         waves += 1
         tracker.begin_wave(task.max_turns_per_wave)
@@ -855,7 +974,10 @@ def run_sandbox_task(
                 messages=_assemble_wave_prompt(task, feedback, task.max_runs - tracker.runs),
                 validator=_final_answer_validator(task),
                 parser=_lenient_parse,
-                budget=LoopBudget(max_turns=task.max_turns_per_wave),
+                budget=LoopBudget(
+                    max_turns=task.max_turns_per_wave,
+                    max_observation_chars=task.max_observation_chars,
+                ),
             ),
             chat=chat,
             execute_tools=tracker,
@@ -870,6 +992,10 @@ def run_sandbox_task(
 
         assertion_results, passed = _evaluate(task, evidence())
         finalize_note = ""
+        if not passed and not is_cancelled():
+            reused = reuse_accepted()
+            if reused is not None:
+                assertion_results, passed = reused, True
         if not passed and not is_cancelled():
             finalized = finalize()
             if finalized is not None:
@@ -890,11 +1016,22 @@ def run_sandbox_task(
             break
         if tracker.exhausted or tracker.runs >= task.max_runs:
             break  # R2 运行预算已尽（§5.4）：收束为 failed 报告
+        if task.repair_gaps is not None and outcome.ok and tracker.wave_runs:
+            gaps = task.repair_gaps(evidence())
+            if gaps:
+                unresolved = gaps | {f"assert:{a['id']}" for a in assertion_results if not a["passed"]}
+                if any(old <= unresolved for old in prior_gaps):
+                    break  # A repair repeated or worsened a known failure; keep its failing assertions.
+                prior_gaps = [old for old in prior_gaps if not unresolved < old]
+                prior_gaps.append(unresolved)
         notes = [finalize_note]
         if not outcome.ok:
             notes.insert(0, _turns_exhausted_note(task, tracker.wave_runs, tracker.wave_tools))
         feedback = _feedback_from(
-            assertion_results, tracker.last_code, "\n".join(note for note in notes if note)
+            assertion_results,
+            tracker.last_code,
+            "\n".join(note for note in notes if note),
+            observation_chars=task.max_observation_chars,
         )
 
     if passed and adopted is not None and not is_cancelled():
@@ -906,6 +1043,9 @@ def run_sandbox_task(
 
     if on_final_answer is not None and final_answer is not None:
         on_final_answer(dict(final_answer))
+
+    if on_result_selected is not None and tracker.last_result is not None:
+        on_result_selected(tracker.last_result)
 
     final_code_artifact = ""
     if publish_code is not None and tracker.last_code:

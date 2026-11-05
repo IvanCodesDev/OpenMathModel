@@ -422,7 +422,7 @@ def _data_figures(cleaning: Mapping[str, Any]) -> list[dict[str, Any]]:
     return figures
 
 
-#: 附件下发到工作区 data/ 的条件（与 engine_glue._stage_attachment_tables 同一口径）：.csv、同项目、≤ 10 MB。
+#: 旧数据准备产出没有下发记录，按当时仅支持 CSV 的规则回读。
 _STAGED_INPUT_SUFFIX = ".csv"
 _STAGED_INPUT_BYTES_LIMIT = 10 * 1024 * 1024
 
@@ -432,12 +432,12 @@ def _data_inputs(
     project_id: str,
     rows_by_id: Mapping[str, ArtifactRow],
     blobs: Optional[ArtifactBlobStore],
+    staged_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """运行参数 ``attachment_metadata[]`` → 契约 ``data_input[]``（dataset-profile.v1 ``inputs``）。
 
-    按登记顺序、确定性填：产物行在且属于本项目才有大小 / 哈希 / 下载地址；``staged`` 复现
-    引擎下发到 ``data/`` 的三个条件（.csv 名、同项目产物、≤ 10 MB）——不满足的附件数据阶段
-    看不到，页面据此如实标「未下发到工作区」而不是装作分析过。
+    产物属于本项目才有大小、哈希和下载地址。数据准备记下成功下发的附件 id；
+    历史产出没有这份记录时沿用原来的 CSV 规则。
     """
     entries = (params or {}).get("attachment_metadata") if isinstance(params, dict) else None
     if not isinstance(entries, list):
@@ -468,7 +468,7 @@ def _data_inputs(
             "size_bytes": size,
             "sha256": _registered_sha256(row.sha256) if same_project else None,
             "download_url": f"/api/v1/artifacts/{artifact_id}/download" if downloadable else None,
-            "staged": bool(
+            "staged": (same_project and artifact_id in staged_ids) if staged_ids is not None else bool(
                 same_project
                 and name.lower().endswith(_STAGED_INPUT_SUFFIX)
                 and bool(row.sha256)
@@ -1504,7 +1504,11 @@ def build_stage_outputs(
             cleaning_rows,
             blobs,
             approvals,
-            inputs=_data_inputs(run.params, run.project_id, attachment_rows, blobs),
+            inputs=_data_inputs(
+                run.params, run.project_id, attachment_rows, blobs,
+                stages[_DATA_PREPARATION].outputs.get("staged_attachment_ids")
+                if _DATA_PREPARATION in stages else None,
+            ),
         ),
         plan_proposal=_plan_proposal(run.id, stages.get(_MODEL_PLANNING), approvals),
         experiment_summary=_experiment_summary(

@@ -90,12 +90,15 @@ class LoopBudget:
 
     max_turns: sandbox inner loops get 8, single-shot micro-skills get 1 —
     the assembler picks per node; 8 is the sandbox default here.
+    max_observation_chars: how much of one tool result the model sees next turn.
+    Both may be ``UNLIMITED``.
     """
 
-    max_turns: int = 8
+    max_turns: int | float = 8
     repairs: int = 1  # R1: one structural repair per task
     no_progress_k: int = 3  # identical signatures before E331
     tool_fail_m: int = 3  # same-tool consecutive failures before E332
+    max_observation_chars: int | float = 4000
 
 
 #: Subagent level (§4.7 row 4): a spawn may carry at most this fraction of

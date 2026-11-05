@@ -49,6 +49,7 @@ from .metrics import (
 from .sandbox_agent import (
     SandboxAssertion,
     SandboxEvidence,
+    SandboxLimits,
     SandboxTask,
     run_sandbox_task,
 )
@@ -86,6 +87,7 @@ __all__ = [
     "RunBudget",
     "SandboxAssertion",
     "SandboxEvidence",
+    "SandboxLimits",
     "SandboxTask",
     "Section",
     "Span",

@@ -96,7 +96,7 @@ test("language: known codes map to display names, unknown codes are shown verbat
   assert.deepEqual(fixture.plans.map(plan => languageLabel(plan.language)), ["Python", "Python", "Python"]);
   assert.equal(languageLabel("R"), "R");
   assert.equal(languageLabel(" matlab "), "MATLAB");
-  assert.equal(languageLabel("baltamatica"), LANGUAGE_LABELS.baltamatica);
+  assert.equal(languageLabel("matlab"), LANGUAGE_LABELS.matlab);
   assert.equal(languageLabel("fortran"), "fortran");
   assert.equal(languageLabel(null), null);
   assert.equal(languageLabel(undefined), null);

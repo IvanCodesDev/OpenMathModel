@@ -1317,6 +1317,80 @@ CI 的 `api-postgres` 作业会在真实 PostgreSQL 上跑全量 API 测试，�
 
 未验：用户真实浏览器里各项目键的污染情况（不读取用户浏览器数据）。应用内验收待用户：刷新截图里那个任务的论文页，应看到水母空态，左侧大纲为「论文大纲将在论文生成后显示。」。已知、本次未改：失败的运行论文页右上角仍写「Agent 正在撰写」（`continue-paper` 按钮只区分是否 COMPLETED）。
 
+### 2026-10-17 沙盒去掉上限：不限时、不截断、不限次数，取消任务时杀掉正在跑的脚本
+
+10-14 用户问沙盒有没有上限。查了各项上限的实际触发：沙盒阶段 8 次失败里 7 次是次数 / 回合配额（4 次一波 8 个回合用完、一次没运行；3 次 6 次运行用完），194 次运行里 5 次撞上 120 秒超时，产物采集上限从未触发。用户拍板：去掉每阶段运行次数、波次、每波回合数、单次运行时限和输出截断；产物采集上限保留；单次运行不限时，**取消任务时直接杀掉正在跑的脚本**；输出完全不截断；默认不设限，保留环境变量开关。去时限之前要先补一个缺口：此前取消任务不会打断在途阶段，要等下一次工具调用写事件撞上序号才停，去掉超时后，卡死的脚本就再也取消不了。所以取消时杀脚本和去掉上限在同一刀里做。做法沿用 09-08 运行级预算的先例：库的缺省值仍是 §4.7 的设计数，API 装配缺省传「不限」，worker 与评测不注入。
+
+- **tools（`agents/tools/src/omm_agent_tools/runners.py` 等）**：
+  - `run_process_tree` 支持 `timeout_s=None`（不限时）和 `should_stop`。给了 `should_stop` 就每秒问一次，返回真时杀整棵进程树（`CompletedRun.stopped`）；探针本身抛错按「没叫停」处理。
+  - `SubprocessRunner` / `PythonSandbox` / `CodeRunSandbox` 接收 `timeout_s=None`、`output_limit=None`、`should_stop`。被叫停的运行按 failed 返回「任务已取消：… 运行被中止，整棵进程树已结束」，照样报告它留下的文件，不采集产物。
+  - `ToolSpec.timeout_s` 可以为 None，调用器的线程守卫也就不限时。
+  - `capped_timeout`：装配上限和调用方请求的时限取较小值；装配不限时，用调用方自己给的时限。
+  - `ws_read` 的缺省段长和段长封顶改为可配，两项都给 None 时一次读到文件末尾。
+  - 各项缺省值不变。
+- **harness（`agents/harness/src/omm_agent_harness/sandbox_agent.py`、`loops.py`、`budget.py`）**：
+  - `LoopBudget.max_turns` 和 `max_observation_chars` 可以设为 `UNLIMITED`。内环不再用 `range()` 计回合；观察截断长度从模块常量移进预算。
+  - `SandboxTask` 新增 `max_observation_chars`；运行次数、波次、每波回合三项也可以设为 `UNLIMITED`。
+  - 新增 `SandboxLimits`：字段为 None 不覆盖，给数就覆盖。`runs(default)` 给出一个阶段的运行总额，`apply(task)` 把波次、回合、观察长度套到任务卡上。
+  - 不设限时的文案：运行预算行写「运行次数不设上限」；波次提示写「每一轮的回合数不设上限，但脚本写好就直接运行，跑通、自查达标就交终答」；不再出回合提醒。
+  - 观察不限长时，失败运行的 stderr / stdout 和下一波反馈里的上一版代码给全文。
+  - 取消照旧：取消后不再调模型、不再开新波、不做收尾运行。
+  - 10-14 那一半只把 `SandboxLimits` 写进了 `__all__`，没有实现这个类，观察长度也没有传进内环，这次补齐。
+- **skills（`nodes.py`、`chat_adapter.py`）**：
+  - 清洗、实验、检验、补图四个沙盒从 `extras["sandbox_limits"]` 取配额。阶段运行总额 = 覆盖值或设计数（6 / 6 / 4 / 3），再与运行级预算切片取较小值（实验节点照旧不看切片）。任务卡经 `limits.apply` 套用波次、回合和观察长度。
+  - `extras["run_cancelled"]` 传给 `run_sandbox_task(cancelled=)`。
+  - 没有注入时（worker / 评测）行为与改动前逐字相同。
+  - 文本协议里 `ws_read` 的说明去掉写死的「约 3000 字符」，改为「文件长时可能分段返回」，两种读法下都成立。
+- **API（`engine_glue.py`、`config.py`）**：
+  - `experiment_timeout_seconds` 缺省改为 None。`OMM_EXPERIMENT_TIMEOUT_SECONDS` 给正数恢复时限，`0` 或负数仍为不限。
+  - 新增环境变量 `OMM_SANDBOX_MAX_RUNS`、`OMM_SANDBOX_MAX_WAVES`、`OMM_SANDBOX_TURNS_PER_WAVE`、`OMM_SANDBOX_OBSERVATION_CHARS`、`OMM_SANDBOX_OUTPUT_CHARS`。解析沿用 `_env_limit`：不填、`0`、负数、非数字都算不设限。`OMM_SANDBOX_MAX_RUNS` 给数后四个阶段用同一个数。
+  - 节点的 `extras` 注入 `sandbox_limits` 和 `run_cancelled`。
+  - `_RunCancelProbe` 另借一条连接查 `task_runs.status`。查到 CANCELLED 后一直返回真；1 秒内的重复询问复用上一次结论；查库出错或查不到这条运行，按没取消处理。
+  - 同一个探针经 `open_engine` 交给 `_build_tool_invoker`，装进 `python_run` / `code_run`。
+  - 观察不设限时，`ws_read` 一次读到文件末尾；设了 `OMM_SANDBOX_OBSERVATION_CHARS` 就回到每段 3000 字符，续读位置才对得上模型实际看到的内容。
+  - 脚本被杀之后，工具事件会撞上取消时写下的序号，按既有的让位契约丢弃迟到结果（`runner._superseded_in_flight`）。
+- **不动**：产物采集上限（16 个 / 8 MB）、审稿轮次、R1 结构修复、卡死判定 E331 / E332、事件摘要截断、运行级四项预算（09-08 起已默认不设限）、worker 与评测（仍按设计数，单次 60 秒）、契约、OpenAPI 基线、前端。提示词里「单次运行控制在 60 秒内」的软性说明没改，等用户决定。
+- **文档**：`backend/api/README.md` 环境变量表新增 6 行，附一段说明；`backend/api/.env.example` 新增「沙盒上限」一节；`agents/tools/README.md` 同步。
+- **测试**：
+  - tools +9：`test_runners.py` +6，覆盖 `capped_timeout`、不限时跑完、探针叫停杀整棵进程树（孙进程睡 15 秒，10 秒内返回）、探针抛错不杀、探针安静时超时照旧生效、`output_limit=None` 不截断；`test_python_runner.py`、`test_code_run.py`、`test_sandbox_tools.py` 各 +1。
+  - harness +5：覆盖 `SandboxLimits` 只覆盖点名的字段；不限次数和波次时九次运行、五波后通过；不限回合时读十二个文件仍在同一波；观察不限长时给全文；缺省照旧截断。
+  - skills +4：实验节点注入不设限配额后，七次失败、第八次跑通；取消探针一亮就不再调模型；清洗和检验经监督者派发同样接配额与探针；`ws_read` 说明不写死段长。
+  - API 新文件 `test_sandbox_limits.py` 7 条：环境变量缺省与恢复；时限缺省 None；探针读已提交的状态，结果有粘性和间隔；探针故障不算取消；工具装配缺省不截断、整读，设了数就恢复；真实节点装配注入配额和探针；端到端用真脚本加真取消动作，脚本落一个文件后起孙进程睡 30 秒，取消后 15 秒内工具调用结束、`finished.txt` 没出现。
+
+当日执行并通过：agents 五包 + worker 919 passed / 1 skipped；`pytest backend/api/tests` 579 passed / 5 skipped（SQLite，PostgreSQL 未跑）。CI 口径的 Python 段全过：compileall、契约 `validate.py` / `check_compat.py`、`generate_python.py --check` / `--verify`、API import、`export_openapi.py --check`、六包 import。ruff 对照改动前：E501 零新增；新增 2 处 RUF100，是全仓惯用的 `# noqa: BLE001 - 原因`；其余只多了中文全角标点类提示（RUF001–003，全仓同款）。strict mypy 在改动行上零报错。
+
+未验：
+- 真实模型在不限次数、不限回合时的表现，特别是会不会长时间空转。兜底只有 E331 / E332 和用户取消。
+- 真实运行里取消时杀脚本。端到端用例在 SQLite 上走真脚本和真取消动作，PostgreSQL 与 RunnerThread 推进下的真跑没有验。
+- 要在真实运行里用上，须把旧 API 进程整个停掉再启动。
+
+已知局限：
+- 一个反复失败、但每次失败都不一样的沙盒阶段会一直跑下去，直到用户取消。这是拍板的取舍。
+- 取消到杀脚本最多差约 1 秒的探针间隔。
+- worker 仍按设计数，接入 API 调度时要一起注入。
+
+### 2026-10-21 沙盒去上限收尾：补齐 `SandboxLimits`，提示词不再写死「60 秒」
+
+10-21 用户本机 `npm run dev` 启动 API 时报 `ImportError: cannot import name 'SandboxLimits'`：`omm_agent_harness/__init__.py` 导出了它，`sandbox_agent.py` 里却没有这个类。上一节列出的执行体改动只落了一半：`SandboxTask` 的字段类型和文档串改了，类本身、不设限时的文案、观察长度传进内环都没有。补齐之前 `omm_agent_harness` 连导入都会失败，上一节记下的测试与检查结果对 10-21 时的代码不成立；本节补齐后按上一节的口径重新跑过，数字见下。上一节留给用户决定的「单次运行控制在 60 秒内」，用户拍板统一去掉，不按部署时限动态改写。
+
+- **执行体（`agents/harness/src/omm_agent_harness/sandbox_agent.py`）**：
+  - 新增 `SandboxLimits`：四个字段为 None 不覆盖，给数（含 `UNLIMITED`）就覆盖。`runs(default)` 给出阶段的运行总额；`apply(task)` 只套波次、每波回合和观察长度，不改运行次数——修复波要把剩下的次数传下去。
+  - 运行次数不设上限时，每次运行的预算行写「已用 k 次运行，运行次数不设上限」，波次提示写「运行次数不设上限」；回合不设上限时写「每一轮的回合数不设上限，但脚本写好就直接运行，跑通、自查达标就交终答」，不出回合提醒。
+  - 观察不限长时，失败运行的 stderr / stdout 和下一波反馈里的上一版代码给全文；`run_sandbox_task` 把每波回合与观察长度一起交给 `LoopBudget`。不注入配额时（设计数）行为与改动前相同。
+- **提示词（`agents/prompts`）**：
+  - 实验、检验两类沙盒卡（Python 与 R）把「单次运行控制在 60 秒内」改为「先用小规模跑通再放大」；R 实验卡第 9 条改为「计算规模按 CPU 来定，先用小规模跑通再放大」。
+  - 补图两张卡直接删掉这半句：补图只准用现成数据，没有可放大的计算。
+  - 版本：`experiment_code.sandbox` v6、`experiment_code.sandbox.r` v2、`validating.sandbox` v5、`validating.sandbox.r` v2、`paper_figures.sandbox` v3、`paper_figures.sandbox.r` v2。已退役的 `experiment_code.default` 不动。
+  - worker（60 秒）与评测（30 秒）仍有硬时限，任务卡不再提它；超时照旧按失败运行回给模型。
+- **复核检查时修掉两处**：`runners.py` 里 `CompletedRun` 的文档串超长（E501）；`sandbox_tools.py` 的 `_ws_read` 改了签名却没有返回注解（strict mypy `no-untyped-def`）。
+- **根 `README.md`**：「受控工具执行」一句的「子进程超时」改为「取消任务时连同子进程一起终止，单次运行默认不限时，部署可设时限」。
+- 契约、OpenAPI 基线、前端、API 装配与节点不动。
+- **测试**：skills `test_prompt_registry.py` 改 2 条（出图规范用例的版本号随模板升级；R 变体镜像用例不再把版本锁在 1），新增 1 条（六张沙盒卡都不写「60 秒」和「单次运行控制在」，实验 / 检验卡有「先用小规模跑通再放大」，补图卡没有）。
+
+当日执行并通过：agents 五包 + worker 928 passed / 1 skipped（skills 比上一节多出的 9 条里，6 条是本节新增，3 条是同时在做的参考文献改动加的）；`pytest backend/api/tests` 579 passed / 5 skipped（SQLite，PostgreSQL 未跑）。CI 口径的 Python 段全过：compileall、契约 `validate.py` / `check_compat.py`、`generate_python.py --check` / `--verify`、API import、`export_openapi.py --check`、六包 import。ruff 对照 HEAD（临时 worktree）：本线 13 个 Python 文件只多了中文全角标点类提示（RUF001–003）和 2 处 RUF100（全仓惯用的 `# noqa: BLE001 - 原因`），E501 零新增；strict mypy 在改动行上零报错。用户 00:47 重启的 API 已经是补齐后的代码；提示词注册表在进程内缓存（`_prompt_registry`），提示词改动要再重启一次 API 才生效。
+
+未验：去掉「60 秒」之后，真实模型会不会写出长时间运行的脚本。API 下没有时限，只能靠用户取消。
+
 ### P1：新任务控制链（已落地，继续补端到端自动化）
 
 - 首页与确认页已使用现有 DOM 创建 Project/TaskRun；
