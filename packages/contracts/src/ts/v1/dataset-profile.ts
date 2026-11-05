@@ -292,7 +292,7 @@ export interface DataInput {
    */
   download_url: string | null;
   /**
-   * 是否满足下发到沙盒工作区 data/ 的条件（.csv 文件、同项目产物、≤ 10 MB）——不满足的附件数据阶段看不到，只作附件摘要。
+   * 数据准备时是否成功读取该项目上传的 CSV 或 Excel 工作表。历史记录按当时的 CSV 下发规则判断。
    */
   staged: boolean;
 }

@@ -136,7 +136,7 @@ class PlanOption(BaseModel):
     risks: list[str] = Field(..., description="该方案的主要风险与失效条件。")
     language: constr(min_length=1) | None = Field(
         None,
-        description="实现语言（小写标识：python / r / matlab / octave / julia …），随 G1 一并确认并决定实验阶段的执行器路由（设计 §7.4）；节点只在当前执行器可用的语言里选。可选字段：2026-09-06 之前的运行没有该键或为 null，消费者按 python 理解。",
+        description="实现语言（小写标识：python / r / matlab / julia …），随 G1 一并确认并决定实验阶段的执行器路由（设计 §7.4）；节点只在当前执行器可用的语言里选。可选字段：2026-09-06 之前的运行没有该键或为 null，消费者按 python 理解。",
     )
 
 

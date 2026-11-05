@@ -91,9 +91,15 @@ export interface AuditFinding {
    */
   scope: string;
   /**
-   * 发现类型：unsourced_number 无出处数值（不在冻结清单与材料中）；phantom_figure 图引用 / 插图没有对应的真实图件；phantom_table 表引用在全文找不到带该编号表题的表格；unverified_citation 引用标记或参考文献条目不在已验证的引用库中。消费者须容忍未知取值。
+   * 发现类型：unsourced_number 无出处数值；phantom_figure 图引用或插图没有真实图件；phantom_table 表引用没有对应表格；unverified_citation 引用未经验证；semantic_inconsistency 事实核对提示结论与依据不一致（附双方原文，须复核）；semantic_review_incomplete 事实核对未完成。消费者须容忍未知取值。
    */
-  kind: "unsourced_number" | "phantom_figure" | "phantom_table" | "unverified_citation";
+  kind:
+    | "unsourced_number"
+    | "phantom_figure"
+    | "phantom_table"
+    | "unverified_citation"
+    | "semantic_inconsistency"
+    | "semantic_review_incomplete";
   /**
    * 违规 token 原样取样（最多 8 个）：数值 / 「图 N」「表 N」与插图文件名 / 引用标记（[3]、\cite{key}）。字段名沿用首版（改名即破坏性变更）。
    */
