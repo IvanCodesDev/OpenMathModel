@@ -2313,9 +2313,9 @@ body.is-resizing-modeling .focused-modeling-resizer::before {
 .focused-stage-pane .focused-workspace-tabs {
   position: absolute;
   z-index: 3;
-  top: 1px;
-  right: 1px;
-  left: 1px;
+  top: 0;
+  right: 0;
+  left: 0;
   width: auto;
   max-width: none;
   height: 48px;
@@ -4400,27 +4400,6 @@ html[data-reduce-motion="on"] .assistant-block-reveal { animation: none; }
 .approval-evidence-figure.is-viewable:hover img,
 .approval-evidence-figure.is-viewable:focus-visible img { border-color: #9a9a94; }
 .approval-evidence-figure.is-viewable:focus-visible { outline: 2px solid #1f5f8b; outline-offset: 2px; }
-/* 审批卡的「上一轮反馈」（H4）：回退重做轮的闸门在选项上方摆出这轮为什么重做、上一轮错在哪。
-   与 G4 证据块同一套紧凑排版；左侧色条标明这是被作废的上一轮的事实，不是本轮结论 */
-.approval-feedback {
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border: 1px solid #e4e4e1;
-  border-left: 3px solid #c9a66b;
-  border-radius: 10px;
-  background: #fcfbf8;
-  font-size: 13px;
-  line-height: 1.55;
-  color: #4c4c48;
-}
-.approval-feedback-title { margin: 0 0 4px; font-weight: 650; color: #3a3a36; }
-.approval-feedback-lead { margin: 0; color: #3a3a36; }
-.approval-feedback-items { margin: 4px 0 0; padding-left: 1.2em; }
-.approval-feedback-items li { margin: 2px 0; font-size: 12px; color: #5d5d57; overflow-wrap: anywhere; }
-/* 块不留下边距（后面是选项列表 / 证据块时由它们的上边距隔开）；紧跟主操作时补足同样的 12px，
-   否则阶段页左栏整宽按钮只剩自带的 6px，贴在块下沿 */
-.approval-feedback + .running-live-cta,
-.approval-feedback + .focused-stage-cta { margin-top: 12px; }
 html[data-reduce-motion="on"] .stream-in,
 html[data-reduce-motion="on"] .stream-item.is-waiting .stream-row > i { animation: none; }
 html[data-reduce-motion="on"] .stream-title.title-shine-once {
@@ -5154,16 +5133,16 @@ html[data-reduce-motion="on"] .focused-step[data-stage-status="RUNNING"] .focuse
 }
 
 .focused-stage-pane .focused-workspace-tabs {
-  top: 1px;
-  right: 1px;
-  left: 1px;
+  top: 0;
+  right: 0;
+  left: 0;
   height: var(--ax-tabs-height);
   padding: 0 var(--ax-tabs-inset);
   display: flex;
   align-items: center;
   gap: 4px;
   border-bottom: 1px solid var(--ax-border);
-  border-radius: calc(var(--ax-radius-container) - 1px) calc(var(--ax-radius-container) - 1px) 0 0;
+  border-radius: var(--ax-radius-container) var(--ax-radius-container) 0 0;
   background: var(--ax-surface);
 }
 
@@ -5739,6 +5718,38 @@ html[data-reduce-motion="on"] .focused-step[data-stage-status="RUNNING"] .focuse
 .focused-stage-pane .focused-experiment-notes li + li { margin-top: 12px; }
 .focused-stage-pane .focused-experiment-notes h2 + p,
 .focused-stage-pane .focused-experiment-notes h2 + .stage-rich-text { margin-top: 10px; }
+
+/* 稳健性小节按来源分组（稳健性复跑 / 独立审稿 / 评审判读 / 风险提示）：组名是一行带发丝线的
+   次要色小标题，组间空一档；复跑的一句话结论作组导语，次要色两行截断。条目外观见 .stage-note-list */
+.focused-stage-pane .focused-experiment-notes .stage-note-group { margin-top: 16px; }
+.focused-stage-pane .focused-experiment-notes .stage-note-group + .stage-note-group { margin-top: 28px; }
+.focused-stage-pane .focused-experiment-notes .stage-note-list { margin-top: 12px; }
+.focused-stage-pane .stage-note-group-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ax-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: .02em;
+}
+.focused-stage-pane .stage-note-group-title::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--ax-border);
+}
+.focused-stage-pane .stage-note-lead {
+  display: block;
+  margin-top: 8px;
+  color: var(--ax-text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.focused-stage-pane .stage-note-lead.stage-clamp { display: -webkit-box; }
+.focused-stage-pane .stage-note-lead.stage-clamp.is-open { display: block; }
 
 .focused-stage-pane .focused-run-meta {
   padding-top: 12px;
@@ -6680,20 +6691,48 @@ html[data-reduce-motion="on"] .editor-page .editor-stream-caret {
 .stage-strategy-list .stage-strategy-body.stage-clamp { display: -webkit-box; }
 .stage-strategy-list .stage-strategy-body.stage-clamp.is-open { display: block; }
 
-/* 数据页「清洗执行与独立审稿」条目：与结果页「稳健性与风险结论」同一套三态条目
-   （结果页的外观挂在 .focused-experiment-notes 下，这里独立成类复用，图标按 is-* 着色）。
-   小节标题跟在策略列表之后，需要自己的上间距（.focused-section h2 的 margin 被面板样式归零） */
+/* 三态结论条目（noteItem：结果页「稳健性与风险结论」各组 / 数据页「清洗执行与独立审稿」共用）：
+   状态图标 + 标题行（名称 + 状态 / 实测与阈值 / 轮次小标签）+ 另起一行的次要色说明（两行截断、
+   点击展开）。名称、数字与长句分层，三十来条检查不再挤成一面字墙。
+   结果页的旧 .focused-experiment-notes li 规则仍服务 ?demo=1 的静态列表，这里同权重靠后覆盖。
+   数据页小节标题跟在策略列表之后，需要自己的上间距（.focused-section h2 的 margin 被面板样式归零） */
 .focused-stage-pane .raw-preview-section .stage-note-heading,
 .raw-preview-section .stage-note-heading { margin-top: 22px; }
 .stage-note-list { margin: 10px 0 0; padding: 0; list-style: none; }
-.stage-note-list li { position: relative; margin: 7px 0; padding-left: 24px; color: #4c4c48; font-size: 13px; line-height: 1.5; }
-.stage-note-list li > i { position: absolute; top: 1px; left: 0; font-size: 17px; color: #2e7d4f; }
+.stage-note-list li { position: relative; margin: 0; padding-left: 26px; color: #30302d; font-size: 14px; line-height: 1.6; }
+.stage-note-list li + li { margin-top: 14px; }
+.stage-note-list li > i { position: absolute; top: 3px; left: 0; margin: 0; font-size: 17px; color: #2e7d4f; }
 .stage-note-list li.is-warn > i { color: #a16207; }
 .stage-note-list li.is-fail > i { color: #b3382c; }
-.focused-stage-pane .stage-note-list li { color: var(--ax-text-primary); font-size: 14px; line-height: 1.7; }
+.focused-stage-pane .stage-note-list li { margin: 0; padding-left: 26px; color: var(--ax-text-primary); font-size: 14px; line-height: 1.6; }
+.focused-stage-pane .stage-note-list li + li { margin-top: 14px; }
 .focused-stage-pane .stage-note-list li > i { color: var(--ax-success); }
 .focused-stage-pane .stage-note-list li.is-warn > i { color: var(--ax-warning); }
 .focused-stage-pane .stage-note-list li.is-fail > i { color: var(--ax-danger); }
+
+.stage-note-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.stage-note-title { margin-right: 4px; font-weight: 600; }
+.stage-note-tag {
+  max-width: 100%;
+  padding: 0 8px;
+  border-radius: 10px;
+  color: var(--ax-text-secondary, #5f5f5a);
+  background: var(--ax-muted, #f1f1ef);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.stage-note-tag.is-pass { color: #276d4b; background: #eaf5ee; font-weight: 600; }
+.stage-note-tag.is-warn { color: #8a5406; background: #fbf1dc; font-weight: 600; }
+.stage-note-tag.is-fail { color: #b3382c; background: #fbeae7; font-weight: 600; }
+.stage-note-detail,
+.stage-note-text { display: block; }
+.stage-note-detail { margin-top: 3px; color: var(--ax-text-secondary, #6a6a65); font-size: 13px; line-height: 1.65; }
+.stage-note-detail.stage-clamp,
+.stage-note-text.stage-clamp { display: -webkit-box; }
+.stage-note-detail.stage-clamp.is-open,
+.stage-note-text.stage-clamp.is-open { display: block; }
 
 /* 字段说明页的真实字段表：名称列不折行，说明列吃掉剩余宽度 */
 .focused-workspace .stage-field-table th { white-space: nowrap; }

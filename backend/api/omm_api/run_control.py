@@ -63,6 +63,7 @@ from .events import append_event
 from .ids import new_id
 from .llm import ChatOutcome, LlmConfig, complete_once, endpoint_strength, is_third_party_host
 from .orm import ApprovalRequestRow, RunNoteRow, StepRunRow, TaskRunRow
+from .approval_feedback import pending_gate_choices
 from .serialize import utcnow
 from .workflow import STAGE_LABELS, STAGES
 
@@ -333,7 +334,7 @@ def load_context(
         ).scalars().first()
         if approval is not None:
             context.approval_id = approval.id
-            context.approval_title = approval.title
+            context.approval_title, options = pending_gate_choices(approval)
             context.options = [
                 GateOption(
                     id=str(option.get("id") or ""),
@@ -341,7 +342,7 @@ def load_context(
                     description=str(option.get("description") or ""),
                     recommended=option.get("recommended") is True,
                 )
-                for option in (approval.options or [])
+                for option in options
                 if option.get("id")
             ]
             try:

@@ -16,7 +16,6 @@ from omm_agent_core import TaskState
 from omm_agent_core.errors import ErrorCode
 from omm_contracts import ModelingWorkspaceView
 
-from .approval_feedback import VIEW_DESCRIPTION_CHARS, approval_description
 from .blobstore import ArtifactBlobStore, has_readable_local_content
 from .engine_glue import last_step_error_code
 from .orm import (
@@ -27,6 +26,7 @@ from .orm import (
     StepRunRow,
     TaskRunRow,
 )
+from .approval_feedback import pending_gate_choices
 from .serialize import iso_z
 from .stage_outputs import (
     StageState,
@@ -233,12 +233,13 @@ def _page_status(
 def _approval_projection(row: ApprovalRequestRow | None) -> dict[str, Any] | None:
     if row is None:
         return None
+    title, options = pending_gate_choices(row)
     return {
         "id": row.id,
-        "title": row.title,
-        # 回退重做轮里开的门才有：审批卡上的「上一轮反馈」正文（approval_feedback）
-        "description": approval_description(row.evidence, VIEW_DESCRIPTION_CHARS),
-        "options": list(row.options or []),
+        "title": title,
+        # 回退重做的反馈摘要（evidence.feedback）只留后台审计，不给前台用户看
+        "description": None,
+        "options": options,
     }
 
 
@@ -248,7 +249,7 @@ def _preferred_option(approval: ApprovalRequestRow | None) -> str | None:
     没有推荐或推荐不唯一则不替用户默选（按钮 no-op，用户须显式选择）。"""
     if approval is None:
         return None
-    options = list(approval.options or [])
+    _, options = pending_gate_choices(approval)
     recommended = [
         option
         for option in options
@@ -321,13 +322,13 @@ def _agent_projection(
 
     if run.status == "WAITING_APPROVAL" and approval is not None:
         state = "WAITING_APPROVAL"
-        label = approval.title
+        label, _ = pending_gate_choices(approval)
         preselected = _preferred_option(approval)
         if _revision_round(approval):
             summary = _revision_gate_summary(approval, preselected)
             approve_label = "确认重做起点"
         else:
-            summary = f"{approval.title}。确认后，Agent 将从当前检查点继续执行。"
+            summary = f"{label}。确认后，Agent 将从当前检查点继续执行。"
             approve_label = "确认并继续"
         action = {
             "kind": "approve",

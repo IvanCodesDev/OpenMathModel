@@ -1672,7 +1672,7 @@ def _project(
                 "requested_by_step": str(payload.get("requested_by_step") or ""),
             }
             status_reason = "等待方案确认"
-        # 回退重做轮里开的门：拍板时要看得到这轮为什么重做、上一轮错在哪（审批卡「上一轮反馈」）
+        # 回退重做轮里开的门：这轮为什么重做、上一轮错在哪记进审批行，只留后台审计、不下发前端
         digest = approval_feedback.feedback_digest(feedback, str(payload.get("resume_state") or ""))
         if digest is not None:
             evidence["feedback"] = digest

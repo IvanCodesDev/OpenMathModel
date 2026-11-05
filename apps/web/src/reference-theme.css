@@ -92,7 +92,14 @@ html:root .search-filter {
   isolation: isolate;
 }
 
+/* Cover the panel's whole border box, not 1px inside it. The panel border is
+   transparent, so the leftover sliver at 125%/150%/175% scaling lets scrolled
+   text show through above the tabs. */
 .focused-stage-pane .focused-workspace-tabs {
+  top: 0;
+  right: 0;
+  left: 0;
+  border-top-left-radius: var(--ax-radius-container);
   background: var(--ax-surface, #fff);
 }
 

@@ -894,6 +894,11 @@ const EXPERIMENT_STAGE: Record<string, string> = {
   "满足率": "Fill rate",
   "平衡度": "Balance",
   "稳健性与风险结论": "Robustness and risk",
+  // 稳健性小节的条目分组（stage-content：noteGroup）
+  "稳健性复跑": "Robustness rerun",
+  "独立审稿": "Independent review",
+  "评审判读": "Reviewer judgments",
+  "风险提示": "Risks",
   "稳健性复跑未执行": "Robustness rerun not executed",
   "稳健性复跑未完成": "Robustness rerun did not finish",
   "通过": "Passed",
@@ -1327,8 +1332,6 @@ const PAPER_AND_DELIVERY: Record<string, string> = {
   "来源可核": "source verified",
   "按标题匹配": "matched by title",
   "未验证": "unverified",
-  // 审批卡的「上一轮反馈」（H4）：正文是服务端摘好的中文原文
-  "上一轮反馈": "Feedback from the previous round",
   // G4 定稿闸门卡片的内嵌证据（H5 切片 s30）
   "定稿前的事实核对": "Facts to check before final approval",
   "终稿审计发现": "Final-draft audit found",

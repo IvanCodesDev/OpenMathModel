@@ -1,17 +1,17 @@
-"""审批卡的「上一轮反馈」（H4）：回退重做轮里开出的闸门，把反馈包摘成拍板的人看得懂的几行。
+"""回退重做轮里开出的闸门：把反馈包摘成几行，存进审批行留作后台审计。
 
 反馈包（``TaskRunSnapshot.iteration_feedback``）由 reducer 在回退落地前打好：回退原因、谁触发的
 （图的条件边 / 闸门上的重做选项 / 用户在对话或修订轮里的原话）、第几轮、被作废的上一轮产出。
-重做的节点与审稿人早就在读它，拍板的人却看不到——重做轮的 G1 / G2 / G4 与首轮长得一样，G3 只在
-标题里多一句「较上一轮」。闸门投影时把它摘成：
+闸门投影时把它摘成：
 
 - 第一行是来由：从哪一段起回退重做、谁触发的、第几轮；
 - 之后每行一条事实（「- 」开头）：回退原因、作废了哪几段的上一轮产出，再按闸门所在阶段取材——
   结果验证（G3）取上一轮未过的稳健性检查与审稿阻断意见，论文撰写（G4）取上一轮终稿审计发现与
   质量告警，建模方案（G1）取上一轮推荐的方案，数据准备（G2）取上一轮的数据结论。
 
-结果存进审批行的 ``evidence["feedback"]``，经契约现成的 ``description`` 字段给到工作台视图与审批
-接口。只转述事实、数字原样，不评判本轮好坏；首轮闸门没有反馈包，不出现。
+结果只存进审批行的 ``evidence["feedback"]``：里面是检查阈值、审稿原文这类内部细节，不经任何接口
+下发前端（工作台视图与审批接口的 ``description`` 恒为 null）。只转述事实、数字原样，不评判本轮
+好坏；首轮闸门没有反馈包，不出现。
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ from typing import Any
 from omm_agent_core import WORK_SEQUENCE
 from omm_agent_skills import summarize_kinds
 
+from .orm import ApprovalRequestRow
 from .workflow import STAGE_LABELS
 
-#: 逐条点名的上限：给拍板用的样本，不是搬运整份审稿 / 审计报告。
+#: 逐条点名的上限：只留样本，不是搬运整份审稿 / 审计报告。
 CHECKS_LIMIT = 4
 BLOCKERS_LIMIT = 3
 FINDINGS_LIMIT = 3
@@ -33,9 +34,8 @@ WARNINGS_LIMIT = 2
 #: 单条事实里引用的原文（检查说明、审稿意见、审计发现）与回退原因的字数上限。
 ITEM_CHARS = 160
 REASON_CHARS = 200
-#: 契约上限：工作台视图 ``pending_approval.description`` 2000 字、审批接口 ``description`` 4000 字。
-VIEW_DESCRIPTION_CHARS = 2000
-API_DESCRIPTION_CHARS = 4000
+#: 存进审批行的摘要全文上限。
+TEXT_CHARS = 4000
 
 _REDO_OPTION = re.compile(r"^redo:[A-Z_]+$")
 _AUTO_REASON_PREFIX = re.compile(r"^图 \S+ 条件边自动回退：")
@@ -54,6 +54,27 @@ def _clip(text: Any, limit: int = ITEM_CHARS) -> str:
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
+
+
+def pending_gate_choices(row: ApprovalRequestRow) -> tuple[str, list[dict[str, Any]]]:
+    """Use the recorded automatic retry limit for new and already pending G3 decisions."""
+    evidence = _mapping(row.evidence)
+    exhausted = _mapping(evidence.get("iteration"))
+    options = list(row.options or [])
+    if (row.status != "PENDING" or evidence.get("gate") != "G3"
+            or exhausted.get("code") != "E430"):
+        return row.title, options
+    target = exhausted.get("to")
+    choices = [dict(option) for option in options]
+    for option in choices:
+        if option.get("id") == f"redo:{target}":
+            option.pop("recommended", None)
+    impact = _mapping(evidence.get("impact"))
+    findings = _mappings(impact.get("reviewer_findings")) or _mappings(impact.get("checks_reviewer_findings"))
+    issue = _clip(findings[0].get("issue"), 140) if findings else ""
+    reason = issue or row.title.removesuffix("。请确认实验结果的处置方式")
+    title = f"{_label(target)}已自动重做 {exhausted.get('taken')} 轮。{reason}"
+    return title[:300], choices
 
 
 def _mappings(value: Any) -> list[Mapping[str, Any]]:
@@ -237,7 +258,7 @@ def feedback_digest(feedback: Any, gate_state: str) -> dict[str, Any] | None:
         "from_state": str(package.get("from_state") or "") or None,
         "auto": bool(package.get("auto")),
         "iteration": iteration,
-        "text": _fit(text, API_DESCRIPTION_CHARS),
+        "text": _fit(text, TEXT_CHARS),
     }
 
 
@@ -249,15 +270,7 @@ def _fit(text: str, limit: int) -> str:
     return (text[:cut] if cut > 0 else text[: limit - 2]) + "\n…"
 
 
-def approval_description(evidence: Any, limit: int) -> str | None:
-    """审批行 evidence → 契约 ``description``（「上一轮反馈」正文）；不是重做轮的闸门 → None。"""
-    text = str(_mapping(_mapping(evidence).get("feedback")).get("text") or "").strip()
-    return _fit(text, limit) if text else None
-
-
 __all__ = (
-    "API_DESCRIPTION_CHARS",
-    "VIEW_DESCRIPTION_CHARS",
-    "approval_description",
+    "TEXT_CHARS",
     "feedback_digest",
 )

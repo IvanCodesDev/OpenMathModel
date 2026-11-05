@@ -21,7 +21,7 @@ from omm_contracts import (
 )
 
 from . import orm
-from .approval_feedback import API_DESCRIPTION_CHARS, approval_description
+from .approval_feedback import pending_gate_choices
 
 
 def utcnow() -> datetime:
@@ -149,13 +149,14 @@ def paper_export_to_contract(row: orm.PaperExportRow) -> PaperExport:
 
 
 def approval_to_contract(row: orm.ApprovalRequestRow) -> ApprovalRequest:
+    title, options = pending_gate_choices(row)
     return ApprovalRequest(
         id=row.id,
         run_id=row.run_id,
         decision_type=row.decision_type,
-        title=row.title,
-        description=approval_description(row.evidence, API_DESCRIPTION_CHARS),
-        options=row.options,
+        title=title,
+        description=None,  # 回退重做的反馈摘要（evidence.feedback）只留后台审计，不下发前端
+        options=options,
         evidence_snapshot_id=None,  # Evidence 体系落地前允许为空（v1 契约注释）
         status=row.status,
         resolution=row.resolution,

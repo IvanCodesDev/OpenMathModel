@@ -242,14 +242,61 @@ export function prepareStageTabs(root: HTMLElement): void {
 
 // ── 结论条目（结果页「稳健性与风险结论」/ 数据页「清洗执行与独立审稿」共用） ──────
 
-/** 三态条目：图标按 is-* 着色，「标签：正文」，正文可能成段（R3：默认三行截断、点击展开）。 */
-function noteItem(tone: string, iconName: string, label: string, detail: string): HTMLElement {
+interface NoteContent {
+  /** 判定文字（通过 / 未通过 / 通过验收…）：标题后的第一枚标签，随条目色调着色。 */
+  status?: string;
+  /** 实测与阈值、轮数、复跑一致性这类短事实：标题后的中性小标签。 */
+  facts?: string[];
+  /** 模型或脚本给的说明长句：另起一行、次要色（R3：默认两行截断、点击展开）。 */
+  detail?: string;
+}
+
+/**
+ * 三态条目：图标按 is-* 着色。标题行 = 名称 + 状态 / 事实小标签，说明另起一行——名称、数字与
+ * 长句分层呈现，不拼成同一段。没有名称的条目（风险）说明本身就是正文。
+ */
+function noteItem(tone: string, iconName: string, title: string, content: NoteContent = {}): HTMLElement {
   const item = el("li", `is-${tone}`);
-  const body = richInline(detail);
-  body.prepend(el("strong", "", `${label}：`));
-  clampExpandable(body, 3);
+  const body = el("div", "stage-note-body");
+  if (title) {
+    const head = el("div", "stage-note-head");
+    head.append(el("strong", "stage-note-title", title));
+    if (content.status) head.append(el("span", `stage-note-tag is-${tone}`, content.status));
+    for (const fact of content.facts ?? []) head.append(el("span", "stage-note-tag", fact));
+    body.append(head);
+  }
+  if (content.detail) {
+    const detail = richInline(content.detail);
+    detail.classList.add(title ? "stage-note-detail" : "stage-note-text");
+    body.append(clampExpandable(detail, 2));
+  }
   item.append(icon(iconName), body);
   return item;
+}
+
+/** 几段说明接成一段：前一段已以句读收尾时不再补「。」（审稿结论常自带句号）。 */
+function joinClauses(parts: string[]): string {
+  return parts.filter(Boolean).reduce(
+    (text, part) => (!text ? part : /[。！？；.!?;]$/.test(text) ? `${text}${part}` : `${text}。${part}`),
+    "",
+  );
+}
+
+/** 条目分组（结果页稳健性小节按来源分组）：带发丝线的组名 + 可选导语；没有条目的组不出现。 */
+function noteGroup(title: string, items: Array<HTMLElement | null>, lead = ""): HTMLElement | null {
+  const filled = items.filter((item): item is HTMLElement => item !== null);
+  if (!filled.length) return null;
+  const group = el("div", "stage-note-group");
+  group.append(el("h3", "stage-note-group-title", title));
+  if (lead) {
+    const text = richInline(lead);
+    text.classList.add("stage-note-lead");
+    group.append(clampExpandable(text, 2));
+  }
+  const list = el("ul", "stage-note-list");
+  list.append(...filled);
+  group.append(list);
+  return group;
 }
 
 /**
@@ -260,21 +307,24 @@ function noteItem(tone: string, iconName: string, label: string, detail: string)
 function reviewNoteItem(subject: string, skipped: string, section: ReviewSection): HTMLElement | null {
   if (section.kind === "absent") return null;
   if (section.kind === "skipped") {
-    return noteItem("warn", "warning-circle", t(skipped), section.reason);
+    return noteItem("warn", "warning-circle", t(skipped), { detail: section.reason });
   }
   const rerunCopy = section.rerun === "consistent" ? "复跑一致" : section.rerun === "inconsistent" ? "复跑不一致" : "未复跑";
   const findings = section.findings
     .map(row => `[${t(row.severityLabel)}] ${row.text}`)
     .join("；");
   if (section.kind === "stalemate") {
-    const facts = [t("未通过"), `${section.rounds} ${t("轮")}`, `${section.blockers} ${t("条阻断性意见未解决")}`, t(rerunCopy)];
-    const tail = findings ? `。${t("未解决意见")}：${findings}` : "";
-    return noteItem("fail", "x-circle", t(subject), `${facts.join("｜")} — ${section.reason}${tail}`);
+    return noteItem("fail", "x-circle", t(subject), {
+      status: t("未通过"),
+      facts: [`${section.rounds} ${t("轮")}`, `${section.blockers} ${t("条阻断性意见未解决")}`, t(rerunCopy)],
+      detail: joinClauses([section.reason, findings && `${t("未解决意见")}：${findings}`]),
+    });
   }
-  const facts = [t("通过"), `${section.rounds} ${t("轮")}`, `${section.findings.length} ${t("条意见")}`, t(rerunCopy)];
-  const lead = section.summary ? `${facts.join("｜")} — ${section.summary}` : facts.join("｜");
-  const tail = findings ? `。${t("意见")}：${findings}` : "";
-  return noteItem("pass", "check-circle", t(subject), `${lead}${tail}`);
+  return noteItem("pass", "check-circle", t(subject), {
+    status: t("通过"),
+    facts: [`${section.rounds} ${t("轮")}`, `${section.findings.length} ${t("条意见")}`, t(rerunCopy)],
+    detail: joinClauses([section.summary, findings && `${t("意见")}：${findings}`]),
+  });
 }
 
 // ── 数据准备页（DatasetProfile → data-report 面板） ─────────────────────────
@@ -385,10 +435,9 @@ function renderDataPanel(root: HTMLElement, profile: DatasetProfile): void {
       preview.append(el("h2", "stage-note-heading", t("清洗执行与独立审稿")));
       const list = el("ul", "stage-note-list");
       if (cleaning.kind === "skipped") {
-        list.append(noteItem("warn", "warning-circle", t("清洗未执行"), cleaning.reason));
+        list.append(noteItem("warn", "warning-circle", t("清洗未执行"), { detail: cleaning.reason }));
       } else {
         const facts = [
-          t(cleaning.passed ? "通过验收" : "未通过验收"),
           `${cleaning.attempts} ${t("波")}`,
           `${t("保留")} ${cleaning.rowsAfter} / ${cleaning.rowsBefore} ${t("行")}`,
           `${t("删行")} ${cleaning.deletedRatio}`,
@@ -399,8 +448,11 @@ function renderDataPanel(root: HTMLElement, profile: DatasetProfile): void {
             : "";
           facts.push(`${t("插补列")} ${cleaning.imputed.join("、")}${targets}`);
         }
-        const detail = cleaning.summary ? `${facts.join("｜")} — ${cleaning.summary}` : facts.join("｜");
-        list.append(noteItem(cleaning.tone, cleaning.passed ? "check-circle" : "x-circle", t("清洗结果"), detail));
+        list.append(noteItem(cleaning.tone, cleaning.passed ? "check-circle" : "x-circle", t("清洗结果"), {
+          status: t(cleaning.passed ? "通过验收" : "未通过验收"),
+          facts,
+          detail: cleaning.summary,
+        }));
         const review = reviewNoteItem("清洗脚本独立审稿", "清洗脚本独立审稿未执行", cleaning.review);
         if (review) list.append(review);
       }
@@ -682,24 +734,25 @@ function renderCleanDataPanel(root: HTMLElement, profile: DatasetProfile): void 
   notesTitle.append(el("h2", "", t("结论与决策")));
   notesSection.append(notesTitle);
   const notes = el("ul", "stage-note-list clean-data-notes");
-  if (view.summary) notes.append(noteItem("info", "chat-text", t("清洗工程师自述"), view.summary));
+  if (view.summary) notes.append(noteItem("info", "chat-text", t("清洗工程师自述"), { detail: view.summary }));
   const review = reviewNoteItem("清洗脚本独立审稿", "清洗脚本独立审稿未执行", view.review);
   if (review) notes.append(review);
   if (view.decision) {
     const when = localizedMoment(view.decision.resolvedAt);
-    const detail = `${t(view.decision.label)}（${view.decision.actor} · ${when}）`
-      + (view.decision.comment ? ` — ${view.decision.comment}` : "")
-      + (view.decision.usesCleaned === false ? `。${t("后续阶段使用 data/ 原始文件")}` : view.decision.usesCleaned ? `。${t("后续阶段使用 cleaned/ 清洗后数据")}` : "");
-    notes.append(noteItem(view.decision.usesCleaned === null ? "warn" : "pass", "gavel", t("G2 数据确认"), detail));
+    const downstream = view.decision.usesCleaned === false
+      ? t("后续阶段使用 data/ 原始文件")
+      : view.decision.usesCleaned ? t("后续阶段使用 cleaned/ 清洗后数据") : "";
+    notes.append(noteItem(view.decision.usesCleaned === null ? "warn" : "pass", "gavel", t("G2 数据确认"), {
+      status: t(view.decision.label),
+      facts: [`${view.decision.actor} · ${when}`],
+      detail: joinClauses([view.decision.comment ?? "", downstream]),
+    }));
   } else {
-    notes.append(noteItem(
-      "info",
-      "info",
-      t("G2 数据确认"),
-      view.deletionOverThreshold || view.imputedTargets.length
+    notes.append(noteItem("info", "info", t("G2 数据确认"), {
+      detail: view.deletionOverThreshold || view.imputedTargets.length
         ? t("影响面超过阈值，等待人工确认数据处理方式")
         : t("影响面在阈值内，未触发人工确认；后续阶段使用清洗后数据"),
-    ));
+    }));
   }
   notesSection.append(notes);
 
@@ -1167,8 +1220,7 @@ function roundComparisonItem(view: RoundComparisonView): HTMLElement {
   if (view.notRechecked.length) {
     buckets.push(`${t("本轮未复检")} ${view.notRechecked.length}（${t("本轮脚本里没有同 id 的检查")}）：${view.notRechecked.join("、")}`);
   }
-  const detail = buckets.length ? `${facts.join("｜")} — ${buckets.join("；")}` : facts.join("｜");
-  return noteItem("info", "clock-counter-clockwise", t("较上一轮"), detail);
+  return noteItem("info", "clock-counter-clockwise", t("较上一轮"), { facts, detail: buckets.join("；") });
 }
 
 function renderExperimentsPanel(root: HTMLElement, summary: ExperimentSummary): void {
@@ -1218,65 +1270,59 @@ function renderExperimentsPanel(root: HTMLElement, summary: ExperimentSummary): 
   const notes = panel.querySelectorAll<HTMLElement>(".focused-experiment-notes article");
   const robustness = notes[0];
   if (robustness) {
-    const heading: HTMLElement[] = [el("h2", "", t("稳健性与风险结论"))];
-    const list = el("ul");
-    // 沙盒复跑的稳健性检查放最前：数字来自检验脚本的标记行（G3 结果采用闸门的
-    // 判定依据），一句话结论与论文引用的是同一句；没跑成 / 没跑时把原因摆出来，
-    // 不让「未执行」看起来像「全过」。评审判读（模型给出）与风险列在其后。
+    // 条目按来源分四组、各带组名：沙盒复跑的稳健性检查放最前——数字来自检验脚本的标记行
+    // （G3 结果采用闸门的判定依据），一句话结论与论文引用的是同一句，作组导语；没跑成 / 没跑
+    // 时把原因摆出来，不让「未执行」看起来像「全过」。独立审稿、评审判读（模型给出）与风险依次在后。
+    const groups: Array<HTMLElement | null> = [];
     const rerun = describeRobustness(validation?.robustness);
     if (rerun.kind === "executed") {
-      if (rerun.summary) {
-        const summary = el("p");
-        summary.append(richInline(rerun.summary));
-        heading.push(summary);
-      }
-      // 回退重做后的复检：摘要只说本轮，「上一轮没过的那几项这轮怎样了」紧随其后、先于逐项
-      if (rerun.comparison) list.append(roundComparisonItem(rerun.comparison));
+      // 回退重做后的复检：导语只说本轮，「上一轮没过的那几项这轮怎样了」紧随其后、先于逐项
+      const items: HTMLElement[] = rerun.comparison ? [roundComparisonItem(rerun.comparison)] : [];
       for (const row of rerun.rows) {
-        const facts = [t(row.tone === "pass" ? "通过" : "未通过")];
-        if (row.value !== null) facts.push(`${t("实测")} ${row.value}`);
-        if (row.threshold !== null) facts.push(`${t("阈值")} ${row.threshold}`);
+        const measured = [
+          row.value !== null ? `${t("实测")} ${row.value}` : "",
+          row.threshold !== null ? `${t("阈值")} ${row.threshold}` : "",
+        ].filter(Boolean).join(" · ");
+        const facts = measured ? [measured] : [];
         if (row.round) facts.push(t(row.round === "resolved" ? "较上一轮转为通过" : "较上一轮仍未通过"));
-        const detail = row.detail ? `${facts.join("｜")} — ${row.detail}` : facts.join("｜");
-        list.append(noteItem(
-          row.tone,
-          row.tone === "pass" ? "check-circle" : "x-circle",
-          row.name,
-          detail,
-        ));
+        items.push(noteItem(row.tone, row.tone === "pass" ? "check-circle" : "x-circle", row.name, {
+          status: t(row.tone === "pass" ? "通过" : "未通过"),
+          facts,
+          detail: row.detail,
+        }));
       }
+      groups.push(noteGroup(t("稳健性复跑"), items, rerun.summary));
     } else if (rerun.kind === "unfinished") {
-      list.append(noteItem("warn", "warning-circle", t("稳健性复跑未完成"), rerun.summary));
+      groups.push(noteGroup(t("稳健性复跑"), [
+        noteItem("warn", "warning-circle", t("稳健性复跑未完成"), { detail: rerun.summary }),
+      ]));
     } else if (rerun.kind === "skipped") {
-      list.append(noteItem("warn", "warning-circle", t("稳健性复跑未执行"), rerun.reason));
+      groups.push(noteGroup(t("稳健性复跑"), [
+        noteItem("warn", "warning-circle", t("稳健性复跑未执行"), { detail: rerun.reason }),
+      ]));
     }
-    // 独立审稿（§8.4 生成者-评审者环）紧随复跑逐项：同为代码侧的独立证据，G3 的
-    // 另一半依据。实验代码一条、检验脚本一条（条目构造与数据页的清洗审稿共用）。
-    for (const item of [
+    // 独立审稿（§8.4 生成者-评审者环）紧随复跑：同为代码侧的独立证据，G3 的另一半依据。
+    // 实验代码一条、检验脚本一条（条目构造与数据页的清洗审稿共用）。
+    groups.push(noteGroup(t("独立审稿"), [
       reviewNoteItem("实验代码独立审稿", "实验代码独立审稿未执行", describeReview(summary.review)),
       reviewNoteItem("检验脚本独立审稿", "检验脚本独立审稿未执行", describeReview(validation?.robustness?.review)),
-    ]) {
-      if (item) list.append(item);
-    }
-    for (const check of validation?.checks ?? []) {
+    ]));
+    groups.push(noteGroup(t("评审判读"), (validation?.checks ?? []).map(check => {
       const tone = check.result === "pass" ? "pass" : check.result === "warn" ? "warn" : "fail";
-      list.append(noteItem(
-        tone,
-        tone === "pass" ? "check-circle" : tone === "warn" ? "warning-circle" : "x-circle",
-        check.name,
-        check.note,
-      ));
-    }
-    for (const risk of validation?.risks ?? []) {
-      list.append(noteItem("warn", "shield-warning", t("风险"), risk));
-    }
-    robustness.replaceChildren(...heading, list);
-    robustness.hidden = list.childElementCount === 0;
+      const iconName = tone === "pass" ? "check-circle" : tone === "warn" ? "warning-circle" : "x-circle";
+      return noteItem(tone, iconName, check.name, { detail: check.note });
+    })));
+    groups.push(noteGroup(t("风险提示"), (validation?.risks ?? []).map(risk => (
+      noteItem("warn", "shield-warning", "", { detail: risk })
+    ))));
+    const filled = groups.filter((group): group is HTMLElement => group !== null);
+    robustness.replaceChildren(el("h2", "", t("稳健性与风险结论")), ...filled);
+    robustness.hidden = filled.length === 0;
   }
   const advice = notes[1];
   if (advice) {
-    // 空态骨架里两个 article 都是藏着的，填进真实内容才放出
-    advice.hidden = false;
+    // 空态骨架里两个 article 都是藏着的，填进真实内容才放出（没有实现思路就不摆空标题）
+    advice.hidden = !summary.approach_summary.trim();
     advice.replaceChildren(el("h2", "", t("实现思路")), richBlock(summary.approach_summary));
   }
   settleClamps(panel);
