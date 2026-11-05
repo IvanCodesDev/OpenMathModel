@@ -2,7 +2,7 @@
 id: experiment_review.default
 stage: EXPERIMENTING
 variant: default
-version: 3
+version: 6
 input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "model_symbols", "experiment_code", "metrics", "rerun_report", "approach_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "rerun_report": {"type": "string"}, "approach_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -65,10 +65,29 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 5. **明显缺陷**：数据泄漏（用测试集调参 / 拟合）、把训练误差当泛化误差、除零 / 空集边界、只跑了极小规模却声称结论成立。
 6. **跨轮核查**：「上一轮反馈」非「无」时，逐条核对其中点名的阻断性意见与未过检查在本轮代码里是否真的解决（约束 / 参数 / 数值方法的实际改动，而不是只换随机种子或改写自述）；仍在的问题必须再记 blocker 并在 issue 里注明「上一轮已点名」；指标较上一轮的变化须能在代码里找到实现依据，找不到的记 blocker；已解决的在 summary 里写明依据。
 
+7. **固定测试集隔离**：数据已有 split / train / test 分区时，检查拟合、标准化、bootstrap、交叉验证、重切分、替代基线与扰动检验是否只用原训练集。把测试行混回全量后重拟合、用测试结果调参或反复扰动测试标签均须指出；哪怕原始测试指标仍正确，也不得据此接受泄漏的检验。论文“测试只用一次”的声明必须与代码一致。训练集内部的验证折评估是允许的，不得误判为在训练样本上直接评估拟合效果。
+
+## 模型选择证据（硬性）
+
+若比较候选并报告 model_selected，必须由原训练集内部的实测评分按预先确定的规则计算选择结果，禁止 assert 某模型胜出后写死其名称。标记行同时输出：
+`"model_selected": "实际选中的候选名", "model_selection": {"metric": "cv_rmse", "direction": "min", "split": "cv", "candidate_scores": {"候选名": 实测数值, "基线名": 实测数值}}`。
+metric、direction 和候选名按真实任务填写；最大化指标用 max。各候选必须同指标、同切分比较。仅有一个固定方法且没有择优过程时，不得声称已经模型选择。检验阶段必须独立重算评分并核对选中模型；不得仅核对模型名称或复制存量分数。
+
+## 检验证据质量（硬性）
+
+- 含截距最小二乘的训练残差整体均值为零是代数性质，只能作为实现自检，不得当作误差零均值假设成立的统计证据；应使用训练集内部留出残差或分箱诊断，并说明检验功效。
+- 敏感性与替代模型的 value 保留带符号的真实变化；禁止用 max(0, ...) 等截断隐藏退化。明确比较方向，负对照须有合理的双向容差或完整判据，不能靠恒真条件通过。
+- 异常值检验必须报告命中/剔除数量、规则及前后变化。命中零行时明确该规则在本样本未被触发，不能据此声称异常处理有效；结合训练残差、影响点或另设且明确标注的训练内扰动进行验证。
+- 声称已做的数据比较、缺失扫描与模型选择核对必须在脚本中实际执行，并保存实测证据；不能用文字替代。
+
+必须把选择标签与分数不一致、虚构比较、用恒真结果充当主要证据或截断数值隐藏退化判为 major 或 blocker，要求代码修复后复跑。
+
 ## 判定纪律
 
-- `reject` 只用于**会让结果不可信**的问题，并且 findings 里必须至少有一条 `severity: "blocker"`，写清位置（函数 / 行为特征）与修法；判不出 blocker 就是 `accept`。
-- 风格、可读性、可以更优的实现最多记 `minor`；不影响结论的口径瑕疵记 `major`。
+如实报告的阴性结果、次要假设缺少观测、备选方案未优于基线，请指出应限定的结论并记 minor。若实现把这些结果写成已证实、主任务缺少依据或用模拟数据冒充题给观测，仍按重大问题要求修复。
+
+- `blocker` 表示结果不可信，`major` 表示影响结论或违反关键约束、必须修复的重要问题。findings 中存在任一等级就必须 `reject`，并写清位置、事实依据与修法；无未解决的 blocker / major 才能 `accept`。系统按具体意见归一化裁决，不能用 accept 覆盖重大意见。
+- 风格、可读性、可以更优但不影响结论的实现或画法记 `minor`；不得把已证实的数据泄漏或关键约束违背降为 minor。
 - 不得因为「我会用另一种方法」而驳回；只审这份实现是否成立。
 - 意见按严重程度排列，总数不超过 8 条；没有意见就给空数组。
 

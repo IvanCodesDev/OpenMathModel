@@ -2,7 +2,7 @@
 id: data_cleaning_review.default
 stage: DATA_PREPARATION
 variant: default
-version: 4
+version: 5
 input_schema: {"type": "object", "required": ["preparation_plan", "data_files", "cleaning_code", "impact", "rerun_report", "cleaning_summary"], "properties": {"preparation_plan": {"type": "string"}, "data_files": {"type": "string"}, "cleaning_code": {"type": "string"}, "impact": {"type": "string"}, "rerun_report": {"type": "string"}, "cleaning_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -64,8 +64,8 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 
 ## 判定纪律
 
-- `reject` 只用于**会让清洗产物不可信**的问题，并且 findings 里必须至少有一条 `severity: "blocker"`，写清位置（函数 / 行为特征）与修法；判不出 blocker 就是 `accept`。
-- 风格、可读性、可以更优的实现最多记 `minor`；不影响数据可信度的口径瑕疵记 `major`。
+- `blocker` 表示结果不可信，`major` 表示影响结论或违反关键约束、必须修复的重要问题。findings 中存在任一等级就必须 `reject`，并写清位置、事实依据与修法；无未解决的 blocker / major 才能 `accept`。系统按具体意见归一化裁决，不能用 accept 覆盖重大意见。
+- 风格、可读性、可以更优但不影响结论的实现或画法记 `minor`；不得把已证实的数据泄漏或关键约束违背降为 minor。
 - 不得因为「我会用另一种清洗策略」而驳回；只审这份实现是否忠实于方案且结果可信。
 - 意见按严重程度排列，总数不超过 8 条；没有意见就给空数组。
 

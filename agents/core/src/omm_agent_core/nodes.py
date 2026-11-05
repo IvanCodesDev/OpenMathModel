@@ -10,9 +10,39 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, runtime_checkable
 
-from .models import ArtifactRef, TaskRunSnapshot
+from .models import ArtifactRef, StepStatus, TaskRunSnapshot
 from .ports import NodeServices
 from .states import TaskState
+
+
+def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict[str, dict[str, Any]]:
+    """First published definitions since the current plan; later attempts may only fill missing fields."""
+    experiments = (TaskState.EXPERIMENTING, TaskState.VALIDATING)
+    if state not in experiments:
+        return {}
+    history = []
+    for step in reversed(snapshot.steps):
+        if step.state in (TaskState.PROBLEM_ANALYSIS, TaskState.DATA_PREPARATION, TaskState.MODEL_PLANNING):
+            break
+        if step.state in experiments and step.status is StepStatus.SUCCEEDED:
+            history.append(step)
+    initial: dict[str, dict[str, Any]] = {}
+    for step in reversed(history):
+        outputs = step.outputs if step.state is TaskState.EXPERIMENTING else step.outputs.get("robustness") or {}
+        baseline = outputs.get("criterion_baseline") or {}
+        if not baseline:  # Earlier event versions stored just the check rows.
+            rows = (outputs.get("metrics") or outputs).get("checks") or []
+            baseline = {
+                f"check:{row['id']}": {k: row[k] for k in ("threshold", "operator", "direction") if k in row}
+                for row in rows if isinstance(row, Mapping) and row.get("id") and "threshold" in row
+            }
+        for key, record in baseline.items():
+            if not key.startswith("check:") or not isinstance(record, Mapping):
+                continue
+            first = initial.setdefault(key, dict(record))
+            if all(record.get(k) == v for k, v in first.items()):
+                first.update(record)
+    return initial
 
 
 @dataclass(frozen=True)
@@ -34,6 +64,7 @@ class NodeContext:
     #: 是否图自动回退 / 被丢弃的上一轮产出。只有 ``target_state`` 等于本节点状态时才是给
     #: 本节点的重做反馈；没有回退过为 None。
     iteration_feedback: Mapping[str, Any] | None = None
+    initial_check_criteria: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     @staticmethod
     def for_step(
@@ -48,6 +79,7 @@ class NodeContext:
             inputs=dict(snapshot.inputs),
             prior_outputs={key: dict(value) for key, value in snapshot.outputs.items()},
             review_decisions=dict(snapshot.review_decisions),
+            initial_check_criteria=_initial_check_criteria(snapshot, state),
             iteration_feedback=(
                 dict(snapshot.iteration_feedback) if snapshot.iteration_feedback else None
             ),

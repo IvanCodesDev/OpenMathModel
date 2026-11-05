@@ -275,7 +275,7 @@ def _g3_redo_recommended_kwargs() -> dict[str, Any]:
 
 
 #: Graph v2 第三步（条件边）专用剧本：G3 推荐重做实验。同一份脚本在 off / linear-v1 下直接开 G3，
-#: 在 modeling-v2 下先自动回实验两轮再开 G3——控制流**有意**不等价，所以不进 SHADOW_SCENARIOS，
+#: 在 modeling-v2 下自动回实验一次，实测未变则开 G3——控制流**有意**不等价，所以不进 SHADOW_SCENARIOS，
 #: 由专门的测试断言差异恰好是那两轮自动回退。
 CONDITION_EDGE_SCENARIO = ShadowScenario(
     "g3_redo_recommended", drive_g3_accept, build_factory=_g3_redo_recommended_kwargs

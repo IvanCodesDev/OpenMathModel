@@ -2,7 +2,7 @@
 id: data_cleaning.sandbox
 stage: DATA_PREPARATION
 variant: sandbox
-version: 2
+version: 3
 input_schema: {"type": "object", "required": ["preparation_plan", "data_files"], "properties": {"preparation_plan": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "figure_notes": {"type": "string"}}}
 ---
@@ -18,6 +18,7 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 ## 执行硬性要求
 
+Excel 工作表的 CSV 数据视图与原始工作簿同目录。原表保留表头前的说明、公式和单位；逐表核对后清洗，每份观测只计一次。
 1. 用 python_run 执行清洗脚本：读取 data/ 下的原始文件，按准备方案清洗；**原始文件不得改写**。
 2. 清洗结果写入 cleaned/ 目录，与原文件同名（如 data/orders.csv → cleaned/orders.csv），保留表头，UTF-8 编码。
 3. 只做方案列出的清洗动作（缺失值、异常值、去重、类型修正、对齐）；不做归一化/特征构造等建模侧变换——那些留给实验阶段。

@@ -668,6 +668,16 @@ def modeling_v2() -> GraphSpec:
             max_iters=MODELING_V2_AUTO_REDO_ITERS,
         )
     )
+    # A defect in the validation script can be repaired without discarding the experiment.
+    edges.append(
+        GraphEdge(
+            source=TaskState.VALIDATING.value.lower(),
+            target=TaskState.VALIDATING.value.lower(),
+            kind="cond",
+            when="review.gate == 'G3' and review.impact.recommended == 'redo:VALIDATING'",
+            max_iters=1,
+        )
+    )
     return GraphSpec(id="modeling", version=2, nodes=base.nodes, edges=tuple(edges))
 
 

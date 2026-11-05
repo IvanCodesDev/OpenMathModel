@@ -6,8 +6,8 @@ Reviewer 是沙盒消费方在执行体验收通过之后派发的子代理（``
 ``nodes``：这里只有可单测的纯函数与拍板常量，派发与驳回环在 ``nodes._run_review_loop``。
 
 两条纪律（与验证阶段的稳健性复跑同源）：**复跑核对是确定性的**（节点自己再跑一次
-最终脚本、逐键比对指标），模型不得「读代码想象结果」；**驳回必须有 blocker**，
-reject 而列不出一条 blocker 按 accept 记（意见照录），防止无理由驳回耗预算。
+最终脚本、逐键比对指标），模型不得「读代码想象结果」；**重大意见必须解决**，
+blocker / major 均阻断自动接受，不能被模型给出的 accept 覆盖。
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ __all__ = [
     "ROBUSTNESS_REVIEW_FOCUS",
     "ROBUSTNESS_REVIEW_PROMPT_ID",
     "compare_metrics",
+    "blocking_findings",
     "findings_material",
     "is_timing_key",
     "normalize_verdict",
@@ -128,7 +129,7 @@ _VERDICT_ALIASES = {
 #: 实验审稿人的静读要点（缺省）；清洗 / 稳健性审稿人各自传自己的 ``focus``。
 EXPERIMENT_REVIEW_FOCUS = (
     "先对照方案、假设表与符号表静读脚本正文（实现是否偷换假设、"
-    "指标口径是否与基线同口径、随机种子是否显式使用、结果表是否真的写出）；"
+    "指标口径是否与基线同口径、固定测试集是否泄漏进拟合或模型选择、随机种子是否显式使用、结果表是否真的写出）；"
 )
 CLEANING_REVIEW_FOCUS = (
     "先对照数据准备方案静读清洗脚本正文（缺失值 / 异常值处理是否按方案、"
@@ -138,7 +139,7 @@ CLEANING_REVIEW_FOCUS = (
 ROBUSTNESS_REVIEW_FOCUS = (
     "先对照实验脚本与须检验的假设静读检验脚本正文（每项检查是否真的扰动 / 重采样 / "
     "对比而非写死 passed、passed 与 value / threshold 的方向是否一致、阈值是否为了"
-    "通过而调、检查是否复用了实验逻辑而不是无关的玩具、assumption_id 指向是否成立）；"
+    "通过而调、固定测试集是否混回重采样训练或参与反复调参、检查是否复用了实验逻辑而不是无关的玩具、assumption_id 指向是否成立）；"
 )
 PAPER_FIGURE_REVIEW_FOCUS = (
     "先对照总编的补图规划与数据文件白名单静读画图脚本正文（每张图的数据是否只来自白名单"
@@ -165,8 +166,8 @@ def reviewer_tool_brief(tools: Sequence[str], focus: str | None = None) -> str:
             "命中后用 knowledge_read 读全卡再下结论；借鉴到的卡片在 issue 里标出处 id。"
         )
     strategy += (
-        "只有确认存在会让结果不可信的问题才判 reject，且必须至少给出一条 blocker 并写清"
-        "位置与修法；风格与可读性问题最多记 minor。不需要检索就直接输出终答。"
+        "确认存在影响结果可信度或违反关键约束的问题必须判 reject，且必须至少给出一条 blocker 或 major 并写清"
+        "位置与修法；blocker / major 均须修复，不得同时判 accept。风格与可读性问题最多记 minor。不需要检索就直接输出终答。"
     )
     return (
         tool_protocol_note(tools, final_hint="按「输出要求」输出终答 JSON（终答不含 tool 键）")
@@ -208,12 +209,17 @@ def compare_metrics(
 
     数值按容差比较，其它类型按值 + 类型；嵌套的对象 / 数组递归比（稳健性检查的
     标记行是 ``checks: [{id, value, ...}]``，差异路径写成 ``checks[1].value``）；
-    两边键集不同也算差异。空指标（复跑没打印标记行）不算一致——复跑连指标都
-    没打出来就是不可复现。耗时类键（:func:`is_timing_key`，任意嵌套层）不参与比对，
+    两边键集不同也算差异。空指标表示缺少比较证据，不能确认一致性，
+    也不能据此断言数值变化。耗时类键（:func:`is_timing_key`，任意嵌套层）不参与比对，
     它们的差异行记进调用方给的 ``ignored``，复跑材料里单列。
     """
+    missing = []
+    if not recorded:
+        missing.append("首跑未打印 OMM_METRICS_JSON 标记行或标记为空")
     if not rerun:
-        return False, ["复跑未打印 OMM_METRICS_JSON 标记行"]
+        missing.append("复跑未打印 OMM_METRICS_JSON 标记行或标记为空")
+    if missing:
+        return False, missing
     diffs: list[str] = []
     _collect_diffs(recorded, rerun, "", diffs, ignored if ignored is not None else [])
     return not diffs, diffs
@@ -257,17 +263,29 @@ def rerun_material(rerun: Mapping[str, Any]) -> str:
     if not rerun.get("executed"):
         return "未复跑：" + str(rerun.get("reason") or "无原因说明")
     ignored = [str(line) for line in rerun.get("ignored") or []]
+    diff = [str(line) for line in rerun.get("diff") or []]
+    missing_metrics = rerun.get("comparison_status") == "missing_metrics" or any(
+        "未打印 OMM_METRICS_JSON" in line for line in diff
+    )
     if rerun.get("consistent"):
         lines = [
             "已用同一份脚本与同一随机种子复跑一次：退出码 0，核心指标与首跑逐键一致"
             + ("（耗时类指标除外，见下）" if ignored else "")
             + "。"
         ]
+    elif missing_metrics:
+        lines = [
+            "复跑已执行，但缺少可比较的指标，尚无法确认一致性。",
+            "这不是数值发生变化的证据；请在完整脚本中输出非空 OMM_METRICS_JSON 标记行后重新运行，不能据此声称数据被改写。",
+        ]
+        lines.extend(f"- {line}" for line in diff)
+    elif rerun.get("comparison_status") == "execution_failed" or str(rerun.get("reason") or "").startswith("复跑失败"):
+        lines = ["复跑脚本执行失败，未完成指标比较：", "- " + str(rerun.get("reason") or "无原因说明")]
     else:
         lines = ["已复跑一次，但结果**与首跑不一致**（可复现性存疑）："]
         if rerun.get("reason"):
             lines.append(f"- {rerun['reason']}")
-        lines.extend(f"- {diff}" for diff in rerun.get("diff") or [])
+        lines.extend(f"- {line}" for line in diff)
     if ignored:
         lines.append("耗时类指标每次运行本来就不同，不参与比对、不作为可复现性依据：")
         lines.extend(f"- {line}" for line in ignored)
@@ -308,15 +326,12 @@ def _normalize_findings(raw: Any) -> list[dict[str, Any]]:
 def normalize_verdict(output: Mapping[str, Any]) -> dict[str, Any]:
     """审稿终答 → 节点口径：``{"verdict", "findings", "blockers", "summary"}``。
 
-    一票驳回的成立条件是 ``reject`` **且** 至少一条 blocker；reject 而无 blocker
-    按 accept 记（意见照录进 findings），未知 verdict 词也按 accept——审稿人只有
-    说得出「哪里会让结果不可信」才拿得到否决权。
+    有具体 blocker / major 即驳回，保留原严重度。``blockers`` 计所有阻断自动
+    接受的意见（含 major），避免 accept + major 这种矛盾终答静默放行。
     """
     findings = _normalize_findings(output.get("findings"))
-    blockers = [entry for entry in findings if entry["severity"] == "blocker"]
-    verdict = _VERDICT_ALIASES.get(_text(output.get("verdict")).lower(), "accept")
-    if verdict == "reject" and not blockers:
-        verdict = "accept"
+    blockers = [entry for entry in findings if entry["severity"] in ("blocker", "major")]
+    verdict = "reject" if blockers else "accept"
     return {
         "verdict": verdict,
         "findings": findings,
@@ -326,6 +341,21 @@ def normalize_verdict(output: Mapping[str, Any]) -> dict[str, Any]:
 
 
 # ── 材料拼接 ────────────────────────────────────────────────────────────────
+
+
+def blocking_findings(review: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """最终候选的未解决意见，兼容旧记录及未派发模型的静态驳回。"""
+    findings = [dict(entry) for entry in (review or {}).get("findings") or []
+                if isinstance(entry, Mapping) and entry.get("severity") in ("blocker", "major")]
+    for item in (review or {}).get("static_findings") or []:
+        if isinstance(item, Mapping) and item.get("severity") == "major":
+            findings.append({
+                "id": item.get("id", "static"), "severity": "major",
+                "location": item.get("location", ""),
+                "issue": item.get("detail") or item.get("rule") or "静态检查未通过",
+                "fix_hint": "修复代码后重新执行并通过静态检查与审稿",
+            })
+    return findings
 
 
 def findings_material(findings: Sequence[Mapping[str, Any]]) -> str:
@@ -361,11 +391,14 @@ def review_feedback(
 def review_material(review: Any, subject: str) -> str:
     """论文材料里的一段独立审稿结论；``subject`` 是被审对象（「实验代码」/「稳健性检验脚本」/「清洗脚本」）。
 
-    未执行 → 空串（论文不声称审过）；通过 → 一句话（轮数、意见数、复跑核对三态）；
+    未执行且无静态阻断 → 空串（论文不声称审过）；通过 → 结论与保留意见；
     僵持 → 未解决的阻断性意见逐条列出，并点明须进模型检验与局限性——用户在闸门
     选了接受也不能让它们从论文里消失。数字只来自节点记录，不是模型转述。
     """
-    if not isinstance(review, Mapping) or not review.get("executed"):
+    if not isinstance(review, Mapping):
+        return ""
+    blockers = blocking_findings(review)
+    if not review.get("executed") and not blockers and not review.get("stalemate"):
         return ""
     rounds = int(review.get("rounds") or 0)
     findings = [entry for entry in review.get("findings") or [] if isinstance(entry, Mapping)]
@@ -376,25 +409,30 @@ def review_material(review: Any, subject: str) -> str:
         rerun_text = "确定性复跑核对一致"
     else:
         rerun_text = "确定性复跑核对不一致（可复现性存疑）"
-    if review.get("stalemate"):
-        blockers = [entry for entry in findings if entry.get("severity") == "blocker"]
+    if review.get("stalemate") or blockers:
+        source = "独立审稿" if review.get("executed") else "静态检查"
         head = (
-            f"{subject}经独立审稿 {rounds} 轮后仍有 {len(blockers)} 条阻断性意见未解决"
+            f"{subject}经{source} {rounds} 轮后仍有 {len(blockers)} 条阻断性意见未解决"
             f"（{review.get('reason') or '僵持'}；{rerun_text}），须在模型检验与局限性部分如实说明："
         )
         return head + "\n" + findings_material(blockers)
-    return f"{subject}经独立审稿通过（{rounds} 轮，{len(findings)} 条意见；{rerun_text}）。"
+    text = f"{subject}经独立审稿通过（{rounds} 轮，{len(findings)} 条意见；{rerun_text}）。"
+    if findings:
+        text += "\n保留意见（相关叙述须遵守，不得把审稿通过写成没有局限）：\n" + findings_material(findings)
+    return text
 
 
 def verdict_summary_text(review: Mapping[str, Any]) -> str:
     """面向用户的一句话审稿结论（进度旁路 / 进度叙述用）。"""
-    if not review.get("executed"):
+    unresolved = blocking_findings(review)
+    if not review.get("executed") and not unresolved and not review.get("stalemate"):
         return "未经独立审稿：" + str(review.get("reason") or "")
     rounds = int(review.get("rounds") or 0)
-    blockers = int(review.get("blockers") or 0)
-    if review.get("stalemate"):
+    blockers = max(len(unresolved), int(review.get("blockers") or 0))
+    if review.get("stalemate") or unresolved:
+        source = "独立审稿" if review.get("executed") else "静态检查"
         return (
-            f"独立审稿 {rounds} 轮后仍有 {blockers} 条阻断性意见未解决"
+            f"{source} {rounds} 轮后仍有 {blockers} 条阻断性意见未解决"
             f"（{review.get('reason') or '僵持'}），交结果采用闸门裁定"
         )
     if review.get("verdict") == "accept":

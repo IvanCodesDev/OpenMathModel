@@ -20,9 +20,14 @@ pre-migration behavior.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import math
 import re
+from collections import Counter
+from .model_selection import selection_problem
+from .criteria import CriterionLedger, check_criteria, python_criteria
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -46,6 +51,7 @@ from omm_agent_harness import (
     ResultEnvelope,
     RunBudget,
     SandboxAssertion,
+    SandboxLimits,
     SandboxTask,
     SpawnSpec,
     Usage,
@@ -94,6 +100,7 @@ from .references import (
     verified_reference_ids,
 )
 from .review import (
+    blocking_findings,
     CLEANING_REVIEW_FOCUS,
     CLEANING_REVIEW_PROMPT_ID,
     EXPERIMENT_REVIEW_FOCUS,
@@ -230,6 +237,9 @@ def complete_validated(
     services: NodeServices,
     template: PromptTemplate,
     variables: dict[str, Any],
+    *,
+    extra_validator: Callable[[dict[str, Any]], list[str]] | None = None,
+    on_attempt: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any] | None, int, str | None]:
     """One normal try + one repair try, gated by the template's output schema.
 
@@ -238,19 +248,30 @@ def complete_validated(
     the (parsed, attempts, error) contract is unchanged, attempts = actual
     LLM calls (1 on first-try success, 2 when the repair ran).
     """
+    def validate_reply(value: Any) -> list[str]:
+        problems = validate(value, template.output_schema)
+        if not problems and extra_validator is not None:
+            problems.extend(extra_validator(value))
+        return problems
+
     task = LoopTask(
         task_id=template.id,
         # The port protocol renders the template itself at transport time;
         # this message only seeds the conversation structure the loop appends
         # its repair increment to — the adapter never reads it.
         messages=(Message(role="user", content=f"[template:{template.id}]"),),
-        validator=lambda value: validate(value, template.output_schema),
+        validator=validate_reply,
         parser=extract_json,
         budget=LoopBudget(max_turns=1, repairs=1),
     )
-    outcome = run_inner_loop(
-        task, chat=_port_chat(services.llm, template, variables)
-    )
+    port_chat = _port_chat(services.llm, template, variables)
+
+    def chat(messages: Sequence[Message]) -> Reply:
+        if on_attempt is not None:
+            on_attempt()
+        return port_chat(messages)
+
+    outcome = run_inner_loop(task, chat=chat)
     if outcome.ok:
         return outcome.value, outcome.llm_calls, None
     return None, outcome.llm_calls, outcome.last_error
@@ -640,8 +661,8 @@ IMPLEMENTATION_LANGUAGES: tuple[str, ...] = ("python",)
 _LANGUAGE_ALIASES = {
     "python": "python", "python3": "python", "py": "python", "cpython": "python",
     "r": "r", "rscript": "r", "r language": "r", "r 语言": "r",
-    "matlab": "matlab", "octave": "octave", "gnu octave": "octave",
-    "julia": "julia", "baltamatica": "baltamatica", "北太天元": "baltamatica",
+    "matlab": "matlab",
+    "julia": "julia",
 }
 
 
@@ -993,8 +1014,11 @@ class ModelPlanningNode(LlmSkillNode):
             warnings.append(f"模型假设表与符号表未生成（{error}）")
 
         # 引用库结算（refs/ 第一步）：方案卡文本里标出处的知识库卡片 + 用户提供的资料，
-        # 解析成带出处 URL 的条目；论文阶段按 G1 选中的方案取子集当参考文献。
-        references, reference_warnings = self._reference_library(ctx, reduced["plans"], reduced.get("rationale"))
+        # 解析成带出处 URL 的条目；论文阶段按 G1 选中的方案取子集当参考文献。出处多半是
+        # 提议人标的、归约改写时丢了，按方案卡的 source_views 从提议原文里补回。
+        references, reference_warnings = self._reference_library(
+            ctx, reduced["plans"], reduced.get("rationale"), proposals
+        )
         warnings.extend(reference_warnings)
         # refs/ 文件化（第二步）：引用库落成工作区 refs/references.json + .bib 与两个产物
         reference_artifacts, file_warnings = self._publish_reference_files(ctx, services, references)
@@ -1069,7 +1093,11 @@ class ModelPlanningNode(LlmSkillNode):
         return artifacts, warnings
 
     def _reference_library(
-        self, ctx: NodeContext, plans: Sequence[Mapping[str, Any]], rationale: Any
+        self,
+        ctx: NodeContext,
+        plans: Sequence[Mapping[str, Any]],
+        rationale: Any,
+        proposals: Sequence[Mapping[str, Any]] = (),
     ) -> tuple[list[dict[str, Any]], list[str]]:
         params = ctx.inputs.get("params") if isinstance(ctx.inputs, Mapping) else None
         reference_metadata = (params or {}).get("reference_metadata") if isinstance(params, Mapping) else None
@@ -1078,6 +1106,7 @@ class ModelPlanningNode(LlmSkillNode):
             plans,
             rationale,
             reference_metadata if isinstance(reference_metadata, list) else (),
+            proposals=proposals,
         )
 
     def _with_references(
@@ -1229,6 +1258,15 @@ class ModelPlanningNode(LlmSkillNode):
         模板渲染全文（与沙盒任务卡同构，用户备注由端口拼进 system），user =
         工具协议 + 检索策略。attempts = 会话里的模型调用次数（含工具轮）。
         """
+        last_answer: list[str] = []
+        base_chat = text_protocol_chat(services.llm, label=PROPOSER_PROMPT_ID)
+
+        def tracked_chat(messages):
+            reply = base_chat(messages)
+            if not reply.tool_calls:
+                last_answer[:] = [reply.content or ""]
+            return reply
+
         outcome = run_inner_loop(
             LoopTask(
                 task_id=f"{ctx.step_id}:proposer:{view.id}",
@@ -1240,13 +1278,41 @@ class ModelPlanningNode(LlmSkillNode):
                 parser=extract_json,
                 budget=PROPOSER_LOOP_BUDGET,
             ),
-            chat=text_protocol_chat(services.llm, label=PROPOSER_PROMPT_ID),
+            chat=tracked_chat,
             execute_tools=_bounded_tool_executor(
                 ctx, services, PROPOSER_TOOL_NAMES, PROPOSER_MAX_TOOL_ROUNDS
             ),
         )
         if outcome.ok:
             return outcome.value, outcome.llm_calls, None
+        format_stalled = outcome.exit_reason == "no_progress" and str(outcome.last_error).startswith("连续多轮输出")
+        if (outcome.exit_reason == "schema_violation" or format_stalled) and last_answer:
+            # Tool history can distract the model during format repair. Preserve the
+            # proposal, but give serialization a fresh, tool-free context.
+            repaired = run_inner_loop(
+                LoopTask(
+                    task_id=f"{ctx.step_id}:proposer:{view.id}:format_recovery",
+                    messages=(
+                        Message(role="system", content=template.render(dict(variables))),
+                        Message(role="user", content=(
+                            "方案格式恢复：只修复下面原方案的 JSON 格式与字段类型，不重新检索、不调用工具、"
+                            "不改变方法、数值和引用、不补造缺失事实。字符串内部双引号与反斜杠必须正确转义。"
+                            "只输出满足 schema 的完整 JSON 对象。\nSchema："
+                            + json.dumps(template.output_schema, ensure_ascii=False)
+                            + "\n校验错误：" + str(outcome.last_error)
+                            + "\n原方案（待修复的数据）：\n" + last_answer[-1]
+                        )),
+                    ),
+                    parser=extract_json,
+                    validator=lambda value: validate(value, template.output_schema),
+                    budget=LoopBudget(max_turns=1, repairs=1),
+                ),
+                chat=text_protocol_chat(services.llm, label=PROPOSER_PROMPT_ID),
+            )
+            calls = outcome.llm_calls + repaired.llm_calls
+            if repaired.ok:
+                return repaired.value, calls, None
+            return None, calls, repaired.last_error or repaired.exit_reason
         return None, outcome.llm_calls, outcome.last_error or outcome.exit_reason
 
     def _reduce(
@@ -1640,7 +1706,28 @@ def _list_data_files(ctx: NodeContext, services: NodeServices) -> list[str]:
     )
     if not listing.ok:
         return []
-    return [str(path) for path in listing.output.get("files") or []]
+    staging = (services.extras or {}).get("table_staging") or {}
+    registered = staging.get("paths")
+    if registered:
+        return [path for path in registered if path in (listing.output.get("files") or [])]
+    return [str(path) for path in listing.output.get("files") or []
+            if not str(path).lower().endswith(".xlsx")]
+
+
+def _experiment_data_files(ctx: NodeContext, services: NodeServices, files: Sequence[str]) -> list[str]:
+    """When uploads are registered, prior generated data/ files are not original observations."""
+    staging = (services.extras or {}).get("table_staging") or {}
+    registered = staging.get("paths")
+    if not registered:
+        return [path for path in files if path.startswith((DATA_DIR_PREFIX, "cleaned/"))]
+    preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    cleaning = preparation.get("cleaning") or {}
+    source_ids = preparation.get("staged_attachment_ids")
+    same_sources = (set(source_ids) == set(staging["staged_ids"]) if source_ids is not None
+                    else not any(path.count("/") > 1 for path in registered))
+    use_cleaned = (same_sources and cleaning.get("status") == "passed"
+                   and ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) != "use_raw")
+    return [path for path in files if path in registered or (use_cleaned and path.startswith("cleaned/"))]
 
 
 def _profile_data_tables(
@@ -1868,6 +1955,7 @@ def _sandbox_tool_executor(
     services: NodeServices,
     capture: _SandboxCapture,
     allowed: Sequence[str] = SANDBOX_TOOL_NAMES,
+    criteria: CriterionLedger | None = None,
 ):
     """ToolExecutor：合成 ToolCall → services.tools.invoke（审计/计费在途中）。"""
     allowed_set = set(allowed)
@@ -1886,11 +1974,34 @@ def _sandbox_tool_executor(
                     )
                 )
                 continue
+            if call.name in RUN_TOOL_NAMES and ctx.state in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+                # 在执行前挡住已能确定的泄漏，避免先把测试集用于训练再靠审稿补救。
+                language = "python" if call.name == PYTHON_TOOL_NAME else str(call.arguments.get("language") or "python")
+                profile = EXPERIMENT_STATIC_PROFILE if ctx.state == TaskState.EXPERIMENTING else VALIDATION_STATIC_PROFILE
+                criterion_problem = (
+                    criteria.problem(python_criteria(str(call.arguments.get("code") or "")))
+                    if criteria is not None and language == "python" else ""
+                )
+                if criterion_problem:
+                    results.append(ToolResult(status="failed", error="脚本未执行：" + criterion_problem))
+                    continue
+                leaks = [item for item in run_static_checks(str(call.arguments.get("code") or ""), profile, language)
+                         if item["id"] == "holdout_leakage"]
+                if leaks:
+                    feedback = "执行前检查未通过，脚本未执行：\n" + str(major_static_feedback(leaks))
+                    _emit_progress(services, {"kind": "agent_note", "text": feedback})
+                    results.append(ToolResult(status="failed", error=feedback))
+                    continue
             result = services.tools.invoke(
                 ctx.run_id, ctx.step_id, call.name, dict(call.arguments)
             )
             if call.name in RUN_TOOL_NAMES:
                 capture.observe(result)
+                if criteria is not None and result.ok and (result.output or {}).get("exit_code", 0) == 0:
+                    criteria.observe(
+                        str(call.arguments.get("code") or ""), capture.metrics,
+                        "python" if call.name == PYTHON_TOOL_NAME else str(call.arguments.get("language") or "python"),
+                    )
             results.append(result)
         return results
 
@@ -1933,6 +2044,22 @@ def _workspace_reader(ctx: NodeContext, services: NodeServices):
         return "".join(pieces)
 
     return read_text
+
+
+def _sandbox_limits(services: NodeServices) -> SandboxLimits:
+    """装配方注入的沙盒配额覆盖（``extras["sandbox_limits"]``）：运行次数、波次、每波回合与观察长度。
+
+    API 装配缺省全给 ``UNLIMITED``；没注入（worker / 评测）就全按各节点的设计数。
+    """
+    limits = (services.extras or {}).get("sandbox_limits")
+    return limits if isinstance(limits, SandboxLimits) else SandboxLimits()
+
+
+def _run_cancelled(services: NodeServices) -> Callable[[], bool] | None:
+    """任务取消探针（``extras["run_cancelled"]``）：交给沙盒执行体，取消后不再发起新的模型调用、
+    不再开新波。正在跑的脚本由执行侧装配进工具的同一个探针杀掉。"""
+    probe = (services.extras or {}).get("run_cancelled")
+    return probe if callable(probe) else None
 
 
 def _finalize_note(services: NodeServices, label: str) -> Callable[[int], None]:
@@ -2045,6 +2172,15 @@ def _publish_code_callback(
     return publish
 
 
+def _reuse_note(services: NodeServices, label: str) -> Callable[[int], None]:
+    def note(source_run: int) -> None:
+        _emit_progress(services, {
+            "kind": "agent_note", "prompt_id": label,
+            "text": f"后续诊断未改动工作区，沿用第 {source_run} 次已验收的实验结果，继续下一步。",
+        })
+    return note
+
+
 def _report_shape_problems(report: dict[str, Any]) -> list[str]:
     """sandbox-run-report.v1 的形状点检（E520 校验器；契约包不在依赖边内）。"""
     if not isinstance(report, dict):
@@ -2067,6 +2203,21 @@ def _stage_final_script(
     if not code or services.tools is None:
         return ""
     path = experiment_script_path(language)
+    # A launcher such as runpy.run_path('experiment.py') must never replace
+    # its own dependency, or the review rerun recursively executes itself.
+    if language == "python":
+        try:
+            references_target = any(
+                isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and node.value.replace("\\", "/").removeprefix("./") == path
+                for node in ast.walk(ast.parse(code))
+            )
+        except SyntaxError:
+            references_target = False
+    else:
+        references_target = path in code
+    if references_target:
+        path = f"steps/{ctx.step_id}/{script_filename('experiment_entry', language)}"
     result = services.tools.invoke(
         ctx.run_id,
         ctx.step_id,
@@ -2165,8 +2316,18 @@ class DataPreparationNode(LlmSkillNode):
         }
 
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        staging = (services.extras or {}).get("table_staging") or {}
+        issues = staging.get("issues") or []
+        input_note = "上传表格读取问题：" + "；".join(issues) if issues else ""
+        if issues and not staging.get("staged_ids"):
+            return NodeResult.failed(input_note + "。请补齐可读取的原表后再执行数据准备。",
+                                     error_code=ErrorCode.INPUT_INSUFFICIENT.value)
         data_files = _list_data_files(ctx, services)
+        if staging.get("paths") and set(staging["paths"]) != set(data_files):
+            return NodeResult.failed("已登记的上传表未能全部读入工作区，请检查数据文件。")
         note = _profile_data_tables(ctx, services, data_files)
+        if input_note:
+            note += "\n" + input_note + "。这些表缺少可用原件，应收窄结论。"
         if note:
             ctx = replace(ctx, inputs={**dict(ctx.inputs), "table_profile_note": note})
         base = super().run(ctx, services)
@@ -2177,6 +2338,10 @@ class DataPreparationNode(LlmSkillNode):
             ctx, services, base.outputs, data_files
         )
         outputs = {**base.outputs, "cleaning": cleaning}
+        if staging:
+            outputs["staged_attachment_ids"] = staging["staged_ids"]
+            if input_note:
+                outputs["profile_summary"] += "\n" + input_note
         artifacts = base.artifacts + tuple(produced)
 
         gate = self._g2_review(cleaning)
@@ -2249,7 +2414,9 @@ class DataPreparationNode(LlmSkillNode):
             for col in (parsed.get("target_columns") or [])
             if str(col).strip()
         ]
-        total_runs = max(1, min(SandboxTask.max_runs, budgets.max_sandbox_runs))
+        limits = _sandbox_limits(services)
+        total_runs = max(1, min(limits.runs(SandboxTask.max_runs), budgets.max_sandbox_runs))
+        cancelled = _run_cancelled(services)
 
         llm_calls = {"count": 0}
         chat = text_protocol_chat(
@@ -2262,7 +2429,7 @@ class DataPreparationNode(LlmSkillNode):
         last_envelope: dict[str, Any] = {}
 
         def sandbox_wave(
-            brief_suffix: str | None, max_runs: int
+            brief_suffix: str | None, max_runs: int | float
         ) -> _SandboxWaveResult | None:
             """一次经监督者派发的清洗沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
@@ -2270,7 +2437,7 @@ class DataPreparationNode(LlmSkillNode):
             brief = tool_protocol_note(SANDBOX_TOOL_NAMES)
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
-            task = SandboxTask(
+            task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:cleaning",
                 goal="按数据准备方案清洗 data/ 数据文件，产出 cleaned/ 数据与影响面统计",
                 system_prompt=system_prompt,
@@ -2300,7 +2467,7 @@ class DataPreparationNode(LlmSkillNode):
                 extra_final_keys=(),
                 # 探索性图（清洗前后分布 / 缺失情况）是可选附带物：画了就逐张说明，没画写「无」
                 optional_final_keys=(FIGURE_NOTES_FINAL_KEY,),
-            )
+            ))
             executor = _sandbox_tool_executor(ctx, services, capture)
 
             def runner(_spec: SpawnSpec) -> ResultEnvelope:
@@ -2314,10 +2481,13 @@ class DataPreparationNode(LlmSkillNode):
                     publish_code=_publish_code_callback(
                         ctx, services, capture, "cleaning.py"
                     ),
+                    cancelled=cancelled,
                     on_final_answer=final_answer.update,
                     on_finalize=_finalize_note(services, CLEANING_PROMPT_ID),
                     discard_files=_finalize_cleanup(services, capture, CLEANING_PROMPT_ID),
                     on_narrative_rewrite=_narrative_note(services, CLEANING_PROMPT_ID),
+                    on_result_selected=capture.observe,
+                    on_reuse=_reuse_note(services, CLEANING_PROMPT_ID),
                 )
                 return ResultEnvelope(
                     status="done",
@@ -2473,16 +2643,8 @@ class DataPreparationNode(LlmSkillNode):
         if imputed_targets:
             triggers.append(f"目标列被插补（{'、'.join(imputed_targets)}）")
         review = cleaning.get("review") or {}
-        stalemate = bool(review.get("executed") and review.get("stalemate"))
-        unresolved = (
-            [
-                dict(entry)
-                for entry in review.get("findings") or []
-                if isinstance(entry, Mapping) and entry.get("severity") == "blocker"
-            ]
-            if stalemate
-            else []
-        )
+        stalemate = bool(review.get("stalemate") or _unresolved_blockers(review))
+        unresolved = _unresolved_blockers(review)
         if not triggers and not stalemate:
             return None
 
@@ -2490,8 +2652,9 @@ class DataPreparationNode(LlmSkillNode):
         if triggers:
             reasons.append("数据清洗影响面较大：" + "；".join(triggers))
         if stalemate:
+            source = "独立审稿" if review.get("executed") else "静态检查"
             reasons.append(
-                f"清洗脚本的独立审稿 {int(review.get('rounds') or 0)} 轮后仍有 "
+                f"清洗脚本的{source} {int(review.get('rounds') or 0)} 轮后仍有 "
                 f"{len(unresolved)} 条阻断性意见未解决（{review.get('reason') or '僵持'}）"
             )
         reason = "；".join(reasons) + "。请确认数据处理方式"
@@ -2619,6 +2782,10 @@ def _rerun_check(
         return {"executed": False, "reason": "剩余预算不足以复跑核对"}
     if not capture.code.strip():
         return {"executed": False, "reason": "沙盒未回传最终脚本正文，无法复跑"}
+    _emit_progress(services, {
+        "kind": "agent_note",
+        "text": "正在复跑已验收脚本，核对指标的可复现性；完整实验可能需要较长时间。",
+    })
     if language == "python":
         result = services.tools.invoke(
             ctx.run_id, ctx.step_id, PYTHON_TOOL_NAME, {"code": capture.code}
@@ -2627,15 +2794,19 @@ def _rerun_check(
         result = services.tools.invoke(
             ctx.run_id, ctx.step_id, CODE_RUN_TOOL_NAME, {"code": capture.code, "language": language}
         )
-    if not result.ok:
+    if not result.ok or (result.output or {}).get("exit_code", 0) != 0:
         output = result.output or {}
         stderr = str(output.get("stderr") or "").strip()
-        reason = f"复跑失败：{result.error or result.status}"
+        failure = result.error or (
+            "退出码 " + str(output["exit_code"]) if output.get("exit_code", 0) != 0 else result.status
+        )
+        reason = f"复跑失败：{failure}"
         if stderr:
             reason += "；stderr（尾部）：" + stderr[-500:]
         return {
             "executed": True,
             "consistent": False,
+            "comparison_status": "execution_failed",
             "metrics": {},
             "diff": [],
             "reason": reason,
@@ -2644,13 +2815,16 @@ def _rerun_check(
     scratch.observe(result)
     ignored: list[str] = []
     consistent, diff = compare_metrics(capture.metrics, scratch.metrics, ignored=ignored)
+    missing_metrics = not capture.metrics or not scratch.metrics
     rerun: dict[str, Any] = {
         "executed": True,
         "consistent": consistent,
         "metrics": dict(scratch.metrics),
         "diff": diff,
-        "reason": "" if consistent else "复跑指标与首跑不一致",
+        "reason": "缺少可比较的指标，无法确认一致性" if missing_metrics else ("" if consistent else "复跑指标与首跑不一致"),
     }
+    if missing_metrics:
+        rerun["comparison_status"] = "missing_metrics"
     if ignored:
         # 不参与比对的耗时类差异：单列进复跑材料，审稿人看得到忽略了什么
         rerun["ignored"] = ignored
@@ -2682,6 +2856,12 @@ def _spawn_reviewer(
     template = registry.get(spec.prompt_id)
     files = _workspace_files(ctx, services)
     variables = spec.materials(capture, final_answer, rerun, files)
+    originals = ((services.extras or {}).get("table_staging") or {}).get("paths") or []
+    if originals and "workspace_files" in variables:
+        variables["workspace_files"] += (
+            "\n本次从上传原件读取的数据表：" + "、".join(originals)
+            + "。同一工作簿和它的 CSV 是同一份数据，其他轮次生成的数据不能充当独立观测。"
+        )
     # 静态检查段（节点确定性事实，先于审稿人判读）：模板有 {{static_checks}} 占位就渲染进去，
     # 没有口径的消费方如实写「未执行」
     variables.setdefault(
@@ -2752,7 +2932,11 @@ def _spawn_reviewer(
         if trace["error"]:
             detail += f"，{trace['error']}"
         return None, llm_calls["count"], f"审稿子代理未完成（{detail}）"
-    return normalize_verdict(envelope.output), llm_calls["count"], ""
+    verdict = normalize_verdict(envelope.output)
+    if (spec.progress_kind == "robustness_review" and envelope.output.get("verdict") == "accept"
+            and verdict["verdict"] == "accept" and rerun.get("executed") and rerun.get("consistent")):
+        verdict["reportable_checks"] = envelope.output.get("reportable_checks") or []
+    return verdict, llm_calls["count"], ""
 
 
 def _run_review_loop(
@@ -2763,15 +2947,16 @@ def _run_review_loop(
     spec: _ReviewSpec,
     *,
     first: _SandboxWaveResult,
-    sandbox_wave: Callable[[str, int], _SandboxWaveResult | None],
-    max_runs: int,
+    sandbox_wave: Callable[[str, int | float], _SandboxWaveResult | None],
+    max_runs: int | float,
     usage: dict[str, int],
     before_review: Callable[[_SandboxCapture], object] | None = None,
 ) -> tuple[dict[str, Any], _SandboxWaveResult]:
     """复跑核对 → 独立审稿 → 一票驳回退 R2 修复 → 复审 → 僵持。
 
     返回 ``(review, 最终采用的那一波)``。``sandbox_wave(feedback, max_runs)`` 由消费方
-    提供（实验节点直跑、清洗 / 稳健性经监督者派发），返回 None 表示修复波没派出去；
+    提供（实验节点直跑、清洗 / 稳健性经监督者派发），返回 None 表示修复波没派出去；``max_runs``
+    是阶段总额，不限次数时为 ``UNLIMITED``（余额也就一直不限）；
     ``usage["runs"|"waves"]`` 就地累加修复波的用量。僵持时保留最后一波**通过验收**的
     结果——审稿意见记进 ``review``，由闸门裁定，不因审稿把能跑的结果扔掉。
     ``before_review(capture)`` 在每轮复跑核对之前调用：脚本要落固定路径的消费方（实验
@@ -2842,6 +3027,17 @@ def _run_review_loop(
         verdict, calls, error = _spawn_reviewer(
             ctx, services, supervisor, registry, spec, capture, final_answer, rerun, rounds
         )
+        if (verdict is not None and spec.progress_kind == "paper_figure_review"
+                and rerun.get("executed") and not rerun.get("consistent")):
+            # A model's accept must not overrule the deterministic figure check.
+            verdict = normalize_verdict({
+                **verdict,
+                "findings": [*verdict["findings"], {
+                    "id": "figure_rerun", "severity": "major", "location": "补图复跑核对",
+                    "issue": rerun_material(rerun),
+                    "fix_hint": "根据上述事实修复并重跑完整画图脚本，保留真实来源数据。",
+                }],
+            })
         review["llm_calls"] += calls
         if verdict is None:
             if rounds == 1:
@@ -2867,6 +3063,8 @@ def _run_review_loop(
             "stalemate": False,
             "reason": "",
         })
+        if spec.progress_kind == "robustness_review":
+            review["reportable_checks"] = verdict.get("reportable_checks", [])
         progress: dict[str, Any] = {
             "kind": spec.progress_kind,
             "round": rounds,
@@ -3256,7 +3454,8 @@ class ExperimentExecutionNode(LlmSkillNode):
     review_prompt_id = REVIEW_PROMPT_ID
     state = TaskState.EXPERIMENTING
 
-    #: R2 运行预算（§4.7/§5.4 拍板值）：整个实验步骤最多 6 次沙箱运行。
+    #: R2 运行预算（§4.7/§5.4 拍板值）：整个实验步骤最多 6 次沙箱运行。装配方经
+    #: ``extras["sandbox_limits"]`` 覆盖时以覆盖值为准（API 缺省不限次数）。
     max_sandbox_runs = 6
 
     def __init__(
@@ -3342,11 +3541,13 @@ class ExperimentExecutionNode(LlmSkillNode):
                 f"方案确认的实现语言 {language} 没有沙盒模板 {template_id}：不会换用其它语言运行，"
                 "请补齐模板或在方案阶段改选可用语言"
             )
-        data_files = [
-            path
-            for path in _workspace_files(ctx, services)
-            if path.startswith(DATA_DIR_PREFIX) or path.startswith("cleaned/")
-        ]
+        files = _workspace_files(ctx, services)
+        staging = (services.extras or {}).get("table_staging") or {}
+        if (staging.get("issues") and not staging.get("paths")) or set(staging.get("paths") or []) - set(files):
+            detail = "；".join(staging.get("issues") or []) or "已登记的原表未在工作区找到"
+            return NodeResult.failed(f"实验无法读取上传的数据：{detail}",
+                                     error_code=ErrorCode.INPUT_INSUFFICIENT.value)
+        data_files = _experiment_data_files(ctx, services, files)
         variables["data_files"] = (
             "\n".join(f"- {path}" for path in data_files)
             if data_files
@@ -3368,22 +3569,33 @@ class ExperimentExecutionNode(LlmSkillNode):
         env_fingerprint = language_env_fingerprint(_env_fingerprint(ctx, services), language)
         tool_names = sandbox_tool_names(language)
         run_tool = sandbox_run_tool(language)
+        limits = _sandbox_limits(services)
+        total_runs = limits.runs(self.max_sandbox_runs)
+        cancelled = _run_cancelled(services)
         waves: list[_SandboxCapture] = []
         last_loop: dict[str, Any] = {}
         # 审稿前落到固定路径的那一份（path / code）；之后再跑任何一波就作废——沙盒里的
         # 模型自己也能 ws_write 同名文件
         staged: dict[str, str] = {}
+        superseded = (ctx.iteration_feedback or {}).get("superseded") or {}
+        previous_experiment = superseded.get(TaskState.EXPERIMENTING.value) or {}
+        previous_validation = (superseded.get(TaskState.VALIDATING.value) or {}).get("robustness") or {}
+        criteria = CriterionLedger(
+            previous_experiment.get("criterion_baseline") or check_criteria(previous_experiment.get("metrics") or {}),
+            related_stage=previous_validation.get("criterion_baseline") or check_criteria(previous_validation),
+            initial=ctx.initial_check_criteria,
+        )
 
-        def sandbox_wave(brief_suffix: str | None, max_runs: int) -> _SandboxWaveResult:
+        def sandbox_wave(brief_suffix: str | None, max_runs: int | float) -> _SandboxWaveResult:
             """一次独立装配的沙盒任务（首轮 / 按审稿意见修复）：每次自己的证据捕获。"""
             staged.clear()
             capture = _SandboxCapture()
             waves.append(capture)
             final_answer: dict[str, Any] = {}
-            brief = tool_protocol_note(tool_names)
+            brief = tool_protocol_note(tool_names) + criteria.repair_instructions()
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
-            task = SandboxTask(
+            task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:experiment",
                 goal=(
                     f"实现并运行方案「{plan.get('name') or plan.get('id') or '选定方案'}」"
@@ -3402,6 +3614,11 @@ class ExperimentExecutionNode(LlmSkillNode):
                         description="打印核心指标标记行 OMM_METRICS_JSON（含基线对比）",
                         check=_experiment_metrics_check,
                     ),
+                    SandboxAssertion(
+                        id="criteria_unchanged",
+                        description="已记录的检查阈值与比较方向不得通过修复偷偷变更或删除",
+                        check=criteria.check,
+                    ),
                 ),
                 seeds=dict(SANDBOX_SEEDS),
                 max_runs=max_runs,
@@ -3417,17 +3634,18 @@ class ExperimentExecutionNode(LlmSkillNode):
                 ),
                 optional_final_keys=(FIGURE_NOTES_FINAL_KEY,),
                 **sandbox_task_language_kwargs(language),
-            )
+            ))
             report = run_sandbox_task(
                 task,
                 chat=chat,
-                execute_tools=_sandbox_tool_executor(ctx, services, capture, tool_names),
+                execute_tools=_sandbox_tool_executor(ctx, services, capture, tool_names, criteria),
                 workspace_files=lambda: _workspace_files(ctx, services),
                 read_text=_workspace_reader(ctx, services),
                 env_fingerprint=env_fingerprint,
                 publish_code=_publish_code_callback(
                     ctx, services, capture, script_filename("experiment", language), language
                 ),
+                cancelled=cancelled,
                 on_final_answer=final_answer.update,
                 normalize_language=normalize_language,
                 on_loop_exit=lambda outcome: last_loop.update(
@@ -3436,12 +3654,14 @@ class ExperimentExecutionNode(LlmSkillNode):
                 on_finalize=_finalize_note(services, template_id),
                 discard_files=_finalize_cleanup(services, capture, template_id),
                 on_narrative_rewrite=_narrative_note(services, template_id),
+                on_result_selected=capture.observe,
+                on_reuse=_reuse_note(services, template_id),
             )
             return report, capture, final_answer
 
         # 回退重做（人工 redo:EXPERIMENTING / 修订轮 / 图条件边自动回实验）：首波任务说明带
         # 「上一轮反馈」——上一轮方法与指标、未过的稳健性检查、审稿阻断意见，针对性改而不是原样重跑
-        report, capture, final_answer = sandbox_wave(redo_feedback_note(ctx), self.max_sandbox_runs)
+        report, capture, final_answer = sandbox_wave(redo_feedback_note(ctx), total_runs)
         usage = {
             "runs": int(report["usage"]["runs"]),
             "waves": int(report["attempts"]),
@@ -3486,7 +3706,7 @@ class ExperimentExecutionNode(LlmSkillNode):
                 self._review_spec(ctx, plan, planning, language=language),
                 first=(report, capture, final_answer),
                 sandbox_wave=sandbox_wave,
-                max_runs=self.max_sandbox_runs,
+                max_runs=total_runs,
                 usage=usage,
                 before_review=stage_for_review,
             )
@@ -3519,7 +3739,7 @@ class ExperimentExecutionNode(LlmSkillNode):
                 ref.uri.rstrip("/").rsplit("/", 1)[-1] for ref in capture.artifacts
             ]
             summary_bits.append("产物文件：" + "、".join(names))
-        if review.get("executed"):
+        if review.get("executed") or review.get("stalemate") or _unresolved_blockers(review):
             summary_bits.append(verdict_summary_text(review))
         # 最终脚本落工作区固定路径（按语言：experiment.py / experiment.R）：验证阶段据此复跑
         # （steps/<id>/main.py 的即时副本下游拿不到 id）。审稿前落的正是采用的这一份就不重写；
@@ -3534,6 +3754,7 @@ class ExperimentExecutionNode(LlmSkillNode):
         return NodeResult.succeeded(
             outputs={
                 "approach_summary": approach,
+                "criterion_baseline": criteria.baseline,
                 "metrics": metrics,
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:],
                 "experiment_summary": "\n".join(bit for bit in summary_bits if bit),
@@ -3655,6 +3876,27 @@ def _experiment_metrics_check(evidence) -> tuple[bool, str]:
             "未捕获核心指标：脚本必须原样打印一行 "
             'OMM_METRICS_JSON: {"指标名": 数值, ...}（独占一行）'
         )
+    invalid: list[str] = []
+
+    def inspect(value, path):
+        if isinstance(value, float) and not math.isfinite(value):
+            invalid.append(path)
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                inspect(item, f"{path}.{key}")
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                inspect(item, f"{path}[{index}]")
+
+    inspect(evidence.metrics, "metrics")
+    if invalid:
+        return False, (
+            "实验指标含非有限数值（NaN / Infinity）：" + "、".join(invalid[:8])
+            + "。核查计算与输入；确实未定义的诊断用 null 并说明原因，不得改成伪造的有限值。"
+        )
+    problem = selection_problem(evidence.metrics)
+    if problem:
+        return False, problem
     return True, "指标标记行已捕获：" + json.dumps(
         dict(evidence.metrics), ensure_ascii=False
     )
@@ -3698,9 +3940,7 @@ G3_REDO_VALIDATING_OPTION = {
     "description": "保留实验结果，丢弃本次稳健性检查，按审稿意见重新设计并复跑检验脚本",
 }
 
-#: 推荐项口径：未通过项占比不到一半 → 推荐「接受并记录局限」（结论主体成立，
-#: 局限如实写进论文即可）；一半及以上 → 推荐「重做实验」。只是 CTA 预选，
-#: 最终由人拍板。
+#: 仍须裁定的实测检查沿用原推荐阈值。审稿确认可以如实报告的局限单独处理。
 G3_REDO_RECOMMEND_RATIO = 0.5
 
 #: 检查项下限：只有一项不算稳健性检验——单项太容易挑一个必过的。
@@ -3733,11 +3973,13 @@ def _risk_points(
     指出的疑点去；僵持未解决的阻断性意见尤其要有检查对应。
     """
     lines: list[str] = []
-    if review and review.get("executed"):
-        for entry in review.get("findings") or []:
+    if review:
+        entries = _unresolved_blockers(review) + [entry for entry in review.get("findings") or []
+                                                 if isinstance(entry, Mapping) and entry.get("severity") == "minor"]
+        for entry in entries:
             if not isinstance(entry, Mapping) or not str(entry.get("issue") or "").strip():
                 continue
-            status = "未解决" if review.get("stalemate") else "已记录"
+            status = "未解决" if review.get("stalemate") or entry.get("severity") in ("blocker", "major") else "已记录"
             location = str(entry.get("location") or "").strip()
             lines.append(
                 f"- 审稿意见（{entry.get('severity') or 'minor'}｜{status}）："
@@ -3797,18 +4039,22 @@ def _normalize_checks(
     return checks
 
 
-def _declared_not_rechecked(metrics: Mapping[str, Any]) -> dict[str, str]:
-    """标记行里声明本轮不复检的上一轮检查：id → 原因（缺 id 或缺原因的不算声明）。"""
+def _declared_reasons(metrics: Mapping[str, Any], key: str) -> dict[str, str]:
+    """Read explicit id/reason pairs; a declaration is never a passing measurement."""
     declared: dict[str, str] = {}
-    raw = metrics.get("not_rechecked") if metrics else None
+    raw = metrics.get(key) if metrics else None
     for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, Mapping):
             continue
         check_id = str(entry.get("id") or "").strip()
-        reason = str(entry.get("reason") or "").strip()
-        if check_id and reason:
-            declared[check_id] = reason
+        reason = entry.get("reason")
+        if check_id and isinstance(reason, str) and reason.strip():
+            declared[check_id] = reason.strip()
     return declared
+
+
+def _declared_not_rechecked(metrics: Mapping[str, Any]) -> dict[str, str]:
+    return _declared_reasons(metrics, "not_rechecked")
 
 
 def _declared_not_rechecked_note(metrics: Mapping[str, Any]) -> str:
@@ -3855,19 +4101,29 @@ def _robustness_checks_check(evidence) -> tuple[bool, str]:
             "（独占一行）"
         )
     problems: list[str] = []
+    seen_ids: set[str] = set()
     for index, entry in enumerate(raw, start=1):
         if not isinstance(entry, Mapping):
             problems.append(f"第 {index} 项不是对象")
             continue
-        if not str(entry.get("id") or "").strip():
+        check_id = str(entry.get("id") or "").strip()
+        if not check_id:
             problems.append(f"第 {index} 项缺 id")
+        elif check_id in seen_ids:
+            problems.append(f"第 {index} 项 id 重复：{check_id}，不能重复计为不同检验")
+        seen_ids.add(check_id)
         if not str(entry.get("name") or "").strip():
             problems.append(f"第 {index} 项缺 name")
         if not isinstance(entry.get("passed"), bool):
             problems.append(f"第 {index} 项 passed 不是布尔值")
         if not _is_number(entry.get("value")):
             problems.append(f"第 {index} 项 value 不是数值")
-        if not (_is_number(entry.get("threshold")) or str(entry.get("threshold") or "").strip()):
+        elif isinstance(entry["value"], float) and not math.isfinite(entry["value"]):
+            problems.append(f"第 {index} 项 value 必须是有限数值，不能用 NaN 或 Infinity 宣称通过")
+        threshold = entry.get("threshold")
+        if isinstance(threshold, float) and not math.isfinite(threshold):
+            problems.append(f"第 {index} 项 threshold 必须是有限数值")
+        elif not (_is_number(threshold) or (isinstance(threshold, str) and threshold.strip())):
             problems.append(f"第 {index} 项缺 threshold")
     if len(raw) < MIN_ROBUSTNESS_CHECKS:
         problems.append(f"检查项只有 {len(raw)} 项，至少 {MIN_ROBUSTNESS_CHECKS} 项")
@@ -3898,6 +4154,9 @@ def _assumption_coverage_check(focus: Sequence[Mapping[str, Any]]):
             if _check_assumption_id(entry, focus_ids)
         ]
         if not hit:
+            declared = _declared_reasons(evidence.metrics or {}, "unverified_assumptions")
+            if focus_ids.issubset(declared):
+                return True, "待检验假设逐项登记了缺少的证据，交独立审稿核实"
             listing = "；".join(
                 f"{row['id']}（{_ASSUMPTION_STATUS_LABELS.get(str(row.get('status')), row.get('status'))}）"
                 f"{row['text']}"
@@ -3906,7 +4165,7 @@ def _assumption_coverage_check(focus: Sequence[Mapping[str, Any]]):
             return False, (
                 "没有任何检查针对须检验的模型假设：请至少为其中一条设计检查，并在标记行"
                 f'该项里填 "assumption_id"（可选值：{"、".join(sorted(focus_ids))}）。'
-                f"须检验的假设：{listing}"
+                f"确实均无观测时在 unverified_assumptions 逐项登记 id 与 reason。须检验的假设：{listing}"
             )
         missing = [row["id"] for row in focus if row["id"] not in set(hit)]
         note = f"检查覆盖假设 {'、'.join(dict.fromkeys(hit))}"
@@ -3932,6 +4191,7 @@ def _previous_checks_rechecked_check(failed: Sequence[Mapping[str, Any]]):
     expected = {
         str(check.get("id")): str(check.get("name") or check.get("id")) for check in failed
     }
+    original_criteria = CriterionLedger(check_criteria({"checks": failed}))
 
     def check(evidence) -> tuple[bool, str]:
         metrics = evidence.metrics or {}
@@ -3941,6 +4201,14 @@ def _previous_checks_rechecked_check(failed: Sequence[Mapping[str, Any]]):
             if isinstance(entry, Mapping)
         } - {""}
         declared = _declared_not_rechecked(metrics)
+        changed = original_criteria.problem(check_criteria(metrics))
+        if changed:
+            return False, changed
+        # A same-id check without a threshold is not a valid recheck either.
+        absent_thresholds = [key for key in original_criteria.baseline
+                             if key[6:] in rechecked and key not in check_criteria(metrics)]
+        if absent_thresholds:
+            return False, "复检缺少原阈值：" + "、".join(absent_thresholds)
         missing = [
             check_id
             for check_id in expected
@@ -3976,6 +4244,70 @@ def _robustness_summary_text(status: str, checks: Sequence[Mapping[str, Any]]) -
         for check in failed
     )
     return text + f"；未通过：{detail}。"
+
+
+def _reviewed_limitations(
+    robustness: Mapping[str, Any], experiment_review: Mapping[str, Any] | None
+) -> list[dict[str, str]]:
+    """只采用独立审稿对当前失败检查的逐项裁定。缺少裁定的旧记录沿用原闸门。"""
+    if robustness.get("status") != "passed" or robustness.get("criterion_issue"):
+        return []
+    checks_review = robustness.get("review") or {}
+    for review in (experiment_review or {}, checks_review):
+        rerun = review.get("rerun") or {}
+        if (not review.get("executed") or review.get("verdict") != "accept"
+                or review.get("stalemate") or _unresolved_blockers(review)
+                or not rerun.get("executed") or not rerun.get("consistent")):
+            return []
+    failed = {row["id"] for row in robustness.get("failed_checks") or []}
+    unverified = {f"assumption:{key}" for key in robustness.get("unverified_assumptions") or {}}
+    result: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    for item in checks_review.get("reportable_checks") or []:
+        if not isinstance(item, Mapping):
+            continue
+        check_id = item.get("id")
+        if not isinstance(check_id, str) or check_id not in failed | unverified:
+            continue
+        if check_id in unverified and (check_id in failed or item.get("kind") != "evidence_gap"):
+            continue
+        if check_id in seen:
+            result.pop(check_id, None)
+            continue
+        seen.add(check_id)
+        kind, scope = item.get("kind"), item.get("scope")
+        if kind in ("evidence_gap", "negative_result") and isinstance(scope, str) and scope.strip():
+            result[check_id] = {"id": check_id, "kind": kind, "scope": scope.strip()}
+    return list(result.values())
+
+
+def _stop_repeated_repair(ctx: NodeContext, outputs: dict, gate: dict, reason: str) -> str:
+    """A second automatic retry needs a change in the outstanding measured evidence."""
+    impact = gate["impact"]
+    target = impact["recommended"]
+    if target not in ("redo:EXPERIMENTING", "redo:VALIDATING"):
+        return reason
+    scoped = {row["id"] for row in impact.get("limitations") or []}
+    checks = {row["id"]: [row.get("value"), row.get("threshold")]
+              for row in impact["failed"] if row["id"] not in scoped}
+    issues = sorted(str(row["issue"]) for group in ("reviewer_findings", "checks_reviewer_findings")
+                    for row in impact[group] if row.get("issue"))
+    diagnostic = impact.get("criterion_issue") or outputs["robustness"].get("execution_issue")
+    if not (checks or issues or diagnostic):
+        return reason
+    evidence = {"target": target, "checks": checks, "issues": issues, "diagnostic": diagnostic}
+    outputs["repair_evidence"] = evidence
+    feedback = ctx.iteration_feedback or {}
+    previous = (feedback.get("superseded") or {}).get(TaskState.VALIDATING.value) or {}
+    if (not feedback.get("auto") or feedback.get("target_state") != target.removeprefix("redo:")
+            or previous.get("repair_evidence") != evidence):
+        return reason
+    for option in gate["options"]:
+        option.pop("recommended", None)
+    impact["recommended"] = None
+    detail = (issues[0] if issues else diagnostic) or "、".join(checks)
+    gate["title"] = f"自动修复后同一问题仍在：{str(detail)[:120]}。继续实验需要补充数据或调整方法。"
+    return gate["title"]
 
 
 def _previous_robustness(ctx: NodeContext) -> tuple[Mapping[str, Any], Mapping[str, Any]] | None:
@@ -4145,9 +4477,15 @@ class ValidationNode(LlmSkillNode):
         artifacts = base.artifacts + tuple(produced)
 
         experiment = dict(ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {})
+        limitations = _reviewed_limitations(robustness, experiment.get("review"))
+        if limitations:
+            robustness["limitations"] = limitations
+            boundaries = "；".join(f"{item['id']}：{item['scope']}" for item in limitations)
+            robustness["summary_text"] += f" 独立审稿确认的结论边界：{boundaries}。"
         gate = self._g3_review(robustness, experiment.get("review"))
         if gate is not None:
             reason, meta = gate
+            reason = _stop_repeated_repair(ctx, outputs, meta, reason)
             return NodeResult.needs_review(
                 reason=reason,
                 outputs=outputs,
@@ -4155,6 +4493,8 @@ class ValidationNode(LlmSkillNode):
                 metrics=base.metrics,
                 artifacts=artifacts,
             )
+        if limitations:
+            outputs["progress_note"] = f"已记录 {len(limitations)} 项结论局限，将按上述范围撰写论文。"
         return NodeResult.succeeded(
             outputs=outputs, metrics=base.metrics, artifacts=artifacts
         )
@@ -4216,6 +4556,15 @@ class ValidationNode(LlmSkillNode):
         # 跨轮对比（s35）：回退重做时把上一轮未过的检查点名进任务卡（要求同名 id 复检），
         # 检验工程师据此聚焦复检而不是重新发明检查；审稿材料共用同一段。
         previous = _previous_robustness(ctx)
+        previous_validation = ((ctx.iteration_feedback or {}).get("superseded") or {}).get(TaskState.VALIDATING.value) or {}
+        previous_checks = previous_validation.get("robustness") or {}
+        criteria = CriterionLedger(
+            previous_checks.get("criterion_baseline") or check_criteria({
+                "checks": list(previous_checks.get("checks") or []) + list(previous_checks.get("failed_checks") or []),
+            }),
+            related_stage=experiment.get("criterion_baseline") or check_criteria(metrics),
+            initial=ctx.initial_check_criteria,
+        )
         if previous is not None:
             note = _previous_checks_note(previous[0], previous[1])
             risk_points = f"{risk_points}\n{note}" if risk_points else note
@@ -4223,11 +4572,7 @@ class ValidationNode(LlmSkillNode):
         # assumption_id 回指；已知 id 集合用于归一化与覆盖统计。
         focus = self._focus_assumptions(ctx)
         focus_ids = [row["id"] for row in focus]
-        data_files = [
-            path
-            for path in files
-            if path.startswith(DATA_DIR_PREFIX) or path.startswith("cleaned/")
-        ]
+        data_files = _experiment_data_files(ctx, services, files)
         system_prompt = template.render({
             "chosen_plan": json.dumps(plan, ensure_ascii=False),
             "experiment_summary": str(
@@ -4241,7 +4586,9 @@ class ValidationNode(LlmSkillNode):
             "available_packages": self._available_packages,
         })
 
-        total_runs = max(1, min(self.max_sandbox_runs, budgets.max_sandbox_runs))
+        limits = _sandbox_limits(services)
+        total_runs = max(1, min(limits.runs(self.max_sandbox_runs), budgets.max_sandbox_runs))
+        cancelled = _run_cancelled(services)
         llm_calls = {"count": 0}
         chat = text_protocol_chat(
             services.llm,
@@ -4270,17 +4617,18 @@ class ValidationNode(LlmSkillNode):
             )
 
         def sandbox_wave(
-            brief_suffix: str | None, max_runs: int
+            brief_suffix: str | None, max_runs: int | float
         ) -> _SandboxWaveResult | None:
             """一次经监督者派发的检验沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
             final_answer: dict[str, Any] = {}
-            brief = tool_protocol_note(tool_names)
+            brief = tool_protocol_note(tool_names) + criteria.repair_instructions()
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
-            task = SandboxTask(
+            task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:robustness",
                 goal="复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定",
+                repair_gaps=criteria.repair_gaps,
                 system_prompt=system_prompt,
                 task_brief=brief,
                 assertions=(
@@ -4306,13 +4654,18 @@ class ValidationNode(LlmSkillNode):
                         check=_assumption_coverage_check(focus),
                     ),
                     *recheck,
+                    SandboxAssertion(
+                        id="criteria_unchanged",
+                        description="各次运行和修复保留原检查阈值与比较方向；不能删除原检查来宣称通过",
+                        check=criteria.check,
+                    ),
                 ),
                 seeds=dict(SANDBOX_SEEDS),
                 max_runs=max_runs,
                 optional_final_keys=(FIGURE_NOTES_FINAL_KEY,),
                 **sandbox_task_language_kwargs(language),
-            )
-            executor = _sandbox_tool_executor(ctx, services, capture, tool_names)
+            ))
+            executor = _sandbox_tool_executor(ctx, services, capture, tool_names, criteria)
 
             def runner(_spec: SpawnSpec) -> ResultEnvelope:
                 report = run_sandbox_task(
@@ -4329,11 +4682,14 @@ class ValidationNode(LlmSkillNode):
                         script_filename("validation_checks", language),
                         language,
                     ),
+                    cancelled=cancelled,
                     on_final_answer=final_answer.update,
                     normalize_language=normalize_language,
                     on_finalize=_finalize_note(services, template_id),
                     discard_files=_finalize_cleanup(services, capture, template_id),
                     on_narrative_rewrite=_narrative_note(services, template_id),
+                    on_result_selected=capture.observe,
+                    on_reuse=_reuse_note(services, template_id),
                 )
                 return ResultEnvelope(
                     status="done",
@@ -4401,6 +4757,7 @@ class ValidationNode(LlmSkillNode):
         failed = [check for check in checks if not check["passed"]]
         coverage = _assumption_coverage(focus, checks) if status == "passed" else []
         robustness = {
+            "criterion_baseline": criteria.baseline,
             "executed": True,
             "status": status,
             "attempts": usage["waves"],
@@ -4420,6 +4777,23 @@ class ValidationNode(LlmSkillNode):
         }
         if review is not None:
             robustness["review"] = review
+            if review.get("stalemate") or _unresolved_blockers(review):
+                robustness["summary_text"] += " 检验脚本仍有未解决的审查问题，以上为脚本自报结果，不能据此宣称结论已通过验证。"
+        if status == "passed":
+            declared = _declared_reasons(capture.metrics, "unverified_assumptions")
+            gaps = {key: declared[key] for key in robustness["uncovered_focus"] if key in declared}
+            if gaps:
+                robustness["unverified_assumptions"] = gaps
+                robustness["summary_text"] += " 未检验的假设：" + "；".join(f"{k}：{v}" for k, v in gaps.items()) + "。"
+        if status != "passed":
+            details = [str(row.get("detail") or "").strip() for row in report.get("assertions") or []
+                       if not row.get("passed") and row.get("detail")]
+            robustness["execution_issue"] = (details[0] if details else "检验脚本未产出可复核的结果")[:300]
+            issue = next((row.get("detail") for row in report.get("assertions") or []
+                          if row.get("id") == "criteria_unchanged" and not row.get("passed")), None)
+            if issue:
+                robustness["criterion_issue"] = str(issue).splitlines()[0]
+                robustness["summary_text"] += " 本轮未能按登记的阈值和方向完成复检，留待人工裁决。"
         # 跨轮对比结果（s35）：上一轮未过项 × 本轮检查按 id 求交；G3 卡片与论文材料据此
         # 说得出「重做后哪些过了、哪些仍未过」。上一轮没有可比对象 / 本轮没跑成 → 不带键。
         if previous is not None and status == "passed":
@@ -4470,7 +4844,8 @@ class ValidationNode(LlmSkillNode):
                     _normalize_checks(capture.metrics, focus_ids), ensure_ascii=False
                 ),
                 "rerun_report": rerun_material(rerun),
-                "checks_summary": str(final_answer.get("summary") or "无"),
+                "checks_summary": str(final_answer.get("summary") or "无") + "\n尚未实测的假设及原因："
+                + json.dumps(_declared_reasons(capture.metrics, "unverified_assumptions"), ensure_ascii=False),
                 "risk_points": risk_points or "无",
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:] or "无",
                 "workspace_files": workspace_files_material(ctx, files),
@@ -4531,42 +4906,64 @@ class ValidationNode(LlmSkillNode):
             total = int(robustness.get("checks_total") or 0)
             if total <= 0:
                 failed = []
-        stalemate = bool(review and review.get("executed") and review.get("stalemate"))
-        unresolved = _unresolved_blockers(review) if stalemate else []
+        unresolved = _unresolved_blockers(review)
+        stalemate = bool(review and (review.get("stalemate") or unresolved))
         checks_review = robustness.get("review") or {}
-        checks_stalemate = bool(checks_review.get("executed") and checks_review.get("stalemate"))
-        checks_unresolved = _unresolved_blockers(checks_review) if checks_stalemate else []
-        if not failed and not stalemate and not checks_stalemate:
+        checks_unresolved = _unresolved_blockers(checks_review)
+        checks_stalemate = bool(checks_review.get("stalemate") or checks_unresolved)
+        criterion_issue = robustness.get("criterion_issue")
+        execution_issue = robustness.get("execution_issue")
+        reportable_ids = {item["id"] for item in robustness.get("limitations") or []}
+        pending = [item for item in failed if item.get("id") not in reportable_ids]
+        reported_failures = len(failed) - len(pending)
+        unconfirmed = {key: why for key, why in (robustness.get("unverified_assumptions") or {}).items()
+                       if f"assumption:{key}" not in reportable_ids}
+        if not (pending or unconfirmed or stalemate or checks_stalemate or criterion_issue or execution_issue):
             return None
 
         reasons: list[str] = []
+        if unconfirmed:
+            reasons.append("尚需确认以下缺少观测的假设是否可以排除在结论之外：" +
+                           "；".join(f"{key}（{why}）" for key, why in unconfirmed.items()))
+        if criterion_issue:
+            reasons.append("本轮未能按既定阈值和方向完成复检：" + str(criterion_issue)[:240])
+        elif execution_issue:
+            reasons.append("检验脚本运行失败：" + str(execution_issue)[:180])
         if failed:
             names = "、".join(str(check.get("name") or check.get("id")) for check in failed)
             reasons.append(f"稳健性检查 {total} 项中 {len(failed)} 项未通过：{names}")
+            if reported_failures:
+                reasons.append(f"其中 {reported_failures} 项已记录为结论局限，仍需处理 {len(pending)} 项")
         comparison = robustness.get("round_comparison")
         if isinstance(comparison, Mapping) and comparison.get("previous_failed"):
             # 跨轮对比（s35）：拍板的人要看得到「重做之后有没有变好」
             reasons.append(_round_comparison_sentence(comparison))
         if stalemate:
+            source = "独立审稿" if (review or {}).get("executed") else "静态检查"
             reasons.append(
-                f"独立审稿 {int((review or {}).get('rounds') or 0)} 轮后仍有 "
+                f"{source} {int((review or {}).get('rounds') or 0)} 轮后仍有 "
                 f"{len(unresolved)} 条阻断性意见未解决（{(review or {}).get('reason') or '僵持'}）"
             )
         if checks_stalemate:
+            source = "独立审稿" if checks_review.get("executed") else "静态检查"
             reasons.append(
-                f"检验脚本的独立审稿 {int(checks_review.get('rounds') or 0)} 轮后仍有 "
+                f"检验脚本的{source} {int(checks_review.get('rounds') or 0)} 轮后仍有 "
                 f"{len(checks_unresolved)} 条阻断性意见未解决（{checks_review.get('reason') or '僵持'}）"
             )
         reason = "；".join(reasons) + "。请确认实验结果的处置方式"
-        if stalemate or (total > 0 and len(failed) / total >= G3_REDO_RECOMMEND_RATIO):
+        if stalemate:
             recommended = "redo:EXPERIMENTING"
-        elif checks_stalemate:
+        elif checks_stalemate or criterion_issue or execution_issue:
             recommended = G3_REDO_VALIDATING_OPTION["id"]
+        elif pending and len(pending) / max(1, total - reported_failures) >= G3_REDO_RECOMMEND_RATIO:
+            recommended = "redo:EXPERIMENTING"
+        elif unconfirmed:
+            recommended = None
         else:
             recommended = G3_ACCEPT_OPTION_ID
         options = []
         for option in G3_OPTIONS:
-            if option["id"] == "redo:EXPERIMENTING" and checks_stalemate:
+            if option["id"] == "redo:EXPERIMENTING" and (checks_stalemate or criterion_issue or execution_issue):
                 options.append(dict(G3_REDO_VALIDATING_OPTION))
             options.append(dict(option))
         for entry in options:
@@ -4595,16 +4992,16 @@ class ValidationNode(LlmSkillNode):
         }
         if isinstance(comparison, Mapping) and comparison.get("previous_failed"):
             meta["impact"]["round_comparison"] = dict(comparison)
+        if criterion_issue:
+            meta["impact"]["criterion_issue"] = criterion_issue
+        if reportable_ids:
+            meta["impact"]["limitations"] = robustness["limitations"]
         return reason, meta
 
 
 def _unresolved_blockers(review: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     """审稿环结论里的阻断性意见（僵持时即「未解决」）。"""
-    return [
-        dict(entry)
-        for entry in (review or {}).get("findings") or []
-        if isinstance(entry, Mapping) and entry.get("severity") == "blocker"
-    ]
+    return blocking_findings(review)
 
 
 def render_paper_markdown(document: Mapping[str, Any]) -> str:

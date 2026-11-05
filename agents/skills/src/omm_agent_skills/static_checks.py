@@ -20,6 +20,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .holdout_checks import holdout_leaks
+
 __all__ = [
     "CLEANING_STATIC_PROFILE",
     "EXPERIMENT_STATIC_PROFILE",
@@ -36,7 +38,7 @@ __all__ = [
     "with_figure_rules",
 ]
 
-#: 有静态检查规则的实现语言（契约小写标识）。R / MATLAB / Octave / 北太天元 的规则随 H7
+#: 有静态检查规则的实现语言（契约小写标识）。R / MATLAB 的规则随 H7
 #: 各语言 Runner 落地再补；在此之前对它们如实报「未执行」。
 STATIC_CHECK_LANGUAGES: frozenset[str] = frozenset({"python"})
 
@@ -48,6 +50,7 @@ NOT_RUN_RULE = "not_run"
 STATIC_RULES: dict[str, tuple[str, str]] = {
     NOT_RUN_RULE: ("info", "静态检查未执行"),
     "syntax_error": ("major", "脚本无法解析"),
+    "holdout_leakage": ("major", "固定测试集进入训练、重采样或重新切分"),
     "banned_call": ("major", "调用了沙盒禁止的能力（子进程 / 动态执行 / 交互输入 / 删文件）"),
     "network": ("major", "导入或调用了联网库（沙盒不联网，结果不可复现也不可审）"),
     "no_seed": ("major", "使用了随机性却没有固定种子（任务卡要求 random_seed）"),
@@ -134,6 +137,8 @@ class StaticCheckProfile:
     #: 是否启用出图规则（论文级图件预检：show / 交互后端阻断，dpi / 色标 / 字号 / 轴标签 /
     #: 不确定性提示）。缺省关，见 ``with_figure_rules``。
     figure_rules: bool = False
+    #: 检查显式固定的训练 / 测试分区是否混入拟合；不替代独立审稿。
+    holdout_rules: bool = False
 
 
 #: 清洗：读任务卡数据文件（data/），写 cleaned/ 与探索性图件 figures/。
@@ -145,15 +150,17 @@ CLEANING_STATIC_PROFILE = StaticCheckProfile(
 #: 实验：读 data/ 与 cleaned/，写结果表 / 指标 / 图件（工作区根下的 results*、metrics* 也算）。
 EXPERIMENT_STATIC_PROFILE = StaticCheckProfile(
     name="experiment",
+    holdout_rules=True,
     allowed_read_prefixes=("data/", "cleaned/", "results", "metrics", "figures/", "outputs/"),
     allowed_write_prefixes=("results", "metrics", "figures/", "outputs/"),
 )
 #: 检验：在实验的基础上可读实验脚本与结果，写 validation/ 与图件。
 VALIDATION_STATIC_PROFILE = StaticCheckProfile(
     name="validating",
+    holdout_rules=True,
     allowed_read_prefixes=("data/", "cleaned/", "results", "metrics", "figures/", "outputs/", "validation/"),
     allowed_write_prefixes=("validation/", "figures/", "results", "outputs/"),
-    allowed_read_files=("experiment.py",),
+    allowed_read_files=("experiment.py", "predictions.csv"),
 )
 #: 论文补图：只读上游数据 / 指标 / 检验表，只写 figures/（含修复波的 figures/rev*/）；画图不该有随机性。
 PAPER_FIGURE_STATIC_PROFILE = StaticCheckProfile(
@@ -350,6 +357,9 @@ def run_static_checks(
 
     if profile.figure_rules:
         findings.extend(_figure_findings(tree, import_roots, uses_random))
+
+    if profile.holdout_rules:
+        findings.extend(_finding("holdout_leakage", line, detail) for line, detail in holdout_leaks(tree))
 
     for local, lineno in imported.items():
         if local not in used_names and local != "*":
