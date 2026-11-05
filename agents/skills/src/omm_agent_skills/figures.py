@@ -16,7 +16,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from .paper_audit import image_urls
+from .paper_audit import figure_link_name, image_urls
 
 __all__ = [
     "FIGURE_KIND",
@@ -218,9 +218,10 @@ def mark_inserted(
     inventory: Sequence[Mapping[str, Any]], sections: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
     """清单逐条标 ``inserted``：正文任一插图的 url（或其 basename）命中文件名即已插入。"""
-    urls: set[str] = set()
+    available = available_figure_names(inventory)
+    inserted = set()
     for section in sections:
         for url in image_urls(str(section.get("content") or "")):
-            urls.add(url)
-            urls.add(_basename(url))
-    return [{**dict(item), "inserted": str(item.get("name")) in urls} for item in inventory]
+            if (name := figure_link_name(url, available)) is not None:
+                inserted.add(name)
+    return [{**dict(item), "inserted": str(item.get("name")) in inserted} for item in inventory]

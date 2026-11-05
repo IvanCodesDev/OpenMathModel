@@ -25,7 +25,10 @@ from typing import Any
 from omm_agent_core import TaskState
 
 #: 正文 / 材料里的数值 token（无符号；负号与百分号不参与对账）。
-NUMBER_PATTERN = re.compile(r"\d+(?:\.\d+)?")
+NUMBER_PATTERN = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+#: 链接地址：参考文献条目里的提交哈希、编码过的路径不是数值——不去掉的话，几十个数字碎片
+#: （86、93、98…）会进允许集，替编造的百分比放行。
+_URL = re.compile(r"https?://[^\s)\]>]+")
 
 #: 方案文本抽数的上限：方案里的数字多半是步骤序号与量级描述，再多只是噪声。
 PLAN_NUMBER_LIMIT = 12
@@ -171,7 +174,7 @@ def _cleaning_entries(preparation: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _token_value(token: str) -> int | float:
-    return float(token) if "." in token else int(token)
+    return float(token) if any(marker in token for marker in (".", "e", "E")) else int(token)
 
 
 def _plan_entries(planning: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -219,21 +222,69 @@ def build_frozen_numbers(prior_outputs: Mapping[str, Mapping[str, Any]]) -> list
     return entries
 
 
-def render_frozen_numbers(entries: Sequence[Mapping[str, Any]]) -> str:
-    """清单 → 提示词材料（Markdown 表）：模型只准引用表中数值，且不得改写。"""
+def current_check_rows(validation: Mapping[str, Any] | None) -> list[tuple[int, Mapping[str, Any]]]:
+    """本轮已执行且通过结构验收的检查记录，保留原数组下标及每项自己的通过状态。"""
+    robustness = (validation or {}).get("robustness")
+    if (
+        not isinstance(robustness, Mapping)
+        or robustness.get("executed") is not True
+        or robustness.get("status") != "passed"
+    ):
+        return []
+    checks = robustness.get("checks")
+    if not isinstance(checks, list):
+        return []
+    return [
+        (i, check)
+        for i, check in enumerate(checks)
+        if isinstance(check, Mapping)
+        and check.get("name")
+        and isinstance(check.get("passed"), bool)
+    ]
+
+
+def current_check_totals(rows: Sequence[tuple[int, Mapping[str, Any]]]) -> str:
+    failed = [str(check["name"]) for _, check in rows if not check["passed"]]
+    return (
+        f"本轮检验共 {len(rows)} 项，通过 {len(rows) - len(failed)} 项，未通过 {len(failed)} 项。"
+        f"未通过项：{'；'.join(failed) or '无'}。本轮汇总优先于实验阶段旧检查数量。"
+    )
+
+
+def render_frozen_numbers(
+    entries: Sequence[Mapping[str, Any]], *, validation: Mapping[str, Any] | None = None
+) -> str:
+    """清单 → 提示词材料。若提供同轮检验产出，把检验值与其口径、结论绑定。"""
+    rows = current_check_rows(validation)
     if not entries:
-        return "（无：上游阶段没有产出可冻结的数字，正文只能引用材料中已有的数值）"
+        no_values = "（无：上游阶段没有产出可冻结的数字，正文只能引用材料中已有的数值）"
+        return f"{no_values}\n{current_check_totals(rows)}" if rows else no_values
+    by_path = {f"robustness.checks[{i}].value": check for i, check in rows}
     lines = [
         "正文中的数值只准引用本表与材料中已有的数字：保留 4 位有效数字四舍五入"
         "（如 0.0021355180250620664 写 0.002136），不换算单位、不改写成别的数；"
         "「含义」里的英文键名只用于对账，正文用中文说法：",
-        "",
-        "| 编号 | 数值 | 含义 | 出处 |",
-        "| --- | --- | --- | --- |",
     ]
-    for entry in entries:
+    if rows:
+        lines.append(current_check_totals(rows))
         lines.append(
-            f"| {entry['id']} | {_format_value(entry['value'])} | {entry['label']} "
+            "复述检验值时保留同行明细中的统计口径，包括聚合顺序、是否取绝对值和分项的正负号。"
+            "若判据取各项均值的最大绝对值，写明这是变化幅度，不据此宣称正向提升。"
+            "只在明细给出方向时报告方向。"
+        )
+    lines.extend(["", "| 编号 | 数值 | 含义 | 出处 |", "| --- | --- | --- | --- |"])
+    for entry in entries:
+        label = str(entry["label"])
+        if entry["source_stage"] == TaskState.VALIDATING.value and (
+            check := by_path.get(entry["source_path"])
+        ):
+            label += "（通过）" if check["passed"] else "（未通过）"
+            detail = check.get("detail")
+            if isinstance(detail, str) and detail.strip():
+                label += f"。检验明细：{detail.strip()}"
+        label = " ".join(label.splitlines()).replace("|", "\\|")
+        lines.append(
+            f"| {entry['id']} | {_format_value(entry['value'])} | {label} "
             f"| {entry['source_stage']}.{entry['source_path']} |"
         )
     return "\n".join(lines)
@@ -246,15 +297,127 @@ def _format_value(value: Any) -> str:
     return str(value)
 
 
+def _without_urls(text: str) -> str:
+    return _URL.sub(" ", text or "")
+
+
+def _numeric_content(text: str) -> str:
+    """只移除明确的文档结构编号；同值出现在正文仍须审计。"""
+    text = _without_urls(text)
+    headings = set(re.findall(r"(?m)^ {0,3}#{1,6}[ \t]+(\d{1,3}(?:\.\d+)+)(?=[ \t])", text))
+    # 隐式章节范围只认本段实际存在的标题编号及引用语境，不吞掉数值区间。
+    def section_range(match: re.Match[str]) -> str:
+        return match[1] if match[2] in headings and match[3] in headings else match[0]
+
+    text = re.sub(r"((?:参见|参照|结合|将|见)[ \t]+)(\d+(?:\.\d+)+)[ \t]*[—–至][ \t]*(\d+(?:\.\d+)+)(?=[ \t]*的(?:检验|分析|讨论|结果|结论))", section_range, text)
+    # Markdown 标题的前置章节号；保留标题里的 RMSE 等真实数值。
+    text = re.sub(r"(?m)^( {0,3}#{1,6}[ \t]+)\d{1,3}(?:\.\d+)*(?:[.、])?(?=[ \t])", r"\1", text)
+    text = re.sub(r"(?m)^(\s*)\d+[.)、][ \t]+", r"\1", text)
+    return re.sub(r"(?:第\s*)?\d+(?:\.\d+)*\s*[章节]", " ", text)
+
+
 def number_tokens(*texts: str) -> set[str]:
-    """文本里出现的全部数值（归一化）。"""
+    """文本里出现的全部数值（归一化；链接地址里的不算）。"""
     tokens: set[str] = set()
     for text in texts:
-        for token in NUMBER_PATTERN.findall(text or ""):
+        for token in NUMBER_PATTERN.findall(_numeric_content(text)):
             canonical = normalize_number_token(token)
             if canonical is not None:
                 tokens.add(canonical)
     return tokens
+
+
+# 章摘要的证据锚点须能区分正负、比例/百分数和明确写在数值后的量纲。
+# 章节、图表、参数下标与文献编号属于结构标识，不是实测计数。
+_STRUCTURAL_LABEL = re.compile(
+    r"(?:图|表|Figure|Fig\.|Table|式|Eq\.)\s*\d+(?:[-–.]\d+)*"
+    r"|(?<![A-Za-z0-9])[A-Za-z]+[_^]?\{?\d+\}?(?![A-Za-z0-9]|\.\d)"
+    r"|(?<!\d)\[\s*\d+(?:\s*[,，\-–]\s*\d+)*\s*\](?!\()|\\cite\{[^}]*\}",
+    re.IGNORECASE,
+)
+_MEASURE_UNIT = re.compile(
+    r"\s*(?:\$\s*)?(?:\\?[%％]|\\sigma|σ|℃|℉|°\s*[CF]"
+    r"|(?:kWh|MWh|Wh|kW|MW|W|kJ|MJ|J|kPa|MPa|Pa|kg|mg|g|km|cm|mm|m|ms|s|h|Hz|kHz|mL|L)(?![A-Za-z]))"
+)
+
+
+_TABLE_READING = re.compile(
+    rf"(?:{NUMBER_PATTERN.pattern})(?:{_MEASURE_UNIT.pattern}|\s*(?:行|项|组|人|个|次|倍|元))?"
+)
+
+
+def is_data_cell(cell: str) -> bool:
+    """数字、带单位的实测值、区间或估计±误差；段落、假设编号与单个引文均非数据单元格。"""
+    if not NUMBER_PATTERN.search(cell) or re.fullmatch(r"\s*\[\d+\]\s*", cell):
+        return False
+    residue = _TABLE_READING.sub("", cell)
+    residue = re.sub(
+        r"置信区间|可信区间|均值|标准差|标准误|\b(?:CI|SD|SE)\b|\\(?:pm|leq?|geq?|times)\b",
+        "",
+        residue,
+        flags=re.I,
+    )
+    return not re.search(r"\w", residue)
+
+
+def section_measurements(text: str) -> set[str]:
+    text = _STRUCTURAL_LABEL.sub(" ", _numeric_content(text))
+    values = set()
+    for match in NUMBER_PATTERN.finditer(text):
+        number = normalize_number_token(match[0])
+        if number is None:
+            continue
+        if re.search(r"(?<![\d.])[-−]\s*\$?\s*$", text[max(0, match.start() - 8) : match.start()]):
+            number = "-" + number
+        unit_match = _MEASURE_UNIT.match(text, match.end())
+        unit = re.sub(r"[\s$\\]", "", unit_match[0]) if unit_match else ""
+        unit = {"％": "%", "sigma": "σ", "℃": "°C", "℉": "°F"}.get(unit, unit)
+        values.add(number + unit)
+    return values
+
+
+def matching_measurement(value: str, other: str, *, allow_implicit_unit: bool = False) -> bool:
+    if value == other:
+        return True
+    left, right = NUMBER_PATTERN.match(value.lstrip("-")), NUMBER_PATTERN.match(other.lstrip("-"))
+    if left is None or right is None or value.startswith("-") != other.startswith("-"):
+        return False
+    unit, other_unit = value.lstrip("-")[left.end() :], other.lstrip("-")[right.end() :]
+    if unit != other_unit and not (allow_implicit_unit and (not unit or not other_unit)):
+        return False
+    return (
+        left[0] == right[0]
+        or rounds_to_allowed(left[0], (right[0],))
+        or rounds_to_allowed(right[0], (left[0],))
+    )
+
+
+def recorded_paper_measurements(prior: Mapping[str, Any]) -> set[str]:
+    """关键值只由实验指标的数值叶子和本轮检验明细支持；审稿意见不产生强制保留项。"""
+    records: set[str] = set()
+
+    def read_metric(value: Any) -> None:
+        if isinstance(value, Mapping):
+            for child in value.values():
+                read_metric(child)
+        elif isinstance(value, (tuple, list)):
+            for child in value:
+                read_metric(child)
+        elif _is_number(value) or (
+            isinstance(value, str) and NUMBER_PATTERN.fullmatch(value.lstrip("+-−"))
+        ):
+            records.update(section_measurements(str(value)))
+
+    read_metric((prior.get("EXPERIMENTING") or {}).get("metrics"))
+    rows = current_check_rows(prior.get("VALIDATING"))
+    for _, row in rows:
+        for key in ("value", "threshold", "detail"):
+            if row.get(key) is not None:
+                records.update(section_measurements(str(row[key])))
+    if rows:
+        failed = sum(not row["passed"] for _, row in rows)
+        records.update(str(count) for count in (len(rows), failed, len(rows) - failed))
+    return records
 
 
 def allowed_number_tokens(entries: Iterable[Mapping[str, Any]], *material_texts: str) -> set[str]:
@@ -269,7 +432,8 @@ def allowed_number_tokens(entries: Iterable[Mapping[str, Any]], *material_texts:
 
 def significant_digits(token: str) -> int:
     """数值 token 的有效数字位数（前导零不算、小数末尾的零算）：``0.002136`` → 4，``1024.0`` → 5。"""
-    return len(token.replace(".", "").lstrip("0"))
+    mantissa = re.split(r"[eE]", token, maxsplit=1)[0]
+    return len(mantissa.replace(".", "").lstrip("+-0"))
 
 
 def rounds_to_allowed(token: str, allowed: Iterable[str]) -> bool:
@@ -297,12 +461,12 @@ def rounds_to_allowed(token: str, allowed: Iterable[str]) -> bool:
 def unsourced_numbers(text: str, allowed: set[str]) -> list[str]:
     """正文里对不上允许集的数值（原样 token）。
 
-    一位数不计（章节号 / 序号 / 列表编号会大量误报），同一数值只报一次，
+    一位数不计（章节号 / 序号 / 列表编号会大量误报），链接地址里的不计，同一数值只报一次，
     最多取样 AUDIT_SAMPLE_LIMIT 个；按 4 位有效数字舍入的引用见 rounds_to_allowed。
     """
     missing: list[str] = []
     seen: set[str] = set()
-    for token in NUMBER_PATTERN.findall(text or ""):
+    for token in NUMBER_PATTERN.findall(_numeric_content(text)):
         if len(token) < 2:
             continue
         canonical = normalize_number_token(token)
@@ -315,6 +479,26 @@ def unsourced_numbers(text: str, allowed: set[str]) -> list[str]:
         if len(missing) >= AUDIT_SAMPLE_LIMIT:
             break
     return missing
+
+
+def only_corrects_missing_numbers(
+    original: str, candidate: str, missing: Sequence[str], allowed: set[str]
+) -> bool:
+    """候选摘要只可将已报错的数字改成有来源的数值，保留其余文字、符号和指标。"""
+    if (
+        original == candidate
+        or NUMBER_PATTERN.split(original) != NUMBER_PATTERN.split(candidate)
+        or _URL.findall(original) != _URL.findall(candidate)
+    ):
+        return False
+    return all(
+        before in missing
+        and (normalize_number_token(after) in allowed or rounds_to_allowed(after, allowed))
+        for before, after in zip(
+            NUMBER_PATTERN.findall(original), NUMBER_PATTERN.findall(candidate), strict=True
+        )
+        if before != after
+    )
 
 
 def audit_document(

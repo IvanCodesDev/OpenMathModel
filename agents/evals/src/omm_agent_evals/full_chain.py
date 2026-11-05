@@ -517,6 +517,9 @@ def build_full_chain_llm(
             "paper_section.default": canned_paper_section,
             "paper_finalize.default": stub_response(CANNED_PAPER_FINALIZE),
             "paper_writing.default": stub_response(CANNED_PAPER),
+            "paper_semantics.default": lambda variables: stub_response({
+                "reviewed_scopes": [row["id"] for row in json.loads(variables["paper"])], "findings": [],
+            }),
             **dict(overrides or {}),
         },
         chat_scripts={
@@ -657,6 +660,7 @@ FULL_CHAIN_PROMPT_SEQUENCE = [
     "paper_section.default",
     "paper_section.default",
     "paper_finalize.default",
+    "paper_semantics.default",
 ]
 
 #: Conversational (``chat_text``) labels in order: one wave of a sandbox agent

@@ -74,8 +74,14 @@ from .frozen_numbers import (
     AUDIT_SAMPLE_LIMIT,
     allowed_number_tokens,
     build_frozen_numbers,
+    current_check_rows,
+    current_check_totals,
+    matching_measurement,
     number_tokens,
+    only_corrects_missing_numbers,
     render_frozen_numbers,
+    recorded_paper_measurements,
+    section_measurements,
     unsourced_numbers,
 )
 from .paper_audit import (
@@ -83,10 +89,21 @@ from .paper_audit import (
     FINDING_PHANTOM_TABLE,
     FINDING_UNVERIFIED_CITATION,
     audit_chain,
+    chapter_figure_evidence,
+    cited_reference_ids,
     count_by_kind,
+    defined_table_numbers,
+    figure_link_name,
+    image_urls,
+    is_reference_heading,
     summarize_kinds,
+    table_data_rows,
 )
 from .prompt_registry import PromptRegistry, PromptTemplate
+from .paper_semantics import (
+    FINDING_INCOMPLETE, FINDING_SEMANTIC, SEMANTIC_REVIEW_PROMPT, correction_checks, grounding_problems, incomplete_finding,
+    paper_scopes, semantic_findings, semantic_rewrite_detail, semantic_sources,
+)
 from .references import (
     REFS_BIB_PATH,
     REFS_JSON_PATH,
@@ -94,6 +111,7 @@ from .references import (
     mark_cited,
     reference_inventory,
     reference_titles,
+    render_reference_chapter,
     render_reference_material,
     render_references_bib,
     render_references_json,
@@ -199,9 +217,9 @@ def extract_json(raw: str) -> Any:
     raise json.JSONDecodeError("no JSON object found", raw, 0)
 
 
-#: Extracts the error line the loop engine writes into its repair message
+#: Extracts the error block the loop engine writes into its repair message
 #: (fixed D4 format, owned by harness ``loops._repair_message``).
-_REPAIR_ERROR_LINE = re.compile(r"^__repair_error: (.*)$", re.MULTILINE)
+_REPAIR_ERROR_BLOCK = re.compile(r"^__repair_error: (.*?)\n__previous_output: ", re.MULTILINE | re.DOTALL)
 
 
 def _port_chat(llm: Any, template: PromptTemplate, variables: dict[str, Any]):
@@ -220,13 +238,17 @@ def _port_chat(llm: Any, template: PromptTemplate, variables: dict[str, Any]):
         payload = dict(variables)
         last = messages[-1]
         if last.role == "user":
-            match = _REPAIR_ERROR_LINE.search(last.content)
+            match = _REPAIR_ERROR_BLOCK.search(last.content)
             if match:
-                payload["__repair_error"] = match.group(1)
-                for message in reversed(messages):
-                    if message.role == "assistant":
-                        payload["__previous_output"] = message.content[:2000]
-                        break
+                if template.id == PAPER_SECTION_PROMPT and variables.get("__repair_error"):
+                    # 校验失败的是修改稿的 JSON。仍要根据原章和最初的修改要求重写。
+                    payload["__repair_error"] = f"{variables['__repair_error']}\n上次修改稿未通过校验：{match.group(1)}"
+                else:
+                    payload["__repair_error"] = match.group(1)
+                    for message in reversed(messages):
+                        if message.role == "assistant":
+                            payload["__previous_output"] = message.content[:2000]
+                            break
         raw = llm.complete(template.id, payload)
         return Reply(content=raw, tool_calls=(), usage=Usage(0, 0, 0), model="llm-port")
 
@@ -3902,6 +3924,16 @@ def _experiment_metrics_check(evidence) -> tuple[bool, str]:
     )
 
 
+def _figure_metrics_check(evidence) -> tuple[bool, str]:
+    if not evidence.metrics:
+        return False, (
+            "补图缺少复跑比较依据：RENDERED 文件名清单不能代替指标。"
+            "请在完整画图脚本末尾打印一行非空 OMM_METRICS_JSON: {\"图中量名\": 实测数值, ...}，"
+            "从实际绘图变量输出图中数值、样本量等确定性证据，不要另造数据或改写源文件；随后重跑完整脚本。"
+        )
+    return _experiment_metrics_check(evidence)
+
+
 # ── 验证：LLM 判读 → 稳健性检查沙盒复跑 → G3 结果采用闸门 ─────────────────────
 
 ROBUSTNESS_PROMPT_ID = "validating.sandbox"
@@ -5036,7 +5068,8 @@ PAPER_FINALIZE_PROMPT = "paper_finalize.default"
 #: 论文阶段补图的沙盒会话模板（figure_render 第二步：图表规划 → 沙盒补图 → 渲染验证）。
 PAPER_FIGURES_PROMPT = "paper_figures.sandbox"
 
-#: 补图是锦上添花：总编最多规划几张、沙盒最多跑几次（R2）、修复几波；渲染验证的
+#: 补图是锦上添花：总编最多规划几张、沙盒最多跑几次（R2）、修复几波（后两项装配方经
+#: ``extras["sandbox_limits"]`` 覆盖时以覆盖值为准，API 缺省不限）；渲染验证的
 #: 最小文件大小（空白 PNG 头都不止这么大，低于它就是没画出东西）。
 _PAPER_FIGURES_MAX = 3
 _PAPER_FIGURE_RUNS = 3
@@ -5059,20 +5092,129 @@ _SECTION_EVENT_MAX_CHARS = 20_000
 #: 滚动摘要：单章摘要与拼接总量的字符上限（控 token，同时保住跨章承接）。
 _DIGEST_CHARS = 150
 _DIGESTS_TOTAL_CHARS = 1200
-#: 章节字数带宽（软校验）：偏离目标 ±30% 触发一次有界重写，仍越界则记警告。
-_SECTION_LENGTH_TOLERANCE = 0.3
-#: 全文的有界重写总额度（字数越界与无出处数字共享；控成本：不给多话的模型每章都加一次调用）。
-_MAX_LENGTH_REVISIONS = 2
-#: 终稿审计的图表 / 引用发现按章定向回改（R3）的额度：最多回改几章、每章一轮；剩下的交 G4。
-_MAX_TARGETED_REWRITES = 2
 _TARGETED_KINDS = frozenset({FINDING_PHANTOM_FIGURE, FINDING_PHANTOM_TABLE, FINDING_UNVERIFIED_CITATION})
 _SCOPE_CHAPTER = re.compile(r"^第(\d+)章《")
-def paper_redo_note(ctx: NodeContext) -> str:
+
+
+def _section_length_bounds(target: int) -> tuple[int, int]:
+    """整数长度须在目标 ±30% 内，下界向上取整、上界向下取整。"""
+    return (target * 70 + 99) // 100, target * 130 // 100
+
+
+def _length_gap(content: str, target: int) -> int:
+    """离目标带宽还差多少字符；达标稿不区分距离中心的远近。"""
+    lower, upper = _section_length_bounds(target)
+    return max(0, lower - len(content), len(content) - upper)
+
+
+def _section_core_numbers(content: str, digest: str, recorded: set[str]) -> set[str]:
+    # 摘要中的「1 行」若能对应正文的计数，不得顺带锁住同章无关的「1% 噪声」。
+    body = section_measurements(content)
+    core = set()
+    for value in section_measurements(digest):
+        matches = {n for n in body if matching_measurement(n, value)}
+        if not matches:
+            matches = {n for n in body if matching_measurement(n, value, allow_implicit_unit=True)}
+        core.update(
+            n
+            for n in matches
+            if any(
+                matching_measurement(n, measured, allow_implicit_unit=True) for measured in recorded
+            )
+        )
+    return core
+
+
+def _caption_content(line: str) -> str:
+    # 只在篇幅编辑时使用：允许调整 Markdown、编号间距和省略不携带事实的题注引导语。
+    text = re.sub(
+        r"^[*_# >-]*(?:图|Figure|Fig\.)\s*\d+(?:[-–.]\d+)?[*_ ：:.]*", "", line.strip(), flags=re.I
+    )
+    text = re.sub(r"^(?:本图|该图)(?:展示|显示|呈现)(?:了|的是)?", "", text)
+    return re.sub(r"[\s*_]", "", text).rstrip("。.")
+
+
+def _section_evidence_problems(
+    original: str,
+    candidate: str,
+    digest: str,
+    new_digest: str,
+    core: set[str],
+    audit: Mapping[str, Any],
+    *,
+    length_only: bool = False,
+) -> list[str]:
+    """保住真实图表、文献和初稿摘要中的关键数值。非核心推导与重复数据允许精简。"""
+
+    def assets(body: str) -> tuple[dict[str, set[str]], dict[tuple[str, str], str]]:
+        figures = {
+            name
+            for url in image_urls(body)
+            if (name := figure_link_name(url, audit["available_figures"]))
+        }
+        citations, captions = chapter_figure_evidence(body, audit["available_figures"])
+        return {
+            "图件": figures & audit["available_figures"],
+            "图件正文引用": citations,
+            "表号": defined_table_numbers(body),
+            "文献": cited_reference_ids([{"content": body}], "") & audit["verified_refs"],
+        }, captions
+
+    def excerpt(token: str) -> str:
+        match = re.search(r"(?<![\d.])" + re.escape(token) + r"(?![\d.])", original)
+        pos = match.start() if match else -1
+        return (
+            f"（原文：{original[max(0, pos - 45) : pos + len(token) + 50].strip()}）"
+            if pos >= 0
+            else ""
+        )
+
+    problems = []
+    before, original_captions = assets(original)
+    after, new_captions = assets(candidate)
+    for key in sorted(original_captions.keys() - new_captions.keys()):
+        problems.append(f"漏掉 {key[0]} 的图注「{original_captions[key]}」")
+    if length_only:
+        # 纯篇幅编辑可以压缩正文，不能拿丢掉表的数据行或把图注退化成标题换字数。
+        lost_rows = Counter(table_data_rows(original)) - Counter(table_data_rows(candidate))
+        for label, header, row in lost_rows:
+            problems.append(f"漏掉表{label}的数据行：表头「{header}」，行「{row}」")
+        for key in sorted(original_captions.keys() & new_captions.keys()):
+            if _caption_content(original_captions[key]) not in _caption_content(new_captions[key]):
+                problems.append(
+                    f"保留 {key[0]} 已有图注的指标、单位和解释：「{original_captions[key]}」"
+                )
+    for kind, ids in before.items():
+        for token in sorted(ids - after[kind]):
+            problems.append(f"漏掉{kind} {token}{excerpt(token)}")
+    allowed = audit["allowed"]
+    for value in sorted(
+        set(unsourced_numbers(new_digest, allowed)) - set(unsourced_numbers(digest, allowed))
+    ):
+        problems.append(f"候选章摘要新增无出处数值 {value}")
+    stated = section_measurements(candidate)
+    for value in sorted(core - stated):
+        if not any(matching_measurement(value, other) for other in stated):
+            problems.append(f"正文漏掉本章关键数值 {value}{excerpt(value)}")
+    return problems
+
+
+def _audit_tokens(findings: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
+    return {(row["scope"], row["kind"], token) for row in findings for token in row["numbers"]}
+
+
+def paper_redo_note(
+    ctx: NodeContext,
+    *,
+    allowed: set[str] | None = None,
+    materials: Mapping[str, Any] | None = None,
+) -> str:
     """回退重写论文时的「上一轮反馈」材料（G4 退回 / 修订轮 / 对话 redo 到论文阶段）；没有回退 → 「无」。
 
     反馈包（``ctx.iteration_feedback``）里被丢弃的上一轮草稿事实：回退原因、上一轮标题、终稿审计
     发现（按类计数 + 逐条 scope / detail / 违规样本）、质量告警。用户修改要求的原话经运行备注通道
     随每次调用注入（§11.3），这里不重复转述——只给事实，让总编与写手从源头规避上一轮被点名的问题。
+    allowed 只来自本轮。单独构造反馈时若未提供，审稿解释与建议按空的允许集检查。
     """
     feedback = ctx.iteration_feedback
     if not feedback or str(feedback.get("target_state") or "") != ctx.state.value:
@@ -5093,18 +5235,38 @@ def paper_redo_note(ctx: NodeContext) -> str:
             "数字只引冻结清单与材料、图件只按可用图件清单引用与插入、文献只写可引用文献表的 [n]；"
             "下列违规样本不得再出现在正文："
         )
-        for finding in findings[:_REDO_FINDINGS_LIMIT]:
+        # 事实冲突和摘要意见都要逐项转交。摘要发现通常排在正文章节之后。
+        shown = findings[:_REDO_FINDINGS_LIMIT] + [
+            finding for finding in findings[_REDO_FINDINGS_LIMIT:]
+            if finding.get("scope") == "摘要"
+            or finding.get("kind") in {FINDING_SEMANTIC, FINDING_INCOMPLETE}
+        ]
+        for finding in shown:
             scope = str(finding.get("scope") or "").strip() or "（未标注位置）"
             tokens = "、".join(str(token) for token in (finding.get("numbers") or [])[:4])
+            detail = str(finding.get("detail") or "").strip()
+            if finding.get("kind") == FINDING_SEMANTIC:
+                detail = semantic_rewrite_detail(detail, allowed if allowed is not None else set())
             lines.append(
-                f"  - {scope}：{str(finding.get('detail') or '').strip()}"
+                f"  - {scope}：{detail}"
                 + (f"（涉及：{tokens}）" if tokens else "")
             )
-        if len(findings) > _REDO_FINDINGS_LIMIT:
-            lines.append(f"  - （其余 {len(findings) - _REDO_FINDINGS_LIMIT} 处从略，类别同上）")
+        if len(findings) > len(shown):
+            lines.append(f"  - （其余 {len(findings) - len(shown)} 处从略，类别同上）")
     warnings = [str(item).strip() for item in (previous.get("quality_warnings") or []) if str(item).strip()]
     if warnings:
         lines.append("- 上一轮质量告警：" + "；".join(warnings[:_REDO_WARNINGS_LIMIT]))
+    if feedback.get("earlier_paper_findings") and materials is not None:
+        earlier = correction_checks(
+            feedback, semantic_sources(materials, ctx.prior_outputs), allowed or set(), include_latest=False
+        )
+        if earlier:
+            lines.append("- 更早轮次仍需保持的纠正：逐项用本轮材料核对正文、公式、表格和摘要。旧句仅标记曾经的问题。")
+            for item in earlier:
+                lines.append(
+                    f"  - [{item['id']}] 旧句「{item['old_claim']}」；本轮依据 {item['source_id']}："
+                    f"「{item['source_quote']}」。{item['guidance']}"
+                )
     lines.append("- 用户在对话备注里的修改要求（若有）逐条落实后再统稿。")
     return "\n".join(lines)
 
@@ -5146,6 +5308,40 @@ _NARRATIVE_MATERIAL_KEYS = (
     "available_figures",
     "available_references",
 )
+#: 「参考文献」章由代码按可引用文献表生成（不经写手）：章摘要是固定的一句（不带数字，
+#: 摘要允许集不因它多放行任何数值）；骨架 / 整篇漏了这一章时补在末尾的那一章。
+_REFERENCE_CHAPTER_DIGEST = "按可引用文献表逐条列出参考文献"
+_APPENDED_REFERENCE_CHAPTER = {"heading": "参考文献", "brief": "按可引用文献表逐条列出（由引用库生成）"}
+
+
+def _paper_number_sources(frozen: Sequence[Mapping[str, Any]], materials: Mapping[str, str]) -> set[str]:
+    return allowed_number_tokens(frozen, *(
+        materials.get("experiment_evidence", materials[key]) if key == "experiment_summary" else materials[key]
+        for key in _NARRATIVE_MATERIAL_KEYS
+    ))
+
+
+def _settle_reference_chapters(
+    items: Sequence[Mapping[str, Any]],
+    references: Sequence[Mapping[str, Any]],
+    appended: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """按引用库定下参考文献章的有无（骨架章节与整篇生成的章节同一口径），返回 (章节, 警告)。
+
+    库非空而没有参考文献章 → 末尾补 ``appended``；库为空 → 去掉写手规划的参考文献章（没有
+    可核实的条目，写出来只能是编的）。只看章标题，与终稿引用审计认参考文献章同一条规则。
+    """
+    kept = [
+        dict(item) for item in items
+        if references or not is_reference_heading(str(item.get("heading") or ""))
+    ]
+    if not references:
+        dropped = len(items) - len(kept)
+        return kept, (f"可引用文献表为空，去掉了规划的 {dropped} 个参考文献章" if dropped else None)
+    if any(is_reference_heading(str(item.get("heading") or "")) for item in kept):
+        return kept, None
+    return [*kept, dict(appended)], f"论文没有规划参考文献章，已按可引用文献表补在末尾（{len(references)} 条）"
+
 
 # ── G4 定稿交付闸门（§11.1「必停」）────────────────────────────────────────
 #
@@ -5268,25 +5464,34 @@ def _data_preparation_material(
     return "\n".join(lines)
 
 
-def _experiment_material(experiment: Mapping[str, Any]) -> str:
-    """论文的实验材料：节点的实验过程摘要 + 独立审稿僵持时未解决的阻断性意见。
-
-    通过的审稿结论节点已写进 ``experiment_summary``（一行「独立审稿通过…」），这里
-    不重复；僵持才追加——用户在 G3 选了接受，未解决的意见也必须进论文的局限性。
-    """
+def _experiment_evidence(experiment: Mapping[str, Any]) -> str:
     summary = str(experiment.get("experiment_summary") or "无")
+    metrics = experiment.get("metrics")
+    if isinstance(metrics, Mapping) and metrics:
+        recorded = json.dumps(dict(metrics), ensure_ascii=False)
+        if recorded not in summary:
+            summary += f"\n本次实验记录的原始指标（包括各处理条件的实测值）：\n{recorded}"
+    return summary
+
+
+def _experiment_material(experiment: Mapping[str, Any], evidence: str | None = None) -> str:
+    """论文的实验材料：实验过程摘要 + 未解决的阻断性意见与审稿保留意见。
+
+    没有意见时不重复通过结论；有意见时保留细节，用户在 G3 选了接受也不能丢弃。
+    """
+    summary = _experiment_evidence(experiment) if evidence is None else evidence
     review = experiment.get("review")
-    if isinstance(review, Mapping) and review.get("stalemate"):
+    if isinstance(review, Mapping) and (review.get("stalemate") or review.get("findings") or _unresolved_blockers(review)):
         text = review_material(review, "实验代码")
         if text:
-            summary = f"{summary}\n{text}"
+            summary += f"\n独立审稿意见（保留其中的限制；涉及的数值须按对应处理条件核对原始指标）：\n{text}"
     return summary
 
 
 def _validation_material(
     validation: Mapping[str, Any], review_decisions: Mapping[str, str]
 ) -> str:
-    """论文的检验材料：评审判读 + 沙盒复跑的稳健性结论 + 检验脚本审稿结论 + G3 决策台账。
+    """论文的检验材料：评审判读 + 本轮检验明细 + 检验脚本审稿结论 + G3 决策台账。
 
     稳健性一句话由验证节点按标记行数字生成（不是模型转述）；检验脚本的独立审稿
     （§8.4）通过与僵持都写——检验章要说得出「检验代码本身经过核查」，僵持时未解决
@@ -5299,6 +5504,22 @@ def _validation_material(
         text = str(robustness.get("summary_text") or "").strip()
         if text:
             summary = f"{summary}\n{text}"
+        # 汇总句只列失败项，会漏掉通过项名称 / 详情里的扰动范围、分组结果等数值。
+        # 写手与数字审计共用这份本轮材料；执行失败、历史轮次和审稿复跑数据不补入。
+        checks = current_check_rows(validation)
+        if checks:
+            fields = ("id", "name", "passed", "value", "threshold", "detail", "assumption_id")
+            rows = [
+                {key: check[key] for key in fields if key in check}
+                for _, check in checks
+            ]
+            summary += (
+                f"\n{current_check_totals(checks)}\n本轮检验脚本标记行明细（来源：VALIDATING.robustness.checks）："
+                "脚本执行与结构验收完成不代表所有检查通过；每项结论以 passed 为准，"
+                "未通过项及独立审稿的保留意见仍须如实说明。"
+                "名称与 detail 中的设置、分组数值可按原语境引用，不得改写为其他指标。\n"
+                + json.dumps(rows, ensure_ascii=False)
+            )
         comparison = robustness.get("round_comparison")
         if isinstance(comparison, Mapping) and comparison.get("previous_failed"):
             # 跨轮对比（s35）进论文材料：检验章可以如实写「重做后复检」的事实，
@@ -5313,6 +5534,9 @@ def _validation_material(
         review_text = review_material(robustness.get("review"), "稳健性检验脚本")
         if review_text:
             summary = f"{summary}\n{review_text}"
+        if robustness.get("limitations"):
+            summary += ("\n上述结论边界必须逐项写入论文。缺观测的假设写明尚未验证，"
+                        "实测不支持的结论报告为阴性结果；保留原检查结果，禁止据此外推。")
     if review_decisions.get(TaskState.VALIDATING.value) == G3_ACCEPT_OPTION_ID:
         summary += (
             "\n用户已在结果采用闸门确认「接受并记录局限」：未通过的检查项必须在"
@@ -5349,7 +5573,8 @@ def _assumption_coverage_text(coverage: Any) -> str:
 def _inputs_hash(variables: Mapping[str, str]) -> str:
     """四份输入材料的指纹：断点续写只在输入未变时生效（变了就整篇重来）。"""
     canonical = json.dumps(
-        {key: variables[key] for key in sorted(variables)}, ensure_ascii=False
+        # experiment_evidence is the factual portion of experiment_summary, already in the hash.
+        {key: variables[key] for key in sorted(variables) if key != "experiment_evidence"}, ensure_ascii=False
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -5439,7 +5664,9 @@ class PaperWritingNode(LlmSkillNode):
         experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
         validation = ctx.prior_outputs.get(TaskState.VALIDATING.value) or {}
         plan = chosen_plan(planning, ctx.review_decisions)
-        return {
+        frozen = build_frozen_numbers(ctx.prior_outputs)
+        experiment_evidence = _experiment_evidence(experiment)
+        materials = {
             "problem_analysis": json.dumps(dict(analysis), ensure_ascii=False),
             # 数据阶段的结论进论文材料：画像 / 清洗策略 / 清洗执行与审稿结论 / G2 决策
             # ——数据预处理小节的样本口径以此为准，不凭方案想象（§9.1）。
@@ -5451,9 +5678,10 @@ class PaperWritingNode(LlmSkillNode):
                 plan_assumptions(planning, plan.get("id"))
             ),
             "model_symbols": symbol_material(plan_symbols(planning, plan.get("id"))),
-            "experiment_summary": _experiment_material(experiment),
+            "experiment_evidence": experiment_evidence,
+            "experiment_summary": _experiment_material(experiment, experiment_evidence),
             "validation_summary": _validation_material(validation, ctx.review_decisions),
-            "frozen_numbers": render_frozen_numbers(build_frozen_numbers(ctx.prior_outputs)),
+            "frozen_numbers": render_frozen_numbers(frozen, validation=validation),
             # 真实图件清单（figure_render 第一步）：实验 / 检验沙盒采集到的图件按序编号，
             # 写手只准插这张表里的图、按表上编号引用（§9.1「图表 id 真实」）。
             "available_figures": render_figure_material(figure_inventory(ctx.prior_outputs)),
@@ -5462,10 +5690,13 @@ class PaperWritingNode(LlmSkillNode):
             "available_references": render_reference_material(
                 reference_inventory(ctx.prior_outputs, plan.get("id"))
             ),
-            # 上一轮反馈（s36）：回退重写时把作废草稿的审计事实与回退原因交给总编与每章写手
-            # 逐条规避；参与输入指纹——重做轮的检查点绝不与上一轮混用。
-            "previous_round": paper_redo_note(ctx),
         }
+        # 先确定本轮数值来源，再组装重写意见。意见本身不参与允许集。
+        materials["previous_round"] = (
+            paper_redo_note(ctx, allowed=_paper_number_sources(frozen, materials), materials=materials)
+            if ctx.iteration_feedback else "无"
+        )
+        return materials
 
     @staticmethod
     def _plan_symbol_rows(ctx: NodeContext) -> list[dict[str, Any]]:
@@ -5495,9 +5726,7 @@ class PaperWritingNode(LlmSkillNode):
         # 允许集用全部材料而非本章路由到的那几份——审计问的是「有没有出处」，
         # 不是「总编有没有把那份材料发给这一章」；题面常数就靠这里放行。
         frozen = build_frozen_numbers(ctx.prior_outputs)
-        allowed = allowed_number_tokens(
-            frozen, *(variables[key] for key in _NARRATIVE_MATERIAL_KEYS)
-        )
+        allowed = _paper_number_sources(frozen, variables)
         # 真实图件清单：与材料同一份（编号一致），终稿审计据此核对「图 N」与插图。
         figures = figure_inventory(ctx.prior_outputs)
         # 可引用文献表：同样与材料同一份，终稿审计据此核对 [n] 与参考文献条目。
@@ -5517,7 +5746,7 @@ class PaperWritingNode(LlmSkillNode):
 
         # ── ① 总编规划：骨架 + 符号表 + 每章写作指令。重试且输入未变时从
         #    事件检查点恢复（跳过总编调用与已完成章节），输入变了整篇重来。 ──
-        resume = self._load_resume(services, inputs_hash)
+        resume = self._load_resume(services, inputs_hash, references)
         if resume is not None:
             outline = resume["outline"]
         else:
@@ -5530,7 +5759,11 @@ class PaperWritingNode(LlmSkillNode):
                     ctx, services, variables, attempts_total, str(error), frozen, allowed, figures, references
                 )
 
-        chapters: list[Mapping[str, Any]] = outline["chapters"]
+        # 参考文献章的有无按引用库定（漏了补、库空去掉）；检查点存的是总编原始骨架，
+        # 续写路径拿回来同样过一遍（确定性，章节序号与首趟一致）。
+        chapters, reference_warning = _settle_reference_chapters(
+            outline["chapters"], references, _APPENDED_REFERENCE_CHAPTER
+        )
         total = len(chapters)
         title = str(outline.get("title") or "建模论文草稿").strip()
         # 方案符号表是全文记号的底稿：总编漏列的记号确定性补进符号约定（不烧调用），
@@ -5538,7 +5771,7 @@ class PaperWritingNode(LlmSkillNode):
         notation, filled_symbols = complete_notation(
             str(outline.get("notation") or ""), self._plan_symbol_rows(ctx)
         )
-        warnings: list[str] = []
+        warnings: list[str] = [reference_warning] if reference_warning else []
         if filled_symbols:
             warnings.append(
                 f"总编符号约定漏列 {len(filled_symbols)} 个方案符号"
@@ -5569,9 +5802,8 @@ class PaperWritingNode(LlmSkillNode):
             figures = figure_inventory(ctx.prior_outputs, rendered)
             variables["available_figures"] = render_figure_material(figures)
             # 补图的说明里可能带数值（画图的人写的、随图进材料），允许集同步重建
-            allowed = allowed_number_tokens(
-                frozen, *(variables[key] for key in _NARRATIVE_MATERIAL_KEYS)
-            )
+            allowed = _paper_number_sources(frozen, variables)
+            variables["previous_round"] = paper_redo_note(ctx, allowed=allowed, materials=variables)
         if resume is None:
             # 骨架事件同时是断点续写的检查点：携带输入指纹、完整骨架与已渲染的补图
             _emit_progress(services, {
@@ -5587,11 +5819,28 @@ class PaperWritingNode(LlmSkillNode):
         section_template = self._registry.get(PAPER_SECTION_PROMPT)
         sections: list[dict[str, str]] = []
         digests: list[str] = []
-        revisions_used = 0
+        chapter_core: dict[int, set[str]] = {}
+        recorded = recorded_paper_measurements(ctx.prior_outputs)
+        length_revisions = 0
         audit_rewrites = 0
+        audit_kwargs = {
+            "allowed": allowed, "available_figures": available_figure_names(figures),
+            "verified_refs": verified_reference_ids(references), "reference_titles": reference_titles(references),
+            "reference_count": len(references),
+        }
         if resume is not None:
             for done_index, entry in enumerate(resume["completed"], start=1):
                 sections.append({"heading": entry["heading"], "content": entry["content"]})
+                core = entry.get("core_numbers")
+                saved = [value for value in core if isinstance(value, str)] if isinstance(core, list) else []
+                if entry.get("core_number_version") == 2:
+                    chapter_core[done_index] = set(saved)
+                else:
+                    # 旧字段只存绝对值。用实际正文和检验记录恢复它的符号、单位及舍入精度。
+                    old_values = " ".join(saved + ["-" + n for n in saved if not n.startswith("-")])
+                    chapter_core[done_index] = _section_core_numbers(
+                        entry["content"], entry["digest"] + " " + old_values, recorded
+                    )
                 digests.append(
                     f"第{done_index}章《{entry['heading']}》：{entry['digest'] or '（无摘要）'}"
                 )
@@ -5612,9 +5861,30 @@ class PaperWritingNode(LlmSkillNode):
                 "previous_digests": self._joined_digests(digests[: index - 1]),
             }
 
+        def record_section(index: int, heading: str, content: str, digest: str) -> None:
+            """一章定稿：进正文与滚动摘要，发分章事件（同时是断点续写的检查点）。"""
+            sections.append({"heading": heading, "content": content})
+            digests.append(f"第{index}章《{heading}》：{digest or '（无摘要）'}")
+            _emit_progress(services, {
+                "kind": "paper_section",
+                "index": index,
+                "total": total,
+                "heading": heading,
+                "chars": len(content),
+                "content": content[:_SECTION_EVENT_MAX_CHARS],
+                "digest": digest,
+                "core_numbers": sorted(chapter_core.get(index, ())),
+                "core_number_version": 2,
+                "truncated": len(content) > _SECTION_EVENT_MAX_CHARS,
+            })
+
         for index in range(len(sections) + 1, total + 1):
             section_vars = chapter_vars(index)
             heading = section_vars["chapter_heading"]
+            if is_reference_heading(heading):
+                # 参考文献章由代码按引用库逐条生成：不调写手、不占字数 / 数字重写额度，条目与库逐字一致
+                record_section(index, heading, render_reference_chapter(references), _REFERENCE_CHAPTER_DIGEST)
+                continue
             target = chapter_target(index)
             section, attempts, error = complete_validated(services, section_template, section_vars)
             attempts_total += attempts
@@ -5624,84 +5894,55 @@ class PaperWritingNode(LlmSkillNode):
                     error_code=ErrorCode.LLM_SCHEMA_VIOLATION.value,
                 )
             content = str(section.get("content") or "").strip()
-            # 字数带宽越界 → 一次有界重写（全文共 _MAX_LENGTH_REVISIONS 次额度）：
-            # 带上偏差反馈重写本章，只有更接近目标才采纳，仍越界则如实记警告。
-            lower = int(target * (1 - _SECTION_LENGTH_TOLERANCE))
-            upper = int(target * (1 + _SECTION_LENGTH_TOLERANCE))
-            if content and not lower <= len(content) <= upper and revisions_used < _MAX_LENGTH_REVISIONS:
-                revisions_used += 1
-                revised, extra_attempts, _revise_error = complete_validated(
-                    services,
-                    section_template,
-                    {
-                        **section_vars,
-                        "__repair_error": (
-                            f"content 字数 {len(content)} 超出目标带宽 {lower}-{upper} 字"
-                            f"（目标 {target}±30%）。请把本章正文调整到带宽内：保持小节结构、"
-                            "公式与全部数值不变，只输出同格式 JSON。"
-                        ),
-                        "__previous_output": content[:2000],
-                    },
-                )
-                attempts_total += extra_attempts
-                if revised is not None:
-                    candidate = str(revised.get("content") or "").strip()
-                    if candidate and abs(len(candidate) - target) < abs(len(content) - target):
-                        section = revised
-                        content = candidate
-            # 数字审计 → 一次有界重写（与字数重写共享全文额度）：把对不上账的数值
-            # 逐个点名喂回去，只有重写后无出处数字更少才采纳；仍有剩余的进审计发现，
-            # 由 G4 交人裁决——不硬阻断，清单本身也可能漏（单位换算、题面常数）。
+            chapter_core[index] = _section_core_numbers(
+                content, str(section.get("digest") or ""), recorded
+            )
+            section, attempts, revisions = self._fit_section_length(
+                services,
+                section_template,
+                section_vars,
+                section,
+                sections,
+                chapter_core[index],
+                audit_kwargs,
+            )
+            attempts_total += attempts
+            length_revisions += revisions
+            content = str(section["content"]).strip()
             unsourced = unsourced_numbers(content, allowed)
-            if unsourced and revisions_used < _MAX_LENGTH_REVISIONS:
-                revisions_used += 1
+            if unsourced:
                 audit_rewrites += 1
-                revised, extra_attempts, _audit_error = complete_validated(
+                revised, extra_attempts = self._revise_section(
                     services,
                     section_template,
-                    {
-                        **section_vars,
-                        "__repair_error": (
-                            f"content 里有 {len(unsourced)} 个数值在数字冻结清单与材料中"
-                            f"找不到出处：{'、'.join(unsourced)}。请逐个改为清单/材料中的数值"
-                            "（可保留 4 位有效数字四舍五入，不得换算或另编），或删去无法溯源的数字"
-                            "与相应表述；其余内容、公式与结构不变，只输出同格式 JSON。"
-                        ),
-                        "__previous_output": content[:2000],
-                    },
+                    section_vars,
+                    content,
+                    (
+                        f"content 里有 {len(unsourced)} 个数值在数字冻结清单与材料中"
+                        f"找不到出处：{'、'.join(unsourced)}。请逐个改为清单/材料中的数值"
+                        "（可保留 4 位有效数字四舍五入，不得换算或另编），或删去无法溯源的数字"
+                        f"与相应表述；保留其余结论、单位、结构与本章 {target}±30% 字带宽，只输出同格式 JSON。"
+                    ),
                 )
                 attempts_total += extra_attempts
                 if revised is not None:
                     candidate = str(revised.get("content") or "").strip()
-                    if candidate and len(unsourced_numbers(candidate, allowed)) < len(unsourced):
+                    if (
+                        candidate
+                        and set(unsourced_numbers(candidate, allowed)) < set(unsourced)
+                        and _length_gap(candidate, target) <= _length_gap(content, target)
+                        and not self._section_edit_problems(
+                            sections, section, revised, heading, chapter_core[index], audit_kwargs
+                        )
+                    ):
                         section = revised
                         content = candidate
-            digest = str(section.get("digest") or "").strip()[:_DIGEST_CHARS]
-            sections.append({"heading": heading, "content": content})
-            digests.append(f"第{index}章《{heading}》：{digest or '（无摘要）'}")
-            warnings.extend(self._section_warnings(index, heading, content, target, allowed))
-            truncated = len(content) > _SECTION_EVENT_MAX_CHARS
-            _emit_progress(services, {
-                "kind": "paper_section",
-                "index": index,
-                "total": total,
-                "heading": heading,
-                "chars": len(content),
-                "content": content[:_SECTION_EVENT_MAX_CHARS],
-                "digest": digest,
-                "truncated": truncated,
-            })
+            record_section(
+                index, heading, content, str(section.get("digest") or "").strip()[:_DIGEST_CHARS]
+            )
 
         # ── ③ 统稿收口：终版摘要与关键词；失败不弃全文，机械拼接并如实记警告 ──
-        experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
-        metrics_json = json.dumps(dict(experiment.get("metrics") or {}), ensure_ascii=False)
-        finalize_vars = {
-            "title": title,
-            "digests": "\n".join(digests),
-            "metrics": metrics_json,
-            "validation_summary": variables["validation_summary"],
-            "frozen_numbers": variables["frozen_numbers"],
-        }
+        finalize_vars = self._finalize_variables(ctx, variables, title, digests)
         finalize, attempts, error = complete_validated(
             services, self._registry.get(PAPER_FINALIZE_PROMPT), finalize_vars
         )
@@ -5716,12 +5957,6 @@ class PaperWritingNode(LlmSkillNode):
         abstract = str(finalize.get("abstract") or "").strip()
         # 摘要转述各章：各章摘要里的数值也算有出处（那些章节已各自过审计）
         abstract_allowed = allowed | number_tokens(*digests)
-        unsourced = unsourced_numbers(abstract, abstract_allowed)
-        if unsourced:
-            warnings.append(
-                f"摘要有 {len(unsourced)} 个数值未在冻结清单、材料与各章摘要中找到出处"
-                f"（如 {'、'.join(unsourced[:3])}）"
-            )
 
         # ── ③′ 终稿审计的图表 / 引用发现 → 按章定向回改（R3，有界）：定义跨章、只能在终稿判，
         #    所以放在统稿之后：把该章的发现逐条喂回去重写一轮，全文复审只有真减少才采纳；
@@ -5733,22 +5968,20 @@ class PaperWritingNode(LlmSkillNode):
             digests,
             abstract,
             chapter_vars,
-            audit_kwargs={
-                "allowed": allowed,
-                "abstract_allowed": abstract_allowed,
-                "available_figures": available_figure_names(figures),
-                "verified_refs": verified_reference_ids(references),
-                "reference_titles": reference_titles(references),
-                "reference_count": len(references),
-            },
+            audit_kwargs={**audit_kwargs, "abstract_allowed": abstract_allowed},
+            chapter_core=chapter_core,
             figures=figures,
             references=references,
         )
         attempts_total += targeted_attempts
-        warnings.extend(targeted_warnings)
         if targeted_metrics.get("targeted_rewrites"):
-            # 采纳了回改的章其摘要可能变化：摘要允许集按新摘要重建（摘要正文不重写）
+            # 定向回改可能改变章摘要；终审要用实际采纳的这一版核对摘要数字。
             abstract_allowed = allowed | number_tokens(*digests)
+        for index, section in enumerate(sections, start=1):
+            heading = section["heading"]
+            if not is_reference_heading(heading):
+                warnings.extend(self._section_warnings(index, heading, section["content"], chapter_target(index), allowed))
+        warnings.extend(targeted_warnings)
 
         keywords = [
             str(keyword).strip()
@@ -5768,8 +6001,8 @@ class PaperWritingNode(LlmSkillNode):
         metrics_payload: dict[str, Any] = {"llm_attempts": attempts_total, "chapters": total}
         if resume is not None:
             metrics_payload["resumed_chapters"] = len(resume["completed"])
-        if revisions_used:
-            metrics_payload["length_revisions"] = revisions_used
+        if length_revisions:
+            metrics_payload["length_revisions"] = length_revisions
         if audit_rewrites:
             metrics_payload["audit_rewrites"] = audit_rewrites
         if filled_symbols:
@@ -5790,6 +6023,7 @@ class PaperWritingNode(LlmSkillNode):
             abstract_allowed,
             extra_artifacts=figure_artifacts,
             extra_impact={"figure_review_unresolved": list(figure_unresolved)} if figure_unresolved else None,
+            digests=digests,
         )
 
     # -- figure_render 第二步：图表规划 → 沙盒补图 → 渲染验证 ---------------------
@@ -5929,11 +6163,15 @@ class PaperWritingNode(LlmSkillNode):
         fingerprint = language_env_fingerprint(_env_fingerprint(ctx, services), language)
         tool_names = sandbox_tool_names(language)
         run_tool = sandbox_run_tool(language)
-        total_runs = max(1, min(_PAPER_FIGURE_RUNS, budgets.max_sandbox_runs))
+        limits = _sandbox_limits(services)
+        total_runs = max(1, min(limits.runs(_PAPER_FIGURE_RUNS), budgets.max_sandbox_runs))
+        cancelled = _run_cancelled(services)
         wave_no = {"count": 0}
         last_envelope: dict[str, Any] = {}
 
-        def sandbox_wave(brief_suffix: str | None, max_runs: int) -> _SandboxWaveResult | None:
+        def sandbox_wave(
+            brief_suffix: str | None, max_runs: int | float
+        ) -> _SandboxWaveResult | None:
             """一次经监督者派发的补图沙盒波（首波 / 按审稿或静态检查意见修复）。
 
             修复波换目录 ``figures/rev<N>/``：上一波的图原样留在盘上，僵持回落到上一波时盘上
@@ -5951,7 +6189,7 @@ class PaperWritingNode(LlmSkillNode):
                 )
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
-            task = SandboxTask(
+            task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:paper_figures",
                 goal=f"只用本次运行的真实数据补画论文规划的 {len(plan)} 张图并保存到 {directory}",
                 system_prompt=system_prompt,
@@ -5970,13 +6208,18 @@ class PaperWritingNode(LlmSkillNode):
                         ),
                         check=_figures_rendered_check(expected, capture, directory),
                     ),
+                    SandboxAssertion(
+                        id="figure_metrics_reported",
+                        description="打印非空 OMM_METRICS_JSON，记录图中真实数值与样本量供复跑比较",
+                        check=_figure_metrics_check,
+                    ),
                 ),
                 seeds=dict(SANDBOX_SEEDS),
                 max_runs=max(1, max_runs),
                 max_waves=_PAPER_FIGURE_WAVES,
                 optional_final_keys=(FIGURE_NOTES_FINAL_KEY,),
                 **sandbox_task_language_kwargs(language),
-            )
+            ))
             executor = _sandbox_tool_executor(ctx, services, capture, tool_names)
 
             def runner(_spec: SpawnSpec) -> ResultEnvelope:
@@ -5990,11 +6233,14 @@ class PaperWritingNode(LlmSkillNode):
                     publish_code=_publish_code_callback(
                         ctx, services, capture, script_filename(_PAPER_FIGURES_STEM, language), language
                     ),
+                    cancelled=cancelled,
                     on_final_answer=final_answer.update,
                     normalize_language=normalize_language,
                     on_finalize=_finalize_note(services, figures_template_id),
                     discard_files=_finalize_cleanup(services, capture, figures_template_id),
                     on_narrative_rewrite=_narrative_note(services, figures_template_id),
+                    on_result_selected=capture.observe,
+                    on_reuse=_reuse_note(services, figures_template_id),
                 )
                 return ResultEnvelope(
                     status="done",
@@ -6200,13 +6446,17 @@ class PaperWritingNode(LlmSkillNode):
     # -- helpers -------------------------------------------------------------
 
     def _load_resume(
-        self, services: NodeServices, inputs_hash: str
+        self,
+        services: NodeServices,
+        inputs_hash: str,
+        references: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any] | None:
         """事件检查点 → 可复用的（骨架, 已完成章节前缀）。
 
         读取器由执行侧经 extras["paper_resume"] 注入（数据源是 run.log 事件）；
         任何一环对不上（输入指纹、骨架结构、章节前缀连续性、标题匹配、正文被
         截断）都放弃续写、整篇重来——宁可多花调用也不接受不一致的半成品。
+        检查点存的是总编原始骨架，章节前缀按定下参考文献章之后的章节序列核对（与首趟同序）。
         """
         reader = (services.extras or {}).get("paper_resume")
         if not callable(reader):
@@ -6220,8 +6470,10 @@ class PaperWritingNode(LlmSkillNode):
         outline = data.get("outline")
         if not isinstance(outline, dict) or self._outline_problems(outline) is not None:
             return None
-        chapters = outline["chapters"]
-        completed: list[dict[str, str]] = []
+        chapters, _warning = _settle_reference_chapters(
+            outline["chapters"], references, _APPENDED_REFERENCE_CHAPTER
+        )
+        completed: list[dict[str, Any]] = []
         expected = 1
         for entry in data.get("sections") or []:
             if not isinstance(entry, Mapping) or entry.get("index") != expected:
@@ -6238,6 +6490,8 @@ class PaperWritingNode(LlmSkillNode):
                 "heading": heading,
                 "content": content,
                 "digest": str(entry.get("digest") or "").strip()[:_DIGEST_CHARS],
+                "core_numbers": entry.get("core_numbers"),
+                "core_number_version": entry.get("core_number_version"),
             })
             expected += 1
         rendered = data.get("figures_rendered")
@@ -6294,14 +6548,138 @@ class PaperWritingNode(LlmSkillNode):
         return joined
 
     @staticmethod
+    def _revise_section(
+        services: NodeServices,
+        template: PromptTemplate,
+        variables: dict[str, Any],
+        content: str,
+        instruction: str,
+        validator: Callable[[dict[str, Any]], list[str]] | None = None,
+    ) -> tuple[dict[str, Any] | None, int]:
+        attempts = 0
+
+        def record() -> None:
+            nonlocal attempts
+            attempts += 1
+
+        try:
+            revised, _, _ = complete_validated(
+                services,
+                template,
+                {**variables, "__repair_error": instruction, "__previous_output": content},
+                extra_validator=validator,
+                on_attempt=record,
+            )
+        except AgentError:
+            raise
+        except Exception:  # 可选改稿服务故障：已有正文仍要发布，终审会记录未解决的问题。
+            return None, attempts
+        return revised, attempts
+
+    @staticmethod
+    def _section_edit_problems(
+        prefix: Sequence[Mapping[str, Any]],
+        original: Mapping[str, Any],
+        revised: Mapping[str, Any],
+        heading: str,
+        core: set[str],
+        audit: Mapping[str, Any],
+        *, length_only: bool = False,
+    ) -> list[str]:
+        content = str(original["content"])
+        candidate = str(revised["content"])
+        problems = _section_evidence_problems(
+            content,
+            candidate,
+            str(original.get("digest") or ""),
+            str(revised.get("digest") or ""),
+            core,
+            audit,
+            length_only=length_only,
+        )
+        before = audit_chain([*prefix, {"heading": heading, "content": content}], "", **audit)
+        after = audit_chain([*prefix, {"heading": heading, "content": candidate}], "", **audit)
+        for scope, kind, token in sorted(_audit_tokens(after) - _audit_tokens(before)):
+            problems.append(f"{scope}新增 {kind}：{token}")
+        return problems
+
+    def _fit_section_length(
+        self,
+        services: NodeServices,
+        template: PromptTemplate,
+        variables: dict[str, Any],
+        section: dict[str, Any],
+        prefix: Sequence[Mapping[str, Any]],
+        core: set[str],
+        audit: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], int, int]:
+        target = int(variables["target_chars"])
+        lower, upper = _section_length_bounds(target)
+        attempts = revisions = 0
+        content = str(section["content"]).strip()
+
+        def validate_candidate(revised: dict[str, Any]) -> list[str]:
+            candidate = str(revised["content"]).strip()
+            if not candidate or _length_gap(candidate, target) >= _length_gap(content, target):
+                return []  # 无篇幅进展的候选交给调用方直接停止。
+            problems = self._section_edit_problems(
+                prefix, section, revised, variables["chapter_heading"], core, audit, length_only=True
+            )
+            if problems:
+                # _port_chat 将首行错误反馈给写手，用 JSON 保留候选原文中的换行与公式。
+                correction = "；".join(problems).replace("\n", " ")
+                delta = (
+                    f"至少再删 {len(candidate) - upper} 字"
+                    if len(candidate) > upper
+                    else f"至少再补 {lower - len(candidate)} 字"
+                    if len(candidate) < lower
+                    else "保持现有篇幅"
+                )
+                return [
+                    f"{correction}。未采纳候选稿长 {len(candidate)} 字，{delta}。请在该候选基础上补齐漏项并调整到 "
+                    f"{lower}-{upper} 字：{json.dumps(candidate, ensure_ascii=False)}"
+                ]
+            return []
+
+        # 只在带宽偏差严格减少时继续，停滞即交回原稿；没有全篇共享的调用上限。
+        while (gap := _length_gap(content, target)) > 0:
+            revisions += 1
+            revised, extra = self._revise_section(
+                services,
+                template,
+                variables,
+                content,
+                (
+                    f"content 字数 {len(content)} 超出目标带宽 {lower}-{upper} 字（目标 {target}±30%）。"
+                    "本轮请一次写到带宽内，按 Python len(content) 计算，包含公式、 Markdown 和空白。"
+                    "压缩时删去与前章重复的推导、次要数据和铺垫；扩写时解释已有论据。保留本章任务、关键指标的"
+                    "方向、单位、检验限制，以及已使用的图链、表号与文献引用。以本轮实验指标、"
+                    "检验明细核实原稿的主张。旧摘要中无一手记录支持的差值、倍数与其他推算应删去，或并列原指标。"
+                    f"上版章摘要（待核对）：{section.get('digest') or '无'}。与本轮记录相符的重点数值：{'、'.join(sorted(core)) or '无'}。"
+                    "只输出同格式 JSON。"
+                ),
+                validate_candidate,
+            )
+            attempts += extra
+            candidate = str((revised or {}).get("content") or "").strip()
+            if (
+                not candidate
+                or not revised
+                or _length_gap(candidate, target) >= gap
+                or (len(content) > upper and len(candidate) < lower)
+                or (len(content) < lower and len(candidate) > upper)
+            ):
+                break
+            section, content = revised, candidate
+        return section, attempts, revisions
+
+    @staticmethod
     def _section_warnings(
         index: int, heading: str, content: str, target: int, allowed: set[str]
     ) -> list[str]:
         """章级软校验：只记警告不阻断（执行事实如实上报，人来裁量）。"""
         warnings: list[str] = []
-        lower = int(target * (1 - _SECTION_LENGTH_TOLERANCE))
-        upper = int(target * (1 + _SECTION_LENGTH_TOLERANCE))
-        if content and not lower <= len(content) <= upper:
+        if _length_gap(content, target):
             warnings.append(
                 f"第{index}章《{heading}》字数 {len(content)} 偏离目标 {target}（±30%）"
             )
@@ -6339,6 +6717,22 @@ class PaperWritingNode(LlmSkillNode):
             "fallback": "single_call",
             "fallback_reason": fallback_reason,
         }
+        # 参考文献章与分章路径同一口径：有无按引用库定，正文由代码按库生成（写手写的不用）
+        sections, reference_warning = _settle_reference_chapters(
+            [section for section in parsed.get("sections") or [] if isinstance(section, Mapping)],
+            references,
+            {"heading": _APPENDED_REFERENCE_CHAPTER["heading"]},
+        )
+        parsed = {
+            **parsed,
+            "sections": [
+                {**section, "content": render_reference_chapter(references)}
+                if is_reference_heading(str(section.get("heading") or "")) else section
+                for section in sections
+            ],
+        }
+        if reference_warning:
+            metrics_payload["quality_warnings"] = [reference_warning]
         return self._publish(ctx, services, parsed, metrics_payload, frozen, allowed, figures, references)
 
     # -- R3：终稿审计的图表 / 引用发现按章定向回改 ----------------------------------
@@ -6394,38 +6788,44 @@ class PaperWritingNode(LlmSkillNode):
         chapter_vars: Callable[[int], dict[str, str]],
         *,
         audit_kwargs: Mapping[str, Any],
+        chapter_core: Mapping[int, set[str]],
         figures: Sequence[Mapping[str, Any]],
         references: Sequence[Mapping[str, Any]],
     ) -> tuple[dict[str, Any], list[str], int]:
         """终稿审计的图表 / 引用发现 → 按章定向回改（就地改 ``sections`` / ``digests``）。
 
-        发现最多的章先改，最多 ``_MAX_TARGETED_REWRITES`` 章、每章一轮；候选稿放回全文复审，
-        **该章的图表 / 引用发现真减少且无出处数字不增多**才采纳（定义跨章：表题 / 图题可能在别章，
-        只审本章会误判）。未采纳、超额度的章如实记警告，发现照旧进 audit_findings 交 G4。
+        发现最多的章先改。候选稿放回全文复审，须减少本章发现、保留已有证据，
+        同时不引入新发现或扩大篇幅偏差。未采纳的章保留原稿，发现照旧交 G4。
         返回 (指标, 警告, 会话调用次数)。
         """
-        allowed = set(audit_kwargs["allowed"])
-        current = self._targeted_by_chapter(audit_chain(sections, abstract, **audit_kwargs))
+        audit = audit_chain(sections, abstract, **audit_kwargs)
+        current = self._targeted_by_chapter(audit)
         if not current:
             return {}, [], 0
         order = sorted(current, key=lambda index: (-len(current[index]), index))
-        chosen = [index for index in order if 1 <= index <= len(sections)][:_MAX_TARGETED_REWRITES]
         warnings: list[str] = []
         attempts = 0
         adopted = 0
-        for index in chosen:
-            findings = current[index]
+        attempted = 0
+        for index in order:
+            findings = current.get(index)
+            if not findings:
+                continue  # 前章修正图题或表题后，本章也可能已对账。
+            attempted += 1
             heading = sections[index - 1]["heading"]
             content = sections[index - 1]["content"]
             kinds = sorted({str(item.get("kind")) for item in findings})
-            revised, extra, _error = complete_validated(
+            variables = chapter_vars(index)
+            target = int(variables["target_chars"])
+            core = chapter_core.get(index, set())
+            revised, extra = self._revise_section(
                 services,
                 template,
-                {
-                    **chapter_vars(index),
-                    "__repair_error": self._targeted_instruction(findings, figures, references),
-                    "__previous_output": content[:2000],
-                },
+                variables,
+                content,
+                self._targeted_instruction(findings, figures, references)
+                + f" 本章当前 {len(content)} 字，修正后须按 {target} 字目标（±30%）提交。"
+                f"上版章摘要：{digests[index - 1].partition('：')[2]}。",
             )
             attempts += extra
             candidate = str((revised or {}).get("content") or "").strip()
@@ -6434,40 +6834,177 @@ class PaperWritingNode(LlmSkillNode):
             if candidate:
                 trial = [dict(section) for section in sections]
                 trial[index - 1]["content"] = candidate
-                after = self._targeted_by_chapter(audit_chain(trial, abstract, **audit_kwargs)).get(index, [])
-                numbers_ok = len(unsourced_numbers(candidate, allowed)) <= len(unsourced_numbers(content, allowed))
-                if len(after) < len(findings) and numbers_ok:
+                trial_audit = audit_chain(trial, abstract, **audit_kwargs)
+                trial_targets = self._targeted_by_chapter(trial_audit)
+                after = trial_targets.get(index, [])
+                new_digest = str((revised or {}).get("digest") or "").strip()[:_DIGEST_CHARS]
+                if (
+                    _audit_tokens(after) < _audit_tokens(findings)
+                    and _audit_tokens(trial_audit) <= _audit_tokens(audit)
+                    and _length_gap(candidate, target) <= _length_gap(content, target)
+                    and not _section_evidence_problems(
+                        content,
+                        candidate,
+                        digests[index - 1].partition("：")[2],
+                        new_digest,
+                        core,
+                        audit_kwargs,
+                    )
+                ):
                     sections[index - 1]["content"] = candidate
-                    new_digest = str(revised.get("digest") or "").strip()[:_DIGEST_CHARS]
                     if new_digest:
                         digests[index - 1] = f"第{index}章《{heading}》：{new_digest}"
+                    audit, current = trial_audit, trial_targets
                     remaining = len(after)
                     adopt = True
                     adopted += 1
-            _emit_progress(services, {
-                "kind": "paper_targeted_rewrite",
-                "index": index,
-                "heading": heading,
-                "kinds": kinds,
-                "before": len(findings),
-                "after": remaining,
-                "adopted": adopt,
-            })
+            _emit_progress(
+                services,
+                {
+                    "kind": "paper_targeted_rewrite",
+                    "index": index,
+                    "heading": heading,
+                    "kinds": kinds,
+                    "before": len(findings),
+                    "after": remaining,
+                    "adopted": adopt,
+                },
+            )
             if not adopt:
                 warnings.append(
                     f"第 {index} 章「{heading}」的 {len(findings)} 处图表 / 引用发现（{'、'.join(kinds)}）"
                     "定向回改未见改善，交 G4 裁定"
                 )
-        skipped = [index for index in order if index not in chosen]
-        if skipped:
-            warnings.append(
-                f"另有 {len(skipped)} 章（第 {'、'.join(str(i) for i in skipped)} 章）的图表 / 引用发现"
-                f"超出本轮定向回改额度（{_MAX_TARGETED_REWRITES} 章），交 G4 裁定"
-            )
-        metrics: dict[str, Any] = {"targeted_rewrite_attempts": len(chosen)}
+        metrics: dict[str, Any] = {"targeted_rewrite_attempts": attempted}
         if adopted:
             metrics["targeted_rewrites"] = adopted
         return metrics, warnings, attempts
+
+    @staticmethod
+    def _finalize_variables(
+        ctx: NodeContext,
+        materials: Mapping[str, Any],
+        title: str,
+        digests: Sequence[str],
+    ) -> dict[str, Any]:
+        experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
+        return {
+            "title": title,
+            "digests": "\n".join(digests),
+            "metrics": json.dumps(dict(experiment.get("metrics") or {}), ensure_ascii=False),
+            "validation_summary": materials["validation_summary"],
+            "frozen_numbers": materials["frozen_numbers"],
+            "previous_round": materials["previous_round"],
+        }
+
+    def _repair_abstract_numbers(
+        self,
+        services: NodeServices,
+        abstract: str,
+        variables: dict[str, Any],
+        missing: Sequence[str],
+        allowed: set[str],
+    ) -> tuple[str, int]:
+        """只让统稿人更正数值，终稿审计仍须检查采纳后的原句与实验指标是否对应。"""
+        attempts = 0
+
+        def record_attempt() -> None:
+            nonlocal attempts
+            attempts += 1
+
+        try:
+            reply, _, _ = complete_validated(
+                services,
+                self._registry.get(PAPER_FINALIZE_PROMPT),
+                {
+                    **variables,
+                    "__previous_output": abstract,
+                    "__repair_error": (
+                        f"摘要中的数值 {'、'.join(missing)} 没有出处。请逐字复制给出的摘要，"
+                        "只把这些数值替换为本轮材料中同一指标的原值或正确舍入值。原文的其他字符、"
+                        "标点、单位与数字均须保留。找不到对应指标时保留原文。返回完整统稿 JSON。"
+                    ),
+                },
+                on_attempt=record_attempt,
+            )
+        except AgentError:
+            raise
+        except Exception:  # 可选的勘误失败时保留初稿，由 G4 显示原发现。
+            return abstract, attempts
+        candidate = str((reply or {}).get("abstract") or "").strip()
+        if only_corrects_missing_numbers(abstract, candidate, missing, allowed):
+            return candidate, attempts
+        return abstract, attempts
+
+    def _review_semantics(
+        self,
+        ctx: NodeContext,
+        services: NodeServices,
+        sections: Sequence[Mapping[str, Any]],
+        abstract: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        scopes = paper_scopes(sections, abstract)
+        materials = self.build_variables(ctx)
+        sources = semantic_sources(materials, ctx.prior_outputs)
+        checks = []
+        if (
+            ctx.iteration_feedback
+            and ctx.iteration_feedback.get("target_state") == self.state.value
+        ):
+            allowed = _paper_number_sources(build_frozen_numbers(ctx.prior_outputs), materials)
+            checks = correction_checks(
+                ctx.iteration_feedback, sources, allowed, include_latest=True
+            )
+        attempts = 0
+
+        def record_attempt() -> None:
+            nonlocal attempts
+            attempts += 1
+
+        _emit_progress(
+            services,
+            {
+                "kind": "paper_semantic_review",
+                "message": "正在逐章核对论文结论与本轮实验、检验依据。",
+            },
+        )
+        try:
+            review, _calls, _error = complete_validated(
+                services,
+                self._registry.get(SEMANTIC_REVIEW_PROMPT),
+                {
+                    "paper": json.dumps(scopes, ensure_ascii=False),
+                    "sources": json.dumps(sources, ensure_ascii=False),
+                    "corrections": json.dumps(checks, ensure_ascii=False),
+                },
+                extra_validator=lambda value: grounding_problems(value, scopes, sources, checks),
+                on_attempt=record_attempt,
+            )
+        except AgentError:
+            raise
+        except Exception:  # 核对服务故障仍保存草稿，但必须留下未完成发现，不能默默当作通过。
+            review = None
+        metrics: dict[str, Any] = {"semantic_review_calls": attempts}
+        if checks:
+            metrics["semantic_correction_checks_expected"] = len(checks)
+        if review is None:
+            return [incomplete_finding()], {**metrics, "semantic_review_status": "incomplete"}
+        findings = semantic_findings(review, scopes)
+        metrics.update(
+            semantic_review_status="findings" if findings else "checked",
+            semantic_review_findings=len(findings),
+        )
+        if checks:
+            by_id = {check["id"]: check for check in checks}
+            metrics["semantic_correction_checks"] = [
+                {
+                    **row,
+                    "old_claim": by_id[row["id"]]["old_claim"],
+                    "source_id": by_id[row["id"]]["source_id"],
+                }
+                for row in review["correction_checks"]
+            ]
+        return findings, metrics
 
     def _publish(
         self,
@@ -6482,8 +7019,9 @@ class PaperWritingNode(LlmSkillNode):
         abstract_allowed: set[str] | None = None,
         extra_artifacts: Sequence[Any] = (),
         extra_impact: Mapping[str, Any] | None = None,
+        digests: Sequence[str] = (),
     ) -> NodeResult:
-        """发布草稿产物 → 终稿审计链（数值 → 图表 → 引用）→ G4 必停。
+        """终稿审计（数值 → 图表 → 引用 → 有原文依据的事实核对）→ 发布草稿 → G4 必停。
 
         审计在这里对**终稿**做（数值：分章路径已按章重写过一次，这里是最终对账；
         回退单次生成的路径没有章级重写，全靠这一道。图表 / 引用：定义可能在别的章，
@@ -6495,7 +7033,51 @@ class PaperWritingNode(LlmSkillNode):
         sections = [
             section for section in outputs.get("sections") or [] if isinstance(section, Mapping)
         ]
+        validation = ctx.prior_outputs.get(TaskState.VALIDATING.value) or {}
+        robustness = validation.get("robustness") or {}
+        reported = robustness.get("limitations") or []
+        if reported:
+            body = "\n".join(str(section.get("content") or "") for section in sections)
+            names = {row["id"]: row.get("name") or row["id"] for row in robustness["failed_checks"]}
+            names.update({f"assumption:{key}": f"假设 {key}" for key in robustness.get("unverified_assumptions") or {}})
+            missing_scopes = [
+                f"- {names[item['id']]}：{item['scope']}"
+                for item in reported if item["scope"] not in body
+            ]
+            if missing_scopes:
+                limits_text = "\n".join(missing_scopes)
+                for index, section in enumerate(sections):
+                    if "局限" in str(section.get("heading") or ""):
+                        sections[index] = {**section, "content": f"{section.get('content') or ''}\n\n{limits_text}"}
+                        break
+                else:
+                    before_refs = next((i for i, s in enumerate(sections)
+                                        if "参考文献" in str(s.get("heading") or "")), len(sections))
+                    sections.insert(before_refs, {"heading": "检验结果与适用范围", "content": limits_text})
+                outputs = {**outputs, "sections": sections}
         abstract = str(outputs.get("abstract") or "")
+        scope_allowed = abstract_allowed if abstract_allowed is not None else allowed
+        missing = unsourced_numbers(abstract, scope_allowed)
+        if missing:
+            variables = self._finalize_variables(
+                ctx, self.build_variables(ctx), str(outputs.get("title") or ""), digests
+            )
+            corrected, calls = self._repair_abstract_numbers(
+                services, abstract, variables, missing, scope_allowed
+            )
+            metrics = {
+                **metrics,
+                "llm_attempts": metrics.get("llm_attempts", 0) + calls,
+                "abstract_number_repair_adopted": corrected != abstract,
+            }
+            abstract = corrected
+            outputs = {**outputs, "abstract": abstract}
+            remaining = unsourced_numbers(abstract, scope_allowed)
+            if remaining:
+                metrics["quality_warnings"] = [
+                    *metrics.get("quality_warnings", []),
+                    f"摘要有 {len(remaining)} 个数值未在冻结清单、材料与各章摘要中找到出处（如 {'、'.join(remaining[:3])}）",
+                ]
         findings = audit_chain(
             sections,
             abstract,
@@ -6507,6 +7089,10 @@ class PaperWritingNode(LlmSkillNode):
             reference_titles=reference_titles(references),
             reference_count=len(references),
         )
+        semantic, semantic_metrics = self._review_semantics(ctx, services, sections, abstract)
+        findings.extend(semantic)
+        metrics = {**metrics, **semantic_metrics}
+        metrics["llm_attempts"] = metrics.get("llm_attempts", 0) + semantic_metrics["semantic_review_calls"]
         outputs = {
             **outputs,
             "frozen_numbers": list(frozen),

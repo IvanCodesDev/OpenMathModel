@@ -4,7 +4,9 @@
 知识库卡片（记录级出处：``source_url`` / ``full_text_url``）：
 
 - **方案引用的先例**：方案卡 ``approach / fit / rationale / steps`` 文本里按模板纪律标出的
-  卡片 id（``[problem:…]`` / ``[paper:…]``）——方案阶段真正借鉴了谁；
+  卡片 id（``[problem:…]`` / ``[paper:…]``）——方案阶段真正借鉴了谁。三路并行提议时出处是
+  提议人标的，归约改写方案卡时常把标记丢掉，所以还要按方案卡的 ``source_views`` 回到并进
+  这张卡的那几份提议原文里找；
 - **用户提供的资料**：首页「添加上下文」挑的赛题 / 论文（``params.reference_metadata``，只有
   标题），按标题在知识库里精确匹配回卡。
 
@@ -41,6 +43,7 @@ __all__ = [
     "reference_inventory",
     "reference_key",
     "reference_titles",
+    "render_reference_chapter",
     "render_reference_material",
     "render_references_bib",
     "render_references_json",
@@ -113,10 +116,11 @@ def format_reference_entry(card: Mapping[str, Any]) -> str:
     """卡片元数据 → 参考文献条目正文（不含编号）；全文 / 来源链接写成 Markdown 链接。
 
     论文卡：「{机构 或 “{赛事} 参赛队 {队号}”}. {题目}[Z]. {赛事} {年份}，{奖项}. [全文](url)」；
-    赛题卡：「{赛事} {年份} {题号}. {题目}[Z]. [来源](url)」。字段缺哪个就少哪段，不编造。
+    赛题卡：「{赛事} {年份} {题号}. {题目}[Z]. [来源](url)」（题号已带年份就不再重复）。字段缺哪个
+    就少哪段，不编造；题目自带的句末句点去掉，免得拼成「….[Z].」。
     """
     kind = str(card.get("kind") or "")
-    title = str(card.get("title") or "").strip()
+    title = str(card.get("title") or "").strip().rstrip(".。．").rstrip()
     competition = str(card.get("competition") or "").strip()
     year = card.get("year")
     year_text = str(year).strip() if year not in (None, "") else ""
@@ -136,7 +140,8 @@ def format_reference_entry(card: Mapping[str, Any]) -> str:
         if url:
             parts.append(f"[全文]({url})")
     else:
-        head = " ".join(bit for bit in (competition, year_text, str(card.get("code") or "").strip()) if bit)
+        code = str(card.get("code") or "").strip()
+        head = " ".join(bit for bit in (competition, "" if year_text in code else year_text, code) if bit)
         if head:
             parts.append(f"{head}.")
         parts.append(f"{title}[Z].")
@@ -260,8 +265,39 @@ def _read_card(port: KnowledgePort, card_id: str) -> Mapping[str, Any] | None:
     return card
 
 
+def _source_proposals(
+    plan: Mapping[str, Any], proposals: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """方案卡 ``source_views`` 对上的那几份提议（按 ``source_views`` 的顺序）。
+
+    组长写的视角可能是 id（``data_driven``）也可能是名字（``数据驱动`` / ``数据驱动视角``）：两边
+    归一化后，提议的视角 id 或视角名与它相等或被它包含就算对上。
+    """
+    views = plan.get("source_views")
+    if isinstance(views, str):
+        views = [views]
+    if not isinstance(views, (list, tuple)):
+        return []
+    matched: list[Mapping[str, Any]] = []
+    for view in views:
+        wanted = _normalize_title(view)
+        if not wanted:
+            continue
+        for proposal in proposals:
+            if not isinstance(proposal, Mapping) or any(proposal is seen for seen in matched):
+                continue
+            names = (_normalize_title(proposal.get(key)) for key in ("view", "view_name"))
+            if any(name and name in wanted for name in names):
+                matched.append(proposal)
+    return matched
+
+
 def _match_title(port: KnowledgePort, kind: str, title: str) -> Mapping[str, Any] | None:
-    """按标题在知识库里精确匹配（归一化相等）；BM25 候选里没有同题的不算命中。"""
+    """按标题在知识库里精确匹配（归一化相等）；BM25 候选里没有同题的不算命中。
+
+    首页「添加上下文」给赛题拼的标题是「{题号} {题目}」（「2025 华数杯 B 网络切片…」），
+    所以赛题卡「题号 + 题目」整体相等也算同题。
+    """
     wanted = _normalize_title(title)
     if not wanted:
         return None
@@ -270,7 +306,10 @@ def _match_title(port: KnowledgePort, kind: str, title: str) -> Mapping[str, Any
     except Exception:  # noqa: BLE001
         return None
     for hit in hits:
-        if isinstance(hit, Mapping) and _normalize_title(hit.get("title")) == wanted:
+        if isinstance(hit, Mapping) and wanted in {
+            _normalize_title(hit.get("title")),
+            _normalize_title(f"{hit.get('code') or ''} {hit.get('title') or ''}"),
+        }:
             return _read_card(port, str(hit.get("id") or "")) or hit
     return None
 
@@ -280,12 +319,15 @@ def build_reference_library(
     plans: Sequence[Mapping[str, Any]],
     rationale: Any = None,
     reference_metadata: Iterable[Any] = (),
+    proposals: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """方案阶段结算引用库：(条目列表, 警告列表)。
 
-    条目 = 方案卡文本里的卡片 id（``cited_by`` 记方案 id）+ 方案集 rationale 里的 id
-    （``cited_by: ["rationale"]``）+ 用户资料按标题匹配到的卡（``cited_by: ["user"]``）；同一张卡
-    合并 ``cited_by``。端口缺席 → 空库；解析不到的 id / 匹配不到的标题记警告、不入库。
+    条目 = 方案卡文本里的卡片 id，以及 ``proposals``（三路提议原文，``view`` / ``view_name`` +
+    方案文本键）里经 ``source_views`` 并进这张卡的那几份提议标的 id（``cited_by`` 都记方案 id）
+    + 方案集 rationale 里的 id（``cited_by: ["rationale"]``）+ 用户资料按标题匹配到的卡
+    （``cited_by: ["user"]``）；同一张卡合并 ``cited_by``。没并进任何方案卡的提议（被舍弃的）
+    不入库。端口缺席 → 空库；解析不到的 id / 匹配不到的标题记警告、不入库。
     """
     warnings: list[str] = []
     if port is None:
@@ -305,7 +347,10 @@ def build_reference_library(
         if not isinstance(plan, Mapping):
             continue
         plan_id = str(plan.get("id") or "").strip()
-        for card_id in card_ids_in_text(*(plan.get(key) for key in _PLAN_TEXT_KEYS)):
+        texts = [plan.get(key) for key in _PLAN_TEXT_KEYS]
+        for proposal in _source_proposals(plan, proposals):
+            texts.extend(proposal.get(key) for key in _PLAN_TEXT_KEYS)
+        for card_id in card_ids_in_text(*texts):
             card = _read_card(port, card_id)
             if card is None:
                 unresolved.append(card_id)
@@ -428,6 +473,15 @@ def render_reference_material(inventory: Sequence[Mapping[str, Any]]) -> str:
             )
         )
     return "\n".join(lines)
+
+
+def render_reference_chapter(inventory: Sequence[Mapping[str, Any]]) -> str:
+    """可引用文献表 → 「参考文献」章正文：逐条 ``[n] 条目``，条目之间空一行（每条自成一段）。
+
+    这一章由代码按表生成、不经写手：条目与库逐字一致（终稿引用审计按编号与标题核），
+    也不占字数 / 数字重写的额度（带链接的条目远长于总编按「每条约 80 字」估的字数）。
+    """
+    return "\n\n".join(f"[{item['number']}] {item['text']}" for item in inventory)
 
 
 def verified_reference_ids(inventory: Sequence[Mapping[str, Any]]) -> set[str]:

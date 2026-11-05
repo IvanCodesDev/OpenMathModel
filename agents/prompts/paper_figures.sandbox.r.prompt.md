@@ -2,7 +2,7 @@
 id: paper_figures.sandbox.r
 stage: PAPER_WRITING
 variant: sandbox.r
-version: 1
+version: 3
 input_schema: {"type": "object", "required": ["title", "figures_wanted", "data_files", "metrics", "frozen_numbers"], "properties": {"title": {"type": "string"}, "figures_wanted": {"type": "string"}, "data_files": {"type": "string"}, "metrics": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "figure_notes": {"type": "string"}}}
 ---
@@ -33,9 +33,10 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 1. 用 `code_run` 工具执行，参数 `language` 固定为 `"r"`（不要换用其它语言）。数据只准来自上面列出的工作区文件、实验核心指标与数字冻结清单；**禁止构造、模拟或估计任何数据**——规划的图若用这些数据画不出来，就跳过它，并在终答 `summary` 里说明原因。
 2. 每张图按规划的文件名保存到工作区 `figures/` 目录（如 `figures/sensitivity_curve.png`；`dir.create("figures", showWarnings = FALSE)`）；文件名逐字照抄规划，不改名、不加前缀。
 3. 每张图**必须显式打开文件设备**：`png("figures/<文件名>", width = 1200, height = 800, res = 150)` 或 `svg("figures/<文件名>")`，画完 `dev.off()`；绝不能依赖默认图形设备（Rscript 默认写进 `Rplots.pdf`，不会被当作图件采集）。每张图带标题、坐标轴标签（含单位）与必要的图例（`legend()`）；数值标注保持数据原样（不换算、不四舍五入到不同精度）。
-4. 只允许基础 R、recommended 包（lattice 可用）与「可用 R 包」明确列出的包（列出了 ggplot2 才能用，且要 `ggsave()` 或包在 `png()` / `dev.off()` 之间显式 `print()`）；**禁止 `install.packages()`**；不要交互输入、不要联网、不要 `system` / `setwd`、不要读取工作区以外的路径、不要改写任何既有文件；单次运行控制在 60 秒内。
+4. 只允许基础 R、recommended 包（lattice 可用）与「可用 R 包」明确列出的包（列出了 ggplot2 才能用，且要 `ggsave()` 或包在 `png()` / `dev.off()` 之间显式 `print()`）；**禁止 `install.packages()`**；不要交互输入、不要联网、不要 `system` / `setwd`、不要读取工作区以外的路径、不要改写任何既有文件。
 5. 每张图的绘制包在各自的 `tryCatch(..., error = function(e) message("figure failed: ", conditionMessage(e)), finally = ...)` 里并确保设备被 `dev.off()` 关闭：一张失败只打印一行警告后继续画下一张，绝不允许画图异常让脚本非零退出；脚本末尾打印一行 `RENDERED: <逗号分隔的已成功保存的文件名>`（用 `cat(...)`）。
-6. 终答 `figure_notes`：每张已保存的图一行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；说明里带上该图支撑的结论、样本量与不确定性定义（无随机则写「确定性结果」）。
+6. 完整脚本末尾还必须输出单行非空 `OMM_METRICS_JSON: {...}`（合法 JSON），从实际绘图变量记录图中的数值、样本量、分箱统计等确定性证据；不得只输出图件数或固定成功标记，不得为满足格式伪造数据。系统用这些证据复跑比较。`RENDERED` 清单不能替代此标记；修复时必须重跑包含绘图和标记行的完整脚本，不要单独运行只打印标记的片段。
+7. 终答 `figure_notes`：每张已保存的图一行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；说明里带上该图支撑的结论、样本量与不确定性定义（无随机则写「确定性结果」）。
 
 ## 出图规范（论文级图件，硬性）
 

@@ -27,7 +27,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from .frozen_numbers import AUDIT_SAMPLE_LIMIT, audit_document
+from .frozen_numbers import AUDIT_SAMPLE_LIMIT, audit_document, is_data_cell
 
 FINDING_PHANTOM_FIGURE = "phantom_figure"
 FINDING_PHANTOM_TABLE = "phantom_table"
@@ -106,6 +106,17 @@ def _basename(url: str) -> str:
     return url.rstrip("/").rsplit("/", 1)[-1].split("?", 1)[0]
 
 
+def figure_link_name(url: str, available: set[str]) -> str | None:
+    """文件名和相对路径可以指向同一产物；外部链接不能靠同名文件冒充该产物。"""
+    if url in available:
+        return url
+    path = url.replace("\\", "/")
+    if re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", path, re.IGNORECASE):
+        return None
+    name = _basename(path.split("#", 1)[0].split("?", 1)[0])
+    return name if name in available else None
+
+
 def _is_table_line(line: str) -> bool:
     return bool(_TABLE_ROW.match(line) or _TABLE_SEPARATOR.match(line))
 
@@ -126,7 +137,7 @@ def _table_blocks(lines: Sequence[str]) -> list[tuple[int, int]]:
     return blocks
 
 
-def _defined_tables(text: str) -> set[str]:
+def defined_table_numbers(text: str) -> set[str]:
     """带编号表题、且表题 ±N 行内有 Markdown 表格的「表 N」编号。"""
     lines = text.splitlines()
     blocks = _table_blocks(lines)
@@ -141,6 +152,59 @@ def _defined_tables(text: str) -> set[str]:
         if near:
             defined.add(match.group(1))
     return defined
+
+
+def table_data_rows(text: str) -> list[tuple[str, str, str]]:
+    """只登记实际数据单元格及其行身份、列口径；定性表的文字允许精简。"""
+    lines = text.splitlines()
+    captions = [
+        (index, m.group(1)) for index, line in enumerate(lines) if (m := _TABLE_CAPTION.match(line))
+    ]
+
+    def cells(row: str) -> list[str]:
+        return [cell.strip() for cell in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
+
+    rows = []
+    for start, end in _table_blocks(lines):
+        separator = next(i for i in range(start, end + 1) if _TABLE_SEPARATOR.match(lines[i]))
+        if separator <= start:
+            continue
+        label = next(
+            (
+                label
+                for index, label in captions
+                if start - _CAPTION_WINDOW <= index <= end + _CAPTION_WINDOW
+            ),
+            "",
+        )
+        header = cells(lines[separator - 1])
+        identifiers = {
+            index
+            for index, name in enumerate(header)
+            if re.search(r"编号|序号|标识|(?<!\w)(?:id|no\.?)(?!\w)", name, re.IGNORECASE)
+        }
+        dimensions = {
+            index
+            for index, name in enumerate(header)
+            if not re.search(
+                r"备注|说明|描述|解释|分析|要点|\b(?:note|comment|description)s?\b",
+                name,
+                re.IGNORECASE,
+            )
+        }
+        for line in lines[separator + 1 : end + 1]:
+            row = cells(line)
+            if len(row) != len(header):
+                continue
+            measured = {
+                index
+                for index, value in enumerate(row)
+                if index not in identifiers and is_data_cell(value)
+            }
+            if measured:
+                selected = sorted({0} | dimensions | identifiers | measured)
+                rows.append((label, " | ".join(header[i] for i in selected), " | ".join(row[i] for i in selected)))
+    return rows
 
 
 def _images(text: str) -> list[tuple[str, str, int]]:
@@ -159,12 +223,16 @@ def image_urls(text: str) -> list[str]:
     return _unique(url for _alt, url, _index in _images(text))
 
 
-def _real_figures(text: str, available_figures: set[str]) -> set[str]:
-    """真实图件的图题编号：url（或其文件名）在产出集合里，编号取自 alt 或 ±N 行的图题。"""
+def _real_figure_labels(
+    text: str, available_figures: set[str],
+) -> tuple[set[str], dict[tuple[str, str], str]]:
+    """图号可取自 alt 或邻近的图题；独立图题另外按文件和图号登记，供改稿核对。"""
     lines = text.splitlines()
     defined: set[str] = set()
+    captions: dict[tuple[str, str], str] = {}
     for alt, url, index in _images(text):
-        if url not in available_figures and _basename(url) not in available_figures:
+        name = figure_link_name(url, available_figures)
+        if name is None:
             continue
         labels = [match.group(1) for match in _FIGURE_REF.finditer(alt)]
         lo, hi = max(0, index - _CAPTION_WINDOW), min(len(lines), index + _CAPTION_WINDOW + 1)
@@ -172,8 +240,10 @@ def _real_figures(text: str, available_figures: set[str]) -> set[str]:
             caption = _FIGURE_CAPTION.match(line)
             if caption:
                 labels.append(caption.group(1))
+                if re.search(r"\w", line[caption.end():]):
+                    captions[(name, caption.group(1))] = line.strip()
         defined.update(labels)
-    return defined
+    return defined, captions
 
 
 def _references(text: str, pattern: re.Pattern[str], caption: re.Pattern[str]) -> list[str]:
@@ -184,6 +254,15 @@ def _references(text: str, pattern: re.Pattern[str], caption: re.Pattern[str]) -
             continue
         labels.extend(match.group(1) for match in pattern.finditer(line))
     return _unique(labels)
+
+
+def chapter_figure_evidence(
+    text: str, available_figures: set[str],
+) -> tuple[set[str], dict[tuple[str, str], str]]:
+    """分别返回正文里对真实图件的引用及其独立图题；alt 不能替代两者。"""
+    prose = _HTML_IMAGE.sub("", _MARKDOWN_IMAGE.sub("", text))
+    labels, captions = _real_figure_labels(text, available_figures)
+    return labels & set(_references(prose, _FIGURE_REF, _FIGURE_CAPTION)), captions
 
 
 def audit_figures_and_tables(
@@ -199,8 +278,8 @@ def audit_figures_and_tables(
     available = {str(item) for item in available_figures if str(item)}
     scopes = _scopes(sections, abstract)
     whole = "\n".join(text for _, text in scopes)
-    tables = _defined_tables(whole)
-    figures = _real_figures(whole, available)
+    tables = defined_table_numbers(whole)
+    figures, _ = _real_figure_labels(whole, available)
 
     findings: list[dict[str, Any]] = []
     for scope, text in scopes:
@@ -208,7 +287,7 @@ def audit_figures_and_tables(
         fake_images = _unique(
             _basename(url) or url
             for _alt, url, _index in _images(text)
-            if url not in available and _basename(url) not in available
+            if figure_link_name(url, available) is None
         )
         if phantom_figures or fake_images:
             parts: list[str] = []
@@ -260,9 +339,14 @@ def _expand_citation(mark: str) -> list[str]:
     return ids
 
 
+def is_reference_heading(heading: str) -> bool:
+    """章标题是不是「参考文献」章（整章即文献列表）：审计拆块与论文节点按库生成该章同一口径。"""
+    return bool(_REFERENCE_HEADING.search(heading or ""))
+
+
 def _reference_block(heading: str, text: str) -> tuple[str, str]:
     """把一章拆成 (正文, 参考文献列表)：整章是参考文献章，或正文里有「参考文献」标题行。"""
-    if _REFERENCE_HEADING.search(heading or ""):
+    if is_reference_heading(heading):
         return "", text
     lines = text.splitlines()
     for index, line in enumerate(lines):
@@ -463,6 +547,8 @@ _KIND_LABELS = {
     FINDING_PHANTOM_FIGURE: "图表引用不实",
     FINDING_PHANTOM_TABLE: "图表引用不实",
     FINDING_UNVERIFIED_CITATION: "引用未经验证",
+    "semantic_inconsistency": "结论与依据不一致",
+    "semantic_review_incomplete": "事实核对未完成",
 }
 
 

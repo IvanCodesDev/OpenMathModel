@@ -988,9 +988,10 @@ def _experiment_summary(
 _FROZEN_SOURCE_STAGES = frozenset(
     {"DATA_PREPARATION", "MODEL_PLANNING", "EXPERIMENTING", "VALIDATING"}
 )
-#: 审计链三条审计产出的发现类型（契约 enum）：数值 / 图表（图、表分开） / 引用。
+#: 审计发现类型（契约 enum）：数值 / 图表 / 引用 / 事实冲突或核对未完成。
 _AUDIT_FINDING_KINDS = frozenset(
-    {"unsourced_number", "phantom_figure", "phantom_table", "unverified_citation"}
+    {"unsourced_number", "phantom_figure", "phantom_table", "unverified_citation",
+     "semantic_inconsistency", "semantic_review_incomplete"}
 )
 #: 真实图件的来源阶段（契约 enum）：实验 / 检验沙盒顺手画的图，与论文阶段按总编规划、
 #: 只用本次运行真实数据补画的图（figure_render 第二步）。

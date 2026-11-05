@@ -496,6 +496,7 @@ _REQUIRED_PROMPTS = frozenset(
         "paper_outline.default",
         "paper_section.default",
         "paper_finalize.default",
+        "paper_semantics.default",
         "paper_writing.default",
     }
 )
@@ -543,6 +544,7 @@ _PROMPT_NODE_IDS = {
     "paper_outline.default": TaskState.PAPER_WRITING.value,
     "paper_section.default": TaskState.PAPER_WRITING.value,
     "paper_finalize.default": TaskState.PAPER_WRITING.value,
+    "paper_semantics.default": TaskState.PAPER_WRITING.value,
     "paper_writing.default": TaskState.PAPER_WRITING.value,
     "paper_figures.sandbox": TaskState.PAPER_WRITING.value,
     "paper_figures_review.default": TaskState.PAPER_WRITING.value,
@@ -574,6 +576,7 @@ _PROMPT_TASK_KINDS = {
     "paper_outline.default": "writing",
     "paper_section.default": "writing",
     "paper_finalize.default": "writing",
+    "paper_semantics.default": "writing",
     "paper_writing.default": "writing",
     # 论文阶段补图是沙盒里写码画图：按编程任务路由（审稿人读的也是代码）
     "paper_figures.sandbox": "coding",

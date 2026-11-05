@@ -1755,10 +1755,15 @@ class EngineLlmPort:
         repair_error = str(variables.get("__repair_error") or "")
         if repair_error:
             previous = str(variables.get("__previous_output") or "")
+            # 章节回改需要读到章末的结论、图注和引用；普通结构修复只需错误输出节选。
+            if prompt_id == "paper_section.default":
+                previous_block = f"上次输出：\n{previous}"
+            else:
+                previous_block = f"上次输出（节选）：\n{previous[:2000]}"
             prompt += (
                 "\n\n## 上次输出未通过校验\n\n"
                 f"校验错误：{repair_error}\n\n"
-                f"上次输出（节选）：\n{previous[:2000]}\n\n"
+                f"{previous_block}\n\n"
                 "请修正以上问题，重新只输出一个符合输出要求的 JSON 对象。"
             )
         messages = [{"role": "user", "content": prompt}]

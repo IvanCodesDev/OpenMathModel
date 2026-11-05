@@ -60,6 +60,8 @@ _FINDING_KIND_LABELS = {
     "phantom_figure": ("图引用不实", "phantom figure references"),
     "phantom_table": ("表引用不实", "phantom table references"),
     "unverified_citation": ("引用未经验证", "unverified citations"),
+    "semantic_inconsistency": ("结论与依据不一致", "conclusion inconsistent with evidence"),
+    "semantic_review_incomplete": ("事实核对未完成", "factual review incomplete"),
 }
 # 逐产物核验结论四态：(package.json 里的 reason / 报告里的中文 / 英文)
 _VERDICT_VERIFIED = ("verified", "通过，已收录", "Verified, included")

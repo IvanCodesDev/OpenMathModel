@@ -83,12 +83,13 @@ class ScriptedLlmPort:
     """Returns queued responses per prompt_id in order (repeats the last one).
 
     Useful for repair-path tests: first response malformed, second valid.
+    Entries may also be callables receiving the current variables, as in StubLlmPort.
     ``chat_text`` follows the same queue discipline, keyed by label.
     """
 
     def __init__(
         self,
-        scripts: Mapping[str, list[str]],
+        scripts: Mapping[str, list[str | Callable[[dict[str, Any]], str]]],
         chat_scripts: Mapping[str, list[ChatEntry]] | None = None,
     ) -> None:
         self._scripts = {key: list(value) for key, value in scripts.items()}
@@ -103,9 +104,8 @@ class ScriptedLlmPort:
         queue = self._scripts.get(prompt_id)
         if not queue:
             raise KeyError(f"ScriptedLlmPort has no script for prompt {prompt_id!r}")
-        if len(queue) > 1:
-            return queue.pop(0)
-        return queue[0]
+        entry = queue.pop(0) if len(queue) > 1 else queue[0]
+        return entry(variables) if callable(entry) else entry
 
     def chat_text(self, messages: list[dict[str, str]], *, label: str) -> str:
         self.chat_calls.append(

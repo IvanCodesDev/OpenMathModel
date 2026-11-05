@@ -8,7 +8,8 @@ by construction.
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from .models import (
     AgentEvent,
@@ -189,6 +190,41 @@ def _discard_from(snapshot: TaskRunSnapshot, start: TaskState) -> None:
         snapshot.review_decisions.pop(state.value, None)
 
 
+def _paper_findings(outputs: dict[str, Any]) -> Iterable[tuple[str, str]]:
+    findings = outputs.get("audit_findings")
+    if isinstance(findings, list):
+        for finding in findings:
+            if isinstance(finding, dict) and finding.get("kind") == "semantic_inconsistency":
+                scope, detail = finding.get("scope"), finding.get("detail")
+                if isinstance(scope, str) and isinstance(detail, str) and detail:
+                    yield scope, detail
+
+
+def _earlier_paper_findings(snapshot: TaskRunSnapshot) -> list[dict[str, str]]:
+    """同一批上游产出的前几稿。只保留审计意见，最近稿已在 superseded 内。"""
+    paper = TaskState.PAPER_WRITING.value
+    if paper not in snapshot.outputs:
+        # 新稿发布前再次退回，只能延续已经开始的那次论文修订。
+        previous = snapshot.iteration_feedback or {}
+        if previous.get("target_state") != paper or not (
+            paper in (previous.get("superseded") or {}) or previous.get("earlier_paper_findings")
+        ):
+            return []
+    seen = set(_paper_findings(snapshot.outputs.get(paper, {})))
+    earlier = []
+    for step in reversed(snapshot.steps):
+        if step.state is not TaskState.PAPER_WRITING:
+            break  # 再往前是另一批题面、方案或实验依据
+        if step.status is StepStatus.SUCCEEDED:
+            for scope, detail in _paper_findings(step.outputs):
+                if (scope, detail) not in seen:
+                    seen.add((scope, detail))
+                    earlier.append(
+                        {"scope": scope, "kind": "semantic_inconsistency", "detail": detail}
+                    )
+    return earlier
+
+
 def _capture_feedback(
     snapshot: TaskRunSnapshot,
     target: TaskState,
@@ -210,7 +246,7 @@ def _capture_feedback(
         for state in WORK_SEQUENCE[WORK_SEQUENCE.index(target) :]
         if state.value in snapshot.outputs
     }
-    snapshot.iteration_feedback = {
+    feedback: dict[str, Any] = {
         "target_state": target.value,
         "from_state": str(from_state) if from_state else None,
         "reason": str(reason) if reason else None,
@@ -219,6 +255,9 @@ def _capture_feedback(
         "iteration": int(iteration) if isinstance(iteration, int) and not isinstance(iteration, bool) else None,
         "superseded": superseded,
     }
+    if target is TaskState.PAPER_WRITING and (earlier := _earlier_paper_findings(snapshot)):
+        feedback["earlier_paper_findings"] = earlier
+    snapshot.iteration_feedback = feedback
 
 
 def _on_review_resolved(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
