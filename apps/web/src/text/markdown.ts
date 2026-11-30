@@ -12,8 +12,9 @@
  *
  * 公式输出为带 data-tex 的节点（行内加 data-tex-inline），由 text/math-typeset
  * 的 KaTeX 排版器排版；加载前节点内保留 LaTeX 源码作为可读回退，与方法库一致。
- * 本文件不做任何导入，方便按仓库惯例用 data URL 转译做单元测试。
  */
+
+import { decodeHTMLStrict } from "entities";
 
 export interface RenderMarkdownOptions {
   /**
@@ -243,8 +244,26 @@ function codeBlockHtml(lang: string, code: string): string {
   return `<div class="md-code"${attrs}${label}><pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre></div>`;
 }
 
-/** 独占一行的 Markdown 图片：`![alt](url)`，url 不含空白与右括号，可带 "title"。 */
-const IMAGE_LINE = /^[^\S\n]*!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)[^\S\n]*$/gm;
+const IMAGE_LINE = /^!\[([^\]\n]*)\]\([ \t]*(?:<([^<>\n]+)>|((?:[^\s<>()]|\([^\s<>()]*\))+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)$/;
+const IMAGE_ATTRIBUTE = /([a-z_:][\w:.-]*)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')/gi;
+const IMAGE_TAG = new RegExp("^<img((?:[ \\t]+" + IMAGE_ATTRIBUTE.source + ")+)[ \\t]*/?>$", "i");
+
+function paperImageLine(line: string): { url: string; alt: string } | null {
+  const text = line.trim();
+  const markdown = IMAGE_LINE.exec(text);
+  if (markdown) return { url: markdown[2] ?? markdown[3], alt: markdown[1] };
+  // Older drafts can contain a standalone img tag. Read only src and alt, then
+  // rebuild the usual figure from the resolver's URL; never insert raw HTML.
+  const tag = IMAGE_TAG.exec(text);
+  if (!tag) return null;
+  const attrs = new Map<string, string>();
+  for (const match of tag[1].matchAll(IMAGE_ATTRIBUTE)) {
+    const key = match[1].toLowerCase();
+    if (key === "src" || key === "alt") attrs.set(key, decodeHTMLStrict(match[2] ?? match[3]));
+  }
+  const url = attrs.get("src");
+  return url ? { url, alt: attrs.get("alt") ?? "" } : null;
+}
 
 /**
  * 图件成块：不用 loading="lazy"——论文页只有几张图，懒加载在滚到之前只留一个 2px 的空盒，
@@ -296,15 +315,6 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
   text = text.replace(/```([\w+#.-]*)[^\S\n]*\n?([\s\S]*?)(?:```|$)/g, (_match, lang: string, code: string) =>
     put(stash, codeBlockHtml(lang, code), true));
 
-  // 1b. 图片：只在调用方给了解析器、且解析器认这张图时成块；其余保持纯文本
-  const { resolveImage } = options;
-  if (resolveImage) {
-    text = text.replace(IMAGE_LINE, (match, alt: string, url: string) => {
-      const src = resolveImage(url, alt);
-      return src ? put(stash, figureHtml(src, alt, url), true) : match;
-    });
-  }
-
   // 2. 公式：块级（$$…$$、\[…\]）与行内（\(…\)、$…$）。
   //    块级公式是块级占位：模型常把 $$…$$ 夹在段落两行之间（不空行），裹进 <p> 后浏览器会在
   //    <div> 处掐断段落，公式后的半段文字成了游离文本节点——论文页只收元素节点，那半段就丢了。
@@ -313,6 +323,20 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
     stash.displayMath.add(stash.entries.length - 1);
     return token;
   };
+  const { resolveImage } = options;
+  if (resolveImage) {
+    // A complete image line inside a multiline formula is TeX source. A caption
+    // on a real image can itself contain dollar signs and must be kept intact.
+    text = text.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g,
+      (match, dollars: string | undefined, brackets: string) =>
+        match.includes("\n") ? displayMath(match, dollars ?? brackets) : match);
+    text = text.split("\n").map(line => {
+      const image = paperImageLine(line);
+      if (!image) return line;
+      const src = resolveImage(image.url, image.alt);
+      return src ? put(stash, figureHtml(src, image.alt, image.url), true) : line;
+    }).join("\n");
+  }
   text = text.replace(/\$\$([\s\S]+?)\$\$/g, displayMath);
   text = text.replace(/\\\[([\s\S]+?)\\\]/g, displayMath);
   text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_match, tex: string) => put(stash, mathHtml(tex, false)));

@@ -1145,6 +1145,7 @@ const PAPER_AND_DELIVERY: Record<string, string> = {
   "正在生成 PDF，约需几秒……": "Generating the PDF — this takes a few seconds…",
   "PDF 已生成，正在下载": "PDF ready — downloading",
   "PDF 导出失败，请稍后重试": "PDF export failed — please try again later",
+  "PDF 导出失败，无法读取插图「{figure}」": "PDF export failed. Could not read figure “{figure}”.",
   "当前论文没有关联项目": "this paper is not linked to a project",
   "服务端生成超时": "the server timed out",
   "服务端未能生成 PDF": "the server could not generate the PDF",

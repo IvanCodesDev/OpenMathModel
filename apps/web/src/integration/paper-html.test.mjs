@@ -73,3 +73,14 @@ test("print css: A4 pages with page numbers, nothing clipped, figures / formulas
   ]) assert.ok(PAPER_PRINT_CSS.includes(rule), rule);
   assert.ok(!PAPER_PRINT_CSS.includes("overflow-x"), "打印时不能有横向滚动裁切");
 });
+
+test("appendix headings begin on a fresh printed page", () => {
+  const doc = { title: "论文", images: [], blocks: [
+    { kind: "heading", level: 1, inlines: [text("附录 A 复现代码")] },
+    { kind: "heading", level: 2, inlines: [text("附录说明")] },
+  ] };
+  const html = paperDocumentToHtml(doc, options);
+  assert.match(html, /<h2 class="appendix-heading">附录 A 复现代码<\/h2>/);
+  assert.match(html, /<h3>附录说明<\/h3>/);
+  assert.match(PAPER_PRINT_CSS, /h2\.appendix-heading \{ break-before: page/);
+});

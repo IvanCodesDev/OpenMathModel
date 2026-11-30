@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { URL } from "node:url";
 import ts from "typescript";
+import { createJiti } from "jiti";
 
 async function load(relativePath) {
   const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
@@ -18,7 +19,7 @@ async function load(relativePath) {
 }
 
 const { LANGUAGE_LOADERS, LANGUAGE_DEPENDENCIES } = await load("./code-language-loaders.ts");
-const { codeLanguageIds } = await load("./markdown.ts");
+const { codeLanguageIds } = await createJiti(import.meta.url).import("./markdown.ts");
 const require = createRequire(import.meta.url);
 
 test("every language id in the fence table has a loader (plaintext is the only deliberate exception)", () => {

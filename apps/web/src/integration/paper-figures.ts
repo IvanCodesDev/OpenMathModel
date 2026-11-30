@@ -23,8 +23,21 @@ export function artifactDownloadUrl(artifactId: string): string {
   return `/api/v1/artifacts/${encodeURIComponent(artifactId)}/download`;
 }
 
-function basename(url: string): string {
-  return url.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop()?.split("?")[0] ?? "";
+/** Editor and offline print resolve only registered local images, including URL-encoded filenames. */
+export function resolveFigureSources(byName: ReadonlyMap<string, string>): (url: string) => string | null {
+  return url => {
+    const path = url.trim().replace(/\\/g, "/");
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) return null;
+    const name = path.split(/[?#]/, 1)[0].replace(/\/+$/, "").split("/").pop() ?? "";
+    const direct = byName.get(path) ?? byName.get(name);
+    if (direct !== undefined) return direct;
+    try {
+      const decoded = decodeURIComponent(name);
+      return /[/\\]/.test(decoded) ? null : byName.get(decoded) ?? null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
@@ -36,12 +49,9 @@ export function figureImageResolver(
 ): (url: string) => string | null {
   const byName = new Map<string, string>();
   for (const figure of figures ?? []) {
-    if (figure.artifact_id && !byName.has(figure.name)) byName.set(figure.name, figure.artifact_id);
+    if (figure.artifact_id && !byName.has(figure.name)) byName.set(figure.name, artifactDownloadUrl(figure.artifact_id));
   }
-  return url => {
-    const id = byName.get(url) ?? byName.get(basename(url));
-    return id ? artifactDownloadUrl(id) : null;
-  };
+  return resolveFigureSources(byName);
 }
 
 export interface FigureSummary {

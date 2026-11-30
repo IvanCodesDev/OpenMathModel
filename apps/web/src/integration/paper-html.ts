@@ -15,6 +15,7 @@ import {
   type PaperDocument,
   allowInlineMathBreaks,
   insertSoftBreaks,
+  inlineText,
   stripControlChars,
   tableLayout,
 } from "./paper-document";
@@ -93,7 +94,8 @@ function blockHtml(block: Block, doc: PaperDocument, options: HtmlOptions): stri
   switch (block.kind) {
     case "heading": {
       const tag = `h${block.level + 1}`;
-      const role = block.role === "abstract" ? ' class="abstract-heading"' : "";
+      const appendix = block.level === 1 && /^(?:\d+[.、\s]*)?(?:附录|appendix\b|appendices\b)/i.test(inlineText(block.inlines).trim());
+      const role = block.role === "abstract" ? ' class="abstract-heading"' : appendix ? ' class="appendix-heading"' : "";
       return `<${tag}${role}>${inlineHtml(block.inlines, options)}</${tag}>`;
     }
     case "paragraph": {
@@ -153,6 +155,7 @@ h2 { margin: 16pt 0 6pt; font-size: 14pt; line-height: 1.5; }
 h3 { margin: 12pt 0 4pt; font-size: 12pt; line-height: 1.5; }
 h4, h5 { margin: 10pt 0 4pt; font-size: 12pt; line-height: 1.5; }
 h2.abstract-heading { margin-top: 6pt; text-align: center; letter-spacing: .5em; text-indent: .5em; }
+h2.appendix-heading { break-before: page; page-break-before: always; }
 p { margin: 0 0 3pt; text-indent: 2em; }
 p.continue, p.keywords, p.note, p.align-center, p.align-right { text-indent: 0; }
 p.keywords { margin-top: 6pt; }

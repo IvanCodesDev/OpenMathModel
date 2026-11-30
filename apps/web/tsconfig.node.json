@@ -1,4 +1,4 @@
 {
   "extends": "@openmathmodel/config/tsconfig.node.base.json",
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "vite.paper.config.ts"]
 }

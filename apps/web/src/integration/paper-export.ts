@@ -49,7 +49,7 @@ function download(blob: Blob, filename: string): void {
 /**
  * 导出前抓取正文里每张图的字节：编辑器里的插图是同源产物下载链接（Cookie 鉴权），原样写进
  * 文件到了用户电脑上就是死链。返回正文副本（流式光标等编辑态节点已摘掉）与图件清单，
- * 副本里每个 <img> 记下自己在清单里的序号；抓不到的图保留原链接、不阻断导出。
+ * 副本里能抓取的图片记下清单序号；PDF 导出据此逐张核对，其他格式可以标出缺图位置。
  */
 export async function collectPaperImages(page: HTMLElement): Promise<{ clone: HTMLElement; images: EmbeddedImage[] }> {
   // 副本放在 <template> 的惰性文档里：后面读结构时浏览器不会去真加载图片
@@ -64,6 +64,7 @@ export async function collectPaperImages(page: HTMLElement): Promise<{ clone: HT
   for (let index = 0; index < targets.length; index += 1) {
     const target = targets[index];
     const source = sources[index];
+    delete target.dataset.exportIndex;
     const src = target.getAttribute("src") || "";
     if (!src) continue;
     try {
@@ -195,6 +196,11 @@ function currentRunContext(): { projectId: string | null; runId: string | null }
 
 class PdfServiceUnavailable extends Error {}
 
+function unreadablePdfFigure(image: HTMLImageElement, index: number): string {
+  const label = image.alt.trim() || image.dataset.figureName || String(index + 1);
+  return fill("PDF 导出失败，无法读取插图「{figure}」", { figure: label.slice(0, 80) });
+}
+
 async function readError(response: Response): Promise<string> {
   try {
     const payload = (await response.json()) as { message?: string };
@@ -250,11 +256,17 @@ async function printFallback(html: string, notify: Notify, reason: string): Prom
   preview.document.write(html);
   preview.document.close();
   preview.focus();
-  const pending = [...preview.document.images].filter(img => !img.complete).map(img => new Promise(resolve => {
-    img.addEventListener("load", resolve, { once: true });
-    img.addEventListener("error", resolve, { once: true });
-  }));
-  await Promise.race([Promise.all(pending), new Promise(resolve => setTimeout(resolve, 4000))]);
+  try {
+    await Promise.all([...preview.document.images].map(async (image, index) => {
+      const decoded = await image.decode().then(() => true, () => false);
+      if (!decoded || !image.naturalWidth || !image.naturalHeight) throw new Error(unreadablePdfFigure(image, index));
+    }));
+    await preview.document.fonts.ready;
+  } catch (error) {
+    preview.close();
+    notify(error instanceof Error ? error.message : t("PDF 导出失败，请稍后重试"), 6000);
+    return;
+  }
   notify(fill("{reason}，已改用浏览器打印：在打印窗口选择「另存为 PDF」", { reason }), 6000);
   setTimeout(() => preview.print(), 300);
 }
@@ -280,6 +292,17 @@ export async function exportPaper(page: HTMLElement, choice: PaperExportChoice, 
   }
 
   const doc = readPaperDocument(clone, images, title);
+
+  if (choice === "导出 PDF") {
+    const expected = [...clone.querySelectorAll("img")];
+    const figures = doc.blocks.filter(block => block.kind === "figure");
+    const missing = expected.findIndex((image, index) =>
+      image.dataset.exportIndex !== String(index) || !images[index]?.bytes.length || figures[index]?.image !== index);
+    if (missing !== -1) {
+      notify(unreadablePdfFigure(expected[missing], missing), 6000);
+      return;
+    }
+  }
 
   if (choice === "导出 LaTeX (.zip)") {
     const paths = images.map((image, index) => `figures/${latexImageName(image.name, index, image.mediaType)}`);

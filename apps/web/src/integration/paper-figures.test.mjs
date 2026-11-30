@@ -30,6 +30,17 @@ test("resolver maps listed file names (or url basenames) to artifact download li
   assert.equal(resolve("FIT_VS_BASELINE.PNG"), null, "文件名大小写敏感，与产物 name 一致");
 });
 
+test("only local references can resolve registered names, including encoded filenames", () => {
+  const resolve = figureImageResolver([{ name: "降水 (北部).png", artifact_id: "art_rain" }]);
+  const file = encodeURIComponent("降水 (北部).png");
+  assert.equal(resolve("plots\\\\" + file + "?v=2#panel"), "/api/v1/artifacts/art_rain/download");
+  for (const prefix of ["https://example.org/", "//host/", "\\\\host\\", "file:///"]) {
+    assert.equal(resolve(prefix + file), null);
+  }
+  assert.equal(resolve("bad%2F" + file), null);
+  assert.equal(resolve("%E0%A4"), null);
+});
+
 test("resolver is inert without figures and encodes the artifact id", () => {
   assert.equal(figureImageResolver(null)("fit.png"), null);
   assert.equal(figureImageResolver(undefined)("fit.png"), null);

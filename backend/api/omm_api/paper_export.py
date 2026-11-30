@@ -144,9 +144,18 @@ _READY_SCRIPT = """
 (async () => {
   void document.body && document.body.offsetHeight;
   await Promise.all([...document.fonts].map(face => face.load().catch(() => null)));
-  await Promise.all([...document.images].map(img => (img.complete ? null : img.decode().catch(() => null))));
+  const broken = await Promise.all([...document.images].map(async (img, index) => {
+    if (!img.getAttribute("src")?.toLowerCase().startsWith("data:")) return null;
+    try {
+      await img.decode();
+      if (img.naturalWidth && img.naturalHeight) return null;
+    } catch {
+      // A complete element can still contain corrupt or unsupported image data.
+    }
+    return img.alt.slice(0, 80) || String(index + 1);
+  }));
   await document.fonts.ready;
-  return document.readyState;
+  return broken.filter(label => label !== null);
 })()
 """
 
@@ -247,7 +256,12 @@ def print_html_with_devtools(devtools: Callable[[str, Optional[dict[str, Any]]],
     devtools("Page.enable", None)
     frame_id = devtools("Page.getFrameTree", None)["frameTree"]["frame"]["id"]
     devtools("Page.setDocumentContent", {"frameId": frame_id, "html": guard_print_html(html)})
-    devtools("Runtime.evaluate", {"expression": _READY_SCRIPT, "awaitPromise": True, "returnByValue": True})
+    checked = devtools("Runtime.evaluate", {"expression": _READY_SCRIPT, "awaitPromise": True, "returnByValue": True})
+    failures = checked.get("result", {}).get("value")
+    if "exceptionDetails" in checked or not isinstance(failures, list):
+        raise ValueError("浏览器未能核验打印稿图片")
+    if failures:
+        raise ValueError("打印稿插图无法解码：" + "、".join(str(label) for label in failures))
     options: dict[str, Any] = {
         "printBackground": True,
         # 纸张与页边距听 HTML 里的 @page（A4、页码在页脚的 @bottom-center）
@@ -264,7 +278,7 @@ def print_html_with_devtools(devtools: Callable[[str, Optional[dict[str, Any]]],
     return base64.b64decode(result["data"])
 
 
-def run_chromium(chromium: str, html: str, timeout_seconds: float) -> CompileResult:
+def run_chromium(chromium: str, html: str, timeout_seconds: float, *, prepare_html: Callable | None = None) -> CompileResult:
     """起一个一次性的无头浏览器把 HTML 打印成 PDF；任何环节失败都落 CompileResult(ok=False)。"""
     try:
         from websockets.sync.client import connect
@@ -286,6 +300,8 @@ def run_chromium(chromium: str, html: str, timeout_seconds: float) -> CompileRes
             url = _page_websocket(port, deadline)
             with connect(url, max_size=None, proxy=None, open_timeout=max(1.0, deadline - time.monotonic())) as socket:
                 client = _DevTools(socket, deadline)
+                if prepare_html is not None:
+                    html = prepare_html(client.call)
                 pdf = print_html_with_devtools(client.call, html)
         except TimeoutError as exc:
             return CompileResult(ok=False, log_tail=f"打印超时（{timeout_seconds:.0f} 秒），已终止：{exc}")

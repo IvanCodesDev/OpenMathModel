@@ -3,18 +3,10 @@
  * 转义遗漏会直接变成 XSS，这里用断言把常见注入路径挡住。
  */
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { URL } from "node:url";
-import ts from "typescript";
+import { createJiti } from "jiti";
 
-const source = await readFile(new URL("./markdown.ts", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-});
-const { renderMarkdown, codeLanguage } = await import(
-  `data:text/javascript;charset=utf-8,${encodeURIComponent(outputText)}`
-);
+const { renderMarkdown, codeLanguage } = await createJiti(import.meta.url).import("./markdown.ts");
 
 test("escapes html and never passes tags through", () => {
   const html = renderMarkdown('<script>alert(1)</script> 与 <img src=x onerror=alert(1)>');
@@ -203,4 +195,25 @@ test("images inside fenced code are never resolved", () => {
   });
   assert.deepEqual(calls, []);
   assert.ok(html.includes("![图 1](fit.png)") && !html.includes("<img"));
+});
+
+test("paper figures render legacy HTML and quoted local paths through the resolver only", () => {
+  const lines = [
+    '<IMG SRC="figs/r&eacute;sultat.svg?v=1&amp;scale=2" ALT="图 2 &gt; 对照" onerror="bad()" style="display:none">',
+    '![图 1](<figures/降水 (北部).png> "观测")',
+    '![同图](figures/plot(2).png)',
+    '<img data-src="missing.png" alt="缺失">',
+    '<img src="x.png"><script>alert(1)</script>',
+    '```md', '<img src="example.png">', '```',
+    "$$", "![图 9](formula-example.png)", "$$",
+  ];
+  const seen = [];
+  const html = renderMarkdown(lines.join("\n"), { resolveImage: (url, alt) => {
+    seen.push([url, alt]); return "/approved/figure";
+  } });
+  assert.deepEqual(seen, [["figs/résultat.svg?v=1&scale=2", "图 2 > 对照"],
+    ["figures/降水 (北部).png", "图 1"], ["figures/plot(2).png", "同图"]]);
+  assert.equal((html.match(/<figure /g) ?? []).length, 3);
+  assert.ok(!html.includes("onerror=") && !html.includes("display:none") && !html.includes("<script>"));
+  assert.ok(!renderMarkdown(lines.join("\n")).includes("<img"));
 });
