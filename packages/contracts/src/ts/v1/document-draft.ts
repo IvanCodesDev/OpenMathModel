@@ -73,7 +73,7 @@ export interface FrozenNumber {
    */
   label: string;
   /**
-   * 冻结的数值，来自上游阶段的结构化产出（沙盒标记行 / 清洗统计 / 方案文本），原样不改写。
+   * 来自阶段材料的数值，或由已登记的实验参数按明确算式得到的数值。推导项在 label 中说明计算。
    */
   value: number;
   /**
@@ -81,7 +81,7 @@ export interface FrozenNumber {
    */
   source_stage: "DATA_PREPARATION" | "MODEL_PLANNING" | "EXPERIMENTING" | "VALIDATING";
   /**
-   * 阶段产出内的路径（如 metrics.rmse、robustness.checks[0].threshold、cleaning.rows_before、plans[A].steps[2]）。
+   * 数值依据所在的阶段字段路径，可带计算说明。代码依据以 artifact:<产物 ID>#L<行号> 定位至已核验的版本。
    */
   source_path: string;
 }
@@ -91,7 +91,7 @@ export interface AuditFinding {
    */
   scope: string;
   /**
-   * 发现类型：unsourced_number 无出处数值；phantom_figure 图引用或插图没有真实图件；phantom_table 表引用没有对应表格；unverified_citation 引用未经验证；semantic_inconsistency 事实核对提示结论与依据不一致（附双方原文，须复核）；semantic_review_incomplete 事实核对未完成。消费者须容忍未知取值。
+   * 发现类型：unsourced_number 无出处数值；phantom_figure 图引用或插图没有真实图件；phantom_table 表引用没有对应表格；unverified_citation 引用未经验证；semantic_inconsistency 事实核对提示结论与依据不一致（附双方原文，须复核）；semantic_review_incomplete 事实核对未完成；page_length PDF 实测篇幅超出要求；page_review_incomplete PDF 页数核验未完成；evidence_gap 写作阶段报告的待补证据（须核实）。消费者须容忍未知取值。
    */
   kind:
     | "unsourced_number"
@@ -99,7 +99,10 @@ export interface AuditFinding {
     | "phantom_table"
     | "unverified_citation"
     | "semantic_inconsistency"
-    | "semantic_review_incomplete";
+    | "semantic_review_incomplete"
+    | "page_length"
+    | "page_review_incomplete"
+    | "evidence_gap";
   /**
    * 违规 token 原样取样（最多 8 个）：数值 / 「图 N」「表 N」与插图文件名 / 引用标记（[3]、\cite{key}）。字段名沿用首版（改名即破坏性变更）。
    */

@@ -25,6 +25,10 @@ export interface SandboxRunReport {
    */
   produced_artifacts: string[];
   /**
+   * 本轮最终采用的产物版本 id，属于 produced_artifacts 的子集。同名文件仅保留采用版本，已清理的失败产物不在此列；旧运行可缺省。论文与后续阶段优先使用此清单。
+   */
+  adopted_artifacts?: string[];
+  /**
    * 唯一指标来源的 artifact id（如 metrics.json）；无指标类任务（纯清洗/渲染）为 null。
    */
   metrics_source_artifact: string | null;

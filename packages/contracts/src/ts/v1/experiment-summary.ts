@@ -138,7 +138,7 @@ export interface RobustnessCheck {
    */
   name: string;
   /**
-   * 是否达标：脚本按写死在代码里的阈值判定。
+   * 是否达标：按固定阈值或显式绑定的本轮实测基线及比较方向判定。
    */
   passed: boolean;
   /**
@@ -149,6 +149,18 @@ export interface RobustnessCheck {
    * 判定阈值：数值，或脚本给出的文字口径（如「≤ 0.05」）；未给时为 null。
    */
   threshold: number | string | null;
+  /**
+   * 脚本明示的比较符号，按 value operator threshold 判定（如 <=、>=、==）。旧运行可缺省；缺省时不得从检查名称或 passed 推测方向。
+   */
+  operator?: string | null;
+  /**
+   * 实测基线比较中 value 对应的本轮 OMM_METRICS_JSON 顶层指标名；与 threshold_metric 成对声明。旧运行或固定阈值检查可缺省。
+   */
+  value_metric?: string | null;
+  /**
+   * 实测基线比较中 threshold 对应的本轮顶层指标名。跨轮固定两个指标名及比较方向，每轮重算数值；不得把历史固定阈值检查原地改成指标绑定。
+   */
+  threshold_metric?: string | null;
   /**
    * 依据，一句话；无则空串。
    */
