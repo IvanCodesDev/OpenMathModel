@@ -21,19 +21,22 @@ control-flow event sequence, so the shadow must not touch it).
 from __future__ import annotations
 
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .errors import AgentError
+from .errors import AgentError, ErrorCode
 from .graph import (
     DivergenceHook,
+    GraphScheduler,
     IterationRefused,
     LinearScheduler,
     Scheduler,
     SchedulingDivergence,
     ShadowComparator,
+    modeling_v2,
 )
-from .models import AgentEvent, EventType, StepStatus, TaskRunSnapshot
+from .modeling_lanes import join_lanes, lane_context, lane_tables
+from .models import AgentEvent, EventType, StepRun, StepStatus, TaskRunSnapshot
 from .nodes import NodeContext, NodeRegistry, NodeResult
 from .ports import Clock, EventSink, IdGenerator, NodeServices
 from .reducer import apply_event
@@ -166,6 +169,15 @@ class TaskRunEngine:
         if snapshot.state is TaskState.NEEDS_REVIEW or snapshot.paused:
             return AdvanceOutcome(AdvanceOutcome.IDLE, snapshot, events)
 
+        # A crash between publishing the join and dispatching its review/redo leaves
+        # the completed lane records as the durable description of the pending gate.
+        last = snapshot.steps[-1] if snapshot.steps else None
+        if (last and last.lane_order and last.status is StepStatus.SUCCEEDED
+                and last.state is snapshot.state and not snapshot.force_rerun
+                and last.state.value not in snapshot.review_decisions
+                and any(r.get("review_reason") for r in last.lanes.values())):
+            return self._after_success(snapshot, last, join_lanes(last), events)
+
         target = self._scheduler.select_target(snapshot)
         # 影子在同一份快照上作答，所以在改动快照之前问它。
         self._shadow.compare_target(snapshot, target)
@@ -185,25 +197,57 @@ class TaskRunEngine:
                 events,
             )
 
-        step_id = self._ids.new_id("step")
-        attempt = snapshot.attempts_for(target) + 1
-        self._record(
-            snapshot,
-            EventType.STEP_STARTED,
-            {"step_id": step_id, "state": target.value, "attempt": attempt},
-            events,
-        )
-
-        result = self._run_node(snapshot, target, step_id, attempt)
+        active = snapshot.steps[-1] if snapshot.steps else None
+        continuing = (active is not None and active.state is target
+                      and active.status is StepStatus.RUNNING and bool(active.lane_order))
+        questions: list[dict[str, Any]] = []
+        failure = None
+        try:
+            scheduler = self._scheduler
+            # An open map keeps its semantics if the deployment's default later changes.
+            if continuing or (target in (TaskState.VALIDATING, TaskState.PAPER_WRITING) and
+                              "lane_outputs" in snapshot.outputs.get("EXPERIMENTING", {})):
+                if not getattr(getattr(scheduler, "spec", None), "maps", ()):
+                    scheduler = GraphScheduler(modeling_v2())
+            if isinstance(scheduler, GraphScheduler):
+                questions = scheduler.runtime_inputs(snapshot, target)
+        except AgentError as exc:
+            failure = NodeResult.failed(str(exc), error_code=exc.code.value)
+        order = [q["id"] for q in questions]
+        if continuing and active is not None:
+            step = active
+            if order != step.lane_order and failure is None:
+                failure = NodeResult.failed("子问题输入与当前步骤记录不一致", error_code="E420")
+        else:
+            self._record(snapshot, EventType.STEP_STARTED, {
+                "step_id": self._ids.new_id("step"), "state": target.value,
+                "attempt": snapshot.attempts_for(target) + 1,
+                **({"node_id": target.value.lower(), "lane_order": order} if order else {}),
+            }, events)
+            step = snapshot.steps[-1]
+        step_id, attempt = step.step_id, step.attempt
+        if failure is not None:
+            result = failure
+        elif questions:
+            joined = self._advance_lane(snapshot, step, questions, events)
+            if joined is None:
+                return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
+            result = joined
+        else:
+            result = self._run_node(snapshot, target, step_id, attempt)
 
         if result.status == NodeResult.SUCCEEDED or result.status == NodeResult.NEEDS_REVIEW:
+            published = {ref.artifact_id for ref in step.artifacts}
             for artifact in result.artifacts:
+                if artifact.artifact_id in published:
+                    continue
                 self._record(
                     snapshot,
                     EventType.ARTIFACT_PRODUCED,
                     {"step_id": step_id, "artifact": artifact.to_dict()},
                     events,
                 )
+                published.add(artifact.artifact_id)
             self._record(
                 snapshot,
                 EventType.STEP_SUCCEEDED,
@@ -215,59 +259,15 @@ class TaskRunEngine:
                 },
                 events,
             )
-            # Graph v2 条件边：本步结果满足某条回退条件 → 图替人自动回退（RUN_REDO 带许可），
-            # 先于闸门与前进；轮次用尽（E430）→ 放过，照旧开闸门交人（D2.1「E430→G3」）。
-            # 没有条件边的图（linear-v1）什么都不发生，payload 逐字不变。
-            auto_license, auto_refused = self._auto_iteration(snapshot, target, result, attempt)
-            if auto_license is not None:
-                redo_payload: dict[str, Any] = {
-                    "target_state": auto_license.target_state.value,
-                    "from_state": target.value,
-                    "reason": (
-                        f"图 {auto_license.graph} 条件边自动回退："
-                        + (result.review_reason or f"条件 {auto_license.edge.when} 成立")
-                    ),
-                    "auto": True,
-                }
-                redo_payload.update(auto_license.event_fields())
-                self._record(snapshot, EventType.RUN_REDO, redo_payload, events)
-                return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
-            if result.status == NodeResult.NEEDS_REVIEW:
-                review_payload: dict[str, Any] = {
-                    "reason": result.review_reason or "review requested",
-                    "requested_by_step": step_id,
-                    "resume_state": target.value,
-                }
-                if result.review_meta:
-                    # 闸门元数据（闸门号/选项/证据）只在节点声明时携带；
-                    # 缺省时载荷与历史版本逐字节一致（金轨迹稳定）。
-                    review_payload["gate"] = dict(result.review_meta)
-                if auto_refused is not None:
-                    # 自动回退的轮次已用尽：闸门卡片上要看得到「图已替你重做过几轮」
-                    review_payload["iteration"] = {"code": auto_refused.code.value, **auto_refused.context}
-                budget = self._iteration_budget(snapshot, target)
-                if budget:
-                    # 有迭代边的图：闸门上每个「回退到某阶段」此刻还剩几轮随卡片下发，
-                    # 用尽的项人在点之前就看得到；v1 图没有迭代边，键不出现、payload 不变
-                    review_payload["iteration_budget"] = budget
-                gate_id = (result.review_meta or {}).get("gate")
-                self._shadow.check_gate(
-                    snapshot, target, str(gate_id) if gate_id is not None else None
-                )
-                self._record(
-                    snapshot,
-                    EventType.REVIEW_REQUESTED,
-                    review_payload,
-                    events,
-                )
-                return AdvanceOutcome(AdvanceOutcome.REVIEW_REQUESTED, snapshot, events)
-            return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
+            return self._after_success(snapshot, step, result, events)
 
         # failure path
         failed_payload: dict[str, Any] = {
             "step_id": step_id,
             "error": result.error or "step failed",
         }
+        if step.lane_order and result.error_code == ErrorCode.GRAPH_JOIN_FAILED.value:
+            failed_payload["lane_id"] = next((key for key in step.lane_order if key not in step.lanes), None)
         if result.error_code:
             failed_payload["error_code"] = result.error_code
         self._record(snapshot, EventType.STEP_FAILED, failed_payload, events)
@@ -278,6 +278,57 @@ class TaskRunEngine:
             events,
         )
         return AdvanceOutcome(AdvanceOutcome.FAILED, snapshot, events)
+
+    def _after_success(self, snapshot: TaskRunSnapshot, step: StepRun, result: NodeResult,
+                       events: list[AgentEvent]) -> AdvanceOutcome:
+        target, step_id, attempt = step.state, step.step_id, step.attempt
+        # Graph v2 条件边：本步结果满足某条回退条件 → 图替人自动回退（RUN_REDO 带许可），
+        # 先于闸门与前进；轮次用尽（E430）→ 放过，照旧开闸门交人（D2.1「E430→G3」）。
+        # 没有条件边的图（linear-v1）什么都不发生，payload 逐字不变。
+        auto_license, auto_refused = self._auto_iteration(snapshot, target, result, attempt)
+        if auto_license is not None:
+            redo_payload: dict[str, Any] = {
+                "target_state": auto_license.target_state.value,
+                "from_state": target.value,
+                "reason": (
+                    f"图 {auto_license.graph} 条件边自动回退："
+                    + (result.review_reason or f"条件 {auto_license.edge.when} 成立")
+                ),
+                "auto": True,
+            }
+            redo_payload.update(auto_license.event_fields())
+            self._record(snapshot, EventType.RUN_REDO, redo_payload, events)
+            return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
+        if result.status == NodeResult.NEEDS_REVIEW:
+            review_payload: dict[str, Any] = {
+                "reason": result.review_reason or "review requested",
+                "requested_by_step": step_id,
+                "resume_state": target.value,
+            }
+            if result.review_meta:
+                # 闸门元数据（闸门号/选项/证据）只在节点声明时携带；
+                # 缺省时载荷与历史版本逐字节一致（金轨迹稳定）。
+                review_payload["gate"] = dict(result.review_meta)
+            if auto_refused is not None:
+                # 自动回退的轮次已用尽：闸门卡片上要看得到「图已替你重做过几轮」
+                review_payload["iteration"] = {"code": auto_refused.code.value, **auto_refused.context}
+            budget = self._iteration_budget(snapshot, target)
+            if budget:
+                # 有迭代边的图：闸门上每个「回退到某阶段」此刻还剩几轮随卡片下发，
+                # 用尽的项人在点之前就看得到；v1 图没有迭代边，键不出现、payload 不变
+                review_payload["iteration_budget"] = budget
+            gate_id = (result.review_meta or {}).get("gate")
+            self._shadow.check_gate(
+                snapshot, target, str(gate_id) if gate_id is not None else None
+            )
+            self._record(
+                snapshot,
+                EventType.REVIEW_REQUESTED,
+                review_payload,
+                events,
+            )
+            return AdvanceOutcome(AdvanceOutcome.REVIEW_REQUESTED, snapshot, events)
+        return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
 
     def run_until_blocked(
         self, snapshot: TaskRunSnapshot, max_steps: int = 32
@@ -303,7 +354,7 @@ class TaskRunEngine:
         """
         events: list[AgentEvent] = []
         for step in snapshot.steps:
-            if step.status is StepStatus.RUNNING:
+            if step.status is StepStatus.RUNNING and not step.lane_order:
                 self._record(
                     snapshot,
                     EventType.STEP_FAILED,
@@ -548,15 +599,67 @@ class TaskRunEngine:
             return {}
         return dict(budget(snapshot, source) or {})
 
+    def _advance_lane(
+        self, snapshot: TaskRunSnapshot, step: StepRun, questions: list[dict[str, Any]],
+        events: list[AgentEvent],
+    ) -> NodeResult | None:
+        question = next((q for q in questions if q["id"] not in step.lanes), None)
+        if question is None:
+            return join_lanes(step)
+        key = question["id"]
+        workspace = f"{step.step_id}/{snapshot.last_event_seq + 1}/{self._ids.new_id('lane')}"
+        identity = {"node_id": step.state.value.lower(), "step_id": step.step_id, "lane_id": key}
+        self._record(snapshot, EventType.LANE_STARTED, identity, events)
+        services = self._services
+        try:
+            ctx = lane_context(snapshot, step, question)
+            factory = services.extras.get("lane_services")
+            if factory is not None:
+                source = snapshot.outputs.get("EXPERIMENTING", {}).get("lane_workspaces", {}).get(key)
+                deps = {dep: lane_tables(step.lanes[dep], step.state) for dep in question["depends_on"]}
+                services = factory(workspace, source if step.state is TaskState.VALIDATING else None, deps)
+            elif services.tools is not None:
+                raise ValueError("分支未绑定独立工作区")
+            result = self._invoke(ctx, services)
+        except Exception as exc:
+            result = NodeResult.failed(str(exc))
+        if result.status not in (NodeResult.SUCCEEDED, NodeResult.NEEDS_REVIEW):
+            return NodeResult.failed(f"[E440] 子问题 {key} 的{step.state.value}失败：{result.error}",
+                                     error_code=ErrorCode.GRAPH_JOIN_FAILED.value)
+        checkpoint = {"outputs": result.outputs, "workspace": workspace, "review_meta": result.review_meta,
+                      "review_reason": result.review_reason, "artifacts": [a.to_dict() for a in result.artifacts]}
+        self._record(snapshot, EventType.LANE_SUCCEEDED, {**identity, "result": checkpoint}, events)
+        return join_lanes(step) if len(step.lanes) == len(questions) else None
+
     def _run_node(
         self, snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int
     ) -> NodeResult:
-        node = self._nodes.get(state)
-        if node is None:
-            return NodeResult.failed(f"no node registered for state {state.value}")
         ctx = NodeContext.for_step(snapshot, state, step_id, attempt)
+        services = self._services
+        factory = services.extras.get("lane_services")
+        if state is TaskState.PAPER_WRITING and factory and "lane_outputs" in snapshot.outputs.get("VALIDATING", {}):
+            deps = {}
+            for upstream in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+                step = next(s for s in reversed(snapshot.steps) if s.state is upstream and s.status is StepStatus.SUCCEEDED)
+                for key in step.lane_order:
+                    deps[f"{upstream.value}/{key}"] = lane_tables(step.lanes[key], upstream)
+            try:
+                services = factory(f"{step_id}/paper/{snapshot.last_event_seq}", None, deps, paper=True)
+            except Exception as error:
+                return NodeResult.failed(f"准备论文分支数据失败：{error}")
+            ctx = replace(ctx, prior_outputs={**ctx.prior_outputs, "EXPERIMENTING": {
+                **ctx.prior_outputs["EXPERIMENTING"], "experiment_summary":
+                str(ctx.prior_outputs["EXPERIMENTING"].get("experiment_summary", "")) + "\n" +
+                "\n".join(f"{label} 数据：data/lane-inputs/{i}/" for i, label in enumerate(deps, 1))
+            }})
+        return self._invoke(ctx, services)
+
+    def _invoke(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        node = self._nodes.get(ctx.state)
+        if node is None:
+            return NodeResult.failed(f"no node registered for state {ctx.state.value}")
         try:
-            return node.run(ctx, self._services)
+            return node.run(ctx, services)
         except AgentError as error:
             # 目录内的失败（D2.1）：人话 + 码进 STEP_FAILED，不是一段 traceback
             return NodeResult.failed(str(error), error_code=error.code.value)

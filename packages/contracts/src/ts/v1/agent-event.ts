@@ -24,6 +24,7 @@ export interface AgentEvent {
     | "run.log"
     | "step.started"
     | "step.succeeded"
+    | "stage.output.updated"
     | "step.failed"
     | "approval.requested"
     | "approval.resolved"

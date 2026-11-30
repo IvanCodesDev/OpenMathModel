@@ -105,6 +105,17 @@ class RunRevision(BaseModel):
     note_id: str
 
 
+class StageOutputVersion(BaseModel):
+    lane_id: str | None = None
+    run_id: str
+    node: str
+    version: int
+    content_hash: str
+    schema_id: str
+    content: dict[str, Any]
+    problem_frame: Optional[ProblemFrame] = None
+
+
 class StageOutputs(BaseModel):
     """六类页面正文投影的聚合响应：GET /v1/task-runs/{run_id}/stage-outputs。
 

@@ -142,6 +142,7 @@ export const RUN_REVISION_TEXT_LIMIT = 2000;
 /** GET /task-runs/{id}/stage-outputs：五类页面正文（未产出的阶段为 null）。 */
 export interface StageOutputsPayload {
   run_id: string;
+  problem_frame?: import("@openmathmodel/contracts").ProblemFrame | null;
   dataset_profile: import("@openmathmodel/contracts").DatasetProfile | null;
   plan_proposal: import("@openmathmodel/contracts").PlanProposal | null;
   experiment_summary: import("@openmathmodel/contracts").ExperimentSummary | null;
@@ -149,7 +150,16 @@ export interface StageOutputsPayload {
   delivery_manifest: import("@openmathmodel/contracts").DeliveryManifest | null;
 }
 
-/** GET /artifacts/{id}/preview：表格产物的前 N 行（数据页「原始数据」/「清洗后预览」）。 */
+interface StageOutputVersion {
+  run_id: string;
+  node: string;
+  version: number;
+  content_hash: string;
+  content: Record<string, unknown>;
+  problem_frame: import("@openmathmodel/contracts").ProblemFrame | null;
+}
+
+/** 一页原始数据或清洗产物，工作簿另带当前工作表与可选表名。 */
 export interface ArtifactPreviewPayload {
   artifact_id: string;
   name: string;
@@ -158,6 +168,10 @@ export interface ArtifactPreviewPayload {
   sha256: string | null;
   encoding: string;
   delimiter: string;
+  format: "delimited" | "json" | "xlsx";
+  offset: number;
+  sheet: string | null;
+  sheets: string[];
   columns: string[];
   rows: string[][];
   /** 数据行总数；服务端未全量计数（超大文件）时为 null。 */
@@ -207,9 +221,18 @@ export const modelingWorkspaceApi = {
     );
   },
 
-  /** 表格产物前 N 行（只做分隔符文本；非表格产物服务端 409 ARTIFACT_PREVIEW_UNSUPPORTED）。 */
-  getArtifactPreview(artifactId: string, rows = 20, signal?: AbortSignal): Promise<ArtifactPreviewPayload> {
+  getStageOutputVersion(runId: string, node: string, version: number, signal?: AbortSignal): Promise<StageOutputVersion> {
+    return request<StageOutputVersion>(
+      `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs/${encodeURIComponent(node)}?version=${version}`,
+      { signal },
+    );
+  },
+
+  /** offset 是跳过的数据行数。未指定 sheet 时读取第一张工作表。 */
+  getArtifactPreview(artifactId: string, rows = 20, signal?: AbortSignal, offset = 0, sheet?: string): Promise<ArtifactPreviewPayload> {
     const params = new URLSearchParams({ rows: String(rows) });
+    if (offset) params.set("offset", String(offset));
+    if (sheet !== undefined) params.set("sheet", sheet);
     return request<ArtifactPreviewPayload>(
       `/api/v1/artifacts/${encodeURIComponent(artifactId)}/preview?${params}`,
       { signal },
@@ -375,6 +398,7 @@ export const WORKSPACE_EVENT_TYPES = [
   "run.log",
   "step.started",
   "step.succeeded",
+  "stage.output.updated",
   "step.failed",
   "approval.requested",
   "approval.resolved",

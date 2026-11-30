@@ -259,6 +259,7 @@ def build_runtime(root: Path, require_confirmation: bool = True) -> WorkerRuntim
         clock=FixedClock(),
         ids=SequentialIdGenerator(),
         stamp_executor=False,
+        graph_mode="linear-v1",  # This historical worker fixture asserts one whole-problem script.
     )
 
 

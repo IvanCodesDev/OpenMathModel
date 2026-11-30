@@ -421,6 +421,7 @@ def build_modeling_workspace_view(
     # 对应一个项目，它们属于本次运行的输入，顶栏附件与对话上下文都要能看到。
     # 修订回合重做（ADR-0013 第 16 项）后同一节点有多趟产物：成果页与各阶段页只列
     # 最近一趟的文件，旧趟不再并列（审批门承诺「原有成果由本轮新结果替换」）。
+    stage_states, _ = replay_stage_outputs(session, run.id)
     artifact_rows = current_pass_artifacts(
         session.execute(
             select(ArtifactRow)
@@ -430,7 +431,7 @@ def build_modeling_workspace_view(
             )
             .order_by(ArtifactRow.created_at.asc(), ArtifactRow.id.asc())
         ).scalars(),
-        steps,
+        steps, stage_states,
     )
     artifacts: list[dict[str, Any]] = []
     artifact_nodes: dict[str, str | None] = {}
@@ -462,7 +463,6 @@ def build_modeling_workspace_view(
     if approval is not None:
         projection_times.append(approval.requested_at)
     projection_times.extend(row.created_at for row in artifact_rows)
-    stage_states, _ = replay_stage_outputs(session, run.id)
     plan_texts = _plan_texts(stage_states)
     pages = []
     for spec in PAGE_SPECS:

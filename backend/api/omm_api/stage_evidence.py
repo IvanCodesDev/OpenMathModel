@@ -30,27 +30,36 @@ class EvidenceReadError(ValueError):
 def _selected(prior, problems):
     for stage, key in (("EXPERIMENTING", "sandbox_report"), ("VALIDATING", "robustness")):
         output = prior.get(stage)
-        report = output.get(key) if isinstance(output, Mapping) else None
-        if not isinstance(report, Mapping):
-            if isinstance(output, Mapping):
-                problems.append((stage, "missing_manifest", "没有已采用的产物清单", ""))
-            else:
-                problems.append((stage, "missing_stage_result", "缺少阶段结果，无法核验原始证据版本", ""))
-            continue
-        code_id = report.get("final_code_artifact")
-        ids = report.get("adopted_artifacts", report.get("produced_artifacts"))
-        if not isinstance(code_id, str) or not code_id:
-            problems.append((stage, "missing_code", "未登记最终代码产物", ""))
-        if not isinstance(ids, list) or any(not isinstance(ident, str) for ident in ids):
-            problems.append((stage, "invalid_manifest", "产物清单无效", ""))
+        branches = output.get("lane_outputs") if isinstance(output, Mapping) else None
+        if isinstance(branches, dict):
+            for lane_id, part in branches.items():
+                yield from _selected_stage(stage, key, part, problems, lane_id)
+        else:
+            yield from _selected_stage(stage, key, output, problems)
+
+
+def _selected_stage(stage, key, output, problems, lane_id=None):
+    report = output.get(key) if isinstance(output, Mapping) else None
+    if not isinstance(report, Mapping):
+        if isinstance(output, Mapping):
+            problems.append((stage, "missing_manifest", "没有已采用的产物清单", ""))
+        else:
+            problems.append((stage, "missing_stage_result", "缺少阶段结果，无法核验原始证据版本", ""))
+        return
+    code_id = report.get("final_code_artifact")
+    ids = report.get("adopted_artifacts", report.get("produced_artifacts"))
+    if not isinstance(code_id, str) or not code_id:
+        problems.append((stage, "missing_code", "未登记最终代码产物", ""))
+    if not isinstance(ids, list) or any(not isinstance(ident, str) for ident in ids):
+        problems.append((stage, "invalid_manifest", "产物清单无效", ""))
+        ids = []
+    elif "adopted_artifacts" in report:
+        produced = report.get("produced_artifacts")
+        if not isinstance(produced, list) or any(ident not in produced for ident in ids):
+            problems.append((stage, "invalid_manifest", "采用清单包含未登记的产物", ""))
             ids = []
-        elif "adopted_artifacts" in report:
-            produced = report.get("produced_artifacts")
-            if not isinstance(produced, list) or any(ident not in produced for ident in ids):
-                problems.append((stage, "invalid_manifest", "采用清单包含未登记的产物", ""))
-                ids = []
-        for ident in dict.fromkeys(x for x in [code_id, *ids] if isinstance(x, str) and x):
-            yield stage, ident, ident == code_id, str(report.get("status") or "unknown")
+    for ident in dict.fromkeys(x for x in [code_id, *ids] if isinstance(x, str) and x):
+        yield stage, ident, ident == code_id, str(report.get("status") or "unknown"), lane_id
 
 
 class StageEvidenceReader:
@@ -81,7 +90,7 @@ class StageEvidenceReader:
         if row.sha256 != spec.sha256:
             failures.append(("VALIDATING", "invalid_hash", "恢复快照与阶段记录不一致", row.id))
             return
-        yield "VALIDATING", row.id, False, "persisted_result_snapshot"
+        yield "VALIDATING", row.id, False, "persisted_result_snapshot", None
 
     @contextmanager
     def _verified_text(self, row, *, table):
@@ -112,13 +121,15 @@ class StageEvidenceReader:
         sources, manifest, failures = {}, [], []
         pending = []
         with Session(self.bind) as session:
-            for stage, ident, is_code, status in self._selection(session, prior, failures):
+            for stage, ident, is_code, status, lane_id in self._selection(session, prior, failures):
                 row = self._row(session, ident)
                 if row is None:
                     failures.append((stage, "artifact_unavailable", "不可用或不属于本次运行", ident))
                     continue
                 entry = {"stage": stage, "artifact_id": ident, "name": row.name, "sha256": row.sha256,
                          "included": False, "execution_status": status, "hash_verified": False}
+                if lane_id is not None:
+                    entry["lane_id"] = lane_id
                 manifest.append(entry)
                 suffix = PurePosixPath(row.name.replace("\\", "/")).suffix.lower()
                 if not is_code and suffix not in self.TEXT_SUFFIXES:
@@ -173,7 +184,8 @@ class StageEvidenceReader:
                 if truncated:
                     failures.append((stage, "text_truncated", "仅展示部分内容，全文核验未完成", ident))
                 if excerpt:
-                    role = (f"{stage} 阶段记录引用的产物 {row.name}；SHA256={row.sha256}；"
+                    label = f"{stage}/{entry['lane_id']}" if "lane_id" in entry else stage
+                    role = (f"{label} 阶段记录引用的产物 {row.name}；SHA256={row.sha256}；"
                             f"执行状态={entry['execution_status']}（来源核验不代表实验或检验通过）")
                     if truncated:
                         role += "；仅节选，未展示部分不能判为缺失"
@@ -191,7 +203,7 @@ class StageEvidenceReader:
         try:
             with Session(self.bind) as session:
                 if not any(stage == entry["stage"] and selected == ident
-                           for stage, selected, _, _ in self._selection(session, prior, [])):
+                           for stage, selected, _, _, _ in self._selection(session, prior, [])):
                     raise ValueError("结果表不属于当前采用清单或该版本已登记恢复快照")
                 row = self._row(session, ident)
                 if row is None or row.sha256 != entry["sha256"]:

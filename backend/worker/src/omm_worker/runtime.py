@@ -33,12 +33,14 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from omm_agent_core import (
     GRAPH_MODE_ENV,
+    AdvanceOutcome,
+    ArtifactRef,
     Clock,
     EventType,
     IdGenerator,
@@ -356,6 +358,27 @@ class WorkerRuntime:
 
         workspace = TaskWorkspace(self.config.workspaces_dir, run_id)
         services.artifacts = WorkspaceArtifactStore(workspace)
+        self._bind_workspace(engine, snapshot, services, workspace)
+
+        def lane_services(
+            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *, paper: bool = False
+        ) -> NodeServices:
+            scoped = replace(services, extras=dict(services.extras))
+
+            def read_artifact(ref: ArtifactRef) -> BinaryIO | None:
+                filename = Path(ref.uri).name
+                path = workspace.resolve(f"artifacts/{ref.artifact_id}/{filename}")
+                return path.open("rb") if path.is_file() else None
+
+            branch = workspace.for_lane(key, experiment, deps, read_artifact, paper=paper)
+            self._bind_workspace(engine, snapshot, scoped, branch)
+            return scoped
+
+        services.extras["lane_services"] = lane_services
+        return engine, snapshot
+
+    def _bind_workspace(self, engine: TaskRunEngine, snapshot: TaskRunSnapshot,
+                        services: NodeServices, workspace: TaskWorkspace) -> None:
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件；
         # 与 API 侧 open_engine 同构）
         services.extras["discard_workspace_files"] = workspace.discard
@@ -432,7 +455,6 @@ class WorkerRuntime:
         services.extras["subagents"] = SubagentSupervisor(
             audit=lambda payload: record(EventType.TOOL_CALLED, payload)
         )
-        return engine, snapshot
 
 
 class WorkerLoop:
@@ -454,6 +476,8 @@ class WorkerLoop:
             return "job_error"
         if outcome == WorkerRuntime.LEASE_BUSY:
             self.runtime.queue.fail(job)  # someone is on it; try again later
+        elif outcome == AdvanceOutcome.ADVANCED:
+            self.runtime.queue.continue_job(job)
         else:
             self.runtime.queue.complete(job)
         return outcome

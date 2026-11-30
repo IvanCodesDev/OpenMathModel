@@ -1803,7 +1803,9 @@ def _experiment_data_files(ctx: NodeContext, services: NodeServices, files: Sequ
                     else not any(path.count("/") > 1 for path in registered))
     use_cleaned = (same_sources and cleaning.get("status") == "passed"
                    and ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) != "use_raw")
-    return [path for path in files if path in registered or (use_cleaned and path.startswith("cleaned/"))]
+    lane_inputs = bool((ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}).get("lane_id"))
+    return [path for path in files if path in registered or (use_cleaned and path.startswith("cleaned/"))
+            or (lane_inputs and path.startswith(("data/lane-inputs/", "data/validation-inputs/")))]
 
 
 def _profile_data_tables(

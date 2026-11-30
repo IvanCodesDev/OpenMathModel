@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Callable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from omm_agent_core import (
@@ -118,7 +118,7 @@ from .orm import (
 )
 from .reload_guard import RECOMMENDED_COMMAND, RECOMMENDED_FLAGS, current_reload_watch_hazard
 from .serialize import contract_artifact_kind, iso_z, utcnow
-from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS
+from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS, invalidated_stages
 from .usage import budget_exhausted, is_free_endpoint, record_usage
 from .workbook_input import stage_workbook, workbook_source_notes
 from .paper_pagination import PaperPaginator
@@ -1420,7 +1420,7 @@ def _record_stage_output(
     step: StepRunRow,
     outputs: dict[str, Any],
     at: datetime,
-) -> None:
+) -> StageOutputRow | None:
     """STEP_SUCCEEDED → stage_outputs 版本化落行（设计 §10.2，H1）。
 
     只落有契约实质内容的输出（与读侧空投影同一门槛，模拟节点的 {"label"}
@@ -1441,21 +1441,14 @@ def _record_stage_output(
         if row.status == "current":
             row.status = "superseded"
     canonical = json.dumps(outputs, ensure_ascii=False, sort_keys=True)
-    session.add(
-        StageOutputRow(
-            id=new_id("sout"),
-            run_id=run.id,
-            node=step.node,
-            lane_id=None,
-            version=latest_version + 1,
-            schema_id=STAGE_OUTPUT_SCHEMA_IDS[step.node],
-            content=outputs,
-            content_hash=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
-            producer_step_id=step.id,
-            status="current",
-            created_at=at,
-        )
+    row = StageOutputRow(
+        id=new_id("sout"), run_id=run.id, node=step.node, lane_id=None,
+        version=latest_version + 1, schema_id=STAGE_OUTPUT_SCHEMA_IDS[step.node],
+        content=outputs, content_hash=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        producer_step_id=step.id, status="current", created_at=at,
     )
+    session.add(row)
+    return row
 
 
 def _gate_options(raw: Any) -> list[dict[str, Any]]:
@@ -1554,6 +1547,13 @@ def _project(
     payload = event.payload
     at = _dt(event.created_at)
 
+    withdrawn = invalidated_stages(kind.value, payload)
+    if withdrawn:
+        session.execute(update(StageOutputRow).where(
+            StageOutputRow.run_id == run.id, StageOutputRow.node.in_(withdrawn),
+            StageOutputRow.status == "current",
+        ).values(status="superseded"))
+
     if kind is EventType.RUN_CREATED:
         inputs = dict(payload.get("inputs") or {})
         append_event(
@@ -1598,21 +1598,38 @@ def _project(
         )
         return
 
+    if kind in (EventType.LANE_STARTED, EventType.LANE_SUCCEEDED):
+        finished = kind is EventType.LANE_SUCCEEDED
+        stage = str(payload["node_id"]).upper()
+        label = STAGE_LABELS.get(stage, stage)
+        append_event(session, run.id, AgentEventType.run_log.value, {
+            "kind": "lane_succeeded" if finished else "lane_started",
+            "node": stage, "step_id": payload["step_id"], "lane_id": payload["lane_id"],
+            "message": f"子问题 {payload['lane_id']} 的{label}{'已完成' if finished else '开始'}",
+        })
+        return
+
     if kind is EventType.STEP_SUCCEEDED:
         step = session.get(StepRunRow, str(payload["step_id"]))
         if step is not None:
             step.status = StepRunStatus.SUCCEEDED.value
             step.ended_at = at
             outputs = dict(payload.get("outputs") or {})
-            _record_stage_output(session, run, step, outputs, at)
+            recorded = _record_stage_output(session, run, step, outputs, at)
             append_event(
                 session,
                 run.id,
                 AgentEventType.step_succeeded.value,
                 # outputs 随事件下发：工作台执行轨迹的「阶段产出」可展开行
                 # 的数据源（v1 契约 payload 为自由对象，消费方容忍未知字段）。
-                {"node": step.node, "attempt": step.attempt, "outputs": outputs},
+                {"node": step.node, "attempt": step.attempt,
+                 "outputs": {k: v for k, v in outputs.items() if k not in ("lane_outputs", "lane_workspaces")},
+                 **({"output_version": recorded.version} if recorded else {})},
             )
+            if recorded is not None:
+                append_event(session, run.id, AgentEventType.stage_output_updated.value, {
+                    "node": step.node, "version": recorded.version, "content_hash": recorded.content_hash,
+                })
             if step.node == TaskState.PROBLEM_ANALYSIS.value:
                 _maybe_rename_project(session, run, outputs)
         return
@@ -2184,6 +2201,7 @@ def _build_tool_invoker(
     lock: Any = None,
     should_stop: Callable[[], bool] | None = None,
     extras: dict[str, Any] | None = None,
+    workspace: TaskWorkspace | None = None,
 ) -> RecordingInvoker:
     """真实节点的工具端口：沙箱 + 工作区五件套 + table_profile + 知识库两个只读
     工具，execute 最小授权。
@@ -2202,10 +2220,11 @@ def _build_tool_invoker(
     事件、记账串行在同一把锁下（与 worker 侧 record_lock 同构）。
     """
     settings = runtime_settings()
-    workspace = TaskWorkspace(settings.workspaces_dir, run.id)
-    staged = _stage_attachment_tables(session, run, workspace)
-    if extras is not None:
-        extras["table_staging"] = staged
+    if workspace is None:
+        workspace = TaskWorkspace(settings.workspaces_dir, run.id)
+        staged = _stage_attachment_tables(session, run, workspace)
+        if extras is not None:
+            extras["table_staging"] = staged
     store = ApiArtifactStore(get_blobstore())
     timeout_s = _sandbox_timeout(settings)
     output_limit = _sandbox_output_limit()
@@ -2295,9 +2314,19 @@ def open_engine(
         # 沙箱运行按次预付计费：越线的那次运行根本不会启动（§4.7）
         services.tools = _BudgetedInvoker(invoker, governor) if governor else invoker
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件）
-        services.extras["discard_workspace_files"] = TaskWorkspace(
-            runtime_settings().workspaces_dir, run.id
-        ).discard
+        shared = TaskWorkspace(runtime_settings().workspaces_dir, run.id)
+        services.extras["discard_workspace_files"] = shared.discard
+
+        def lane_services(
+            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *, paper: bool = False
+        ) -> NodeServices:
+            workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256), paper=paper)
+            extras = {**services.extras, "discard_workspace_files": workspace.discard}
+            scoped = _build_tool_invoker(session, engine, snapshot, run, extras=extras,
+                lock=extras.get("control_lock"), should_stop=extras.get("run_cancelled"), workspace=workspace)
+            return replace(services, tools=_BudgetedInvoker(scoped, governor) if governor else scoped, extras=extras)
+
+        services.extras["lane_services"] = lane_services
     return engine, snapshot
 
 

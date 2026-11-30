@@ -32,6 +32,8 @@ class EventType(str, Enum):
     STEP_STARTED = "STEP_STARTED"
     STEP_SUCCEEDED = "STEP_SUCCEEDED"
     STEP_FAILED = "STEP_FAILED"
+    LANE_STARTED = "LANE_STARTED"
+    LANE_SUCCEEDED = "LANE_SUCCEEDED"
     ARTIFACT_PRODUCED = "ARTIFACT_PRODUCED"
     TOOL_CALLED = "TOOL_CALLED"
     REVIEW_REQUESTED = "REVIEW_REQUESTED"
@@ -152,6 +154,8 @@ class StepRun:
     outputs: dict[str, Any] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)
     artifacts: list[ArtifactRef] = field(default_factory=list)
+    lane_order: list[str] = field(default_factory=list)
+    lanes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -165,6 +169,7 @@ class StepRun:
             "outputs": self.outputs,
             "metrics": self.metrics,
             "artifacts": [ref.to_dict() for ref in self.artifacts],
+            **({"lane_order": self.lane_order, "lanes": self.lanes} if self.lane_order else {}),
         }
 
     @staticmethod
@@ -180,6 +185,8 @@ class StepRun:
             outputs=dict(raw.get("outputs") or {}),
             metrics=dict(raw.get("metrics") or {}),
             artifacts=[ArtifactRef.from_dict(item) for item in raw.get("artifacts") or []],
+            lane_order=list(raw.get("lane_order", [])),
+            lanes=dict(raw.get("lanes", {})),
         )
 
 

@@ -1404,7 +1404,7 @@ CI 的 `api-postgres` 作业会在真实 PostgreSQL 上跑全量 API 测试，�
 - 增加 StageOutput 版本、哈希、来源 Artifact 与 producer step；
 - 保留历史版本；
 - `STEP_SUCCEEDED` 不再丢弃 outputs/metrics；
-- SSE 增加轻量 output-updated 指针事件。
+- `stage.output.updated` 通过 SSE 通知节点、版本与内容哈希。按 `GET /api/v1/task-runs/{run_id}/stage-outputs/{node}?version=N` 可取回该版原文；读题详情还返回 `problem_frame`。已替换的版本仍可读取。
 
 ### P3：五类页面正文
 

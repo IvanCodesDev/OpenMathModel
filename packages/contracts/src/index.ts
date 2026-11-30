@@ -7,6 +7,7 @@
  */
 
 export type { ModelingWorkspaceView } from "./ts/v1/modeling-workspace-view";
+export type { ProblemFrame } from "./ts/v1/problem-frame";
 export type { DatasetProfile } from "./ts/v1/dataset-profile";
 export type { PlanProposal } from "./ts/v1/plan-proposal";
 export type { ExperimentSummary } from "./ts/v1/experiment-summary";

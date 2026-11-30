@@ -16,6 +16,7 @@ class Type(Enum):
     run_log = "run.log"
     step_started = "step.started"
     step_succeeded = "step.succeeded"
+    stage_output_updated = "stage.output.updated"
     step_failed = "step.failed"
     approval_requested = "approval.requested"
     approval_resolved = "approval.resolved"

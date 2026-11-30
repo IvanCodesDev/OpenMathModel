@@ -18,7 +18,7 @@ import json
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +142,10 @@ class FileJobQueue:
     def complete(self, job: JobEnvelope) -> None:
         self._move(job, "claimed", "done")
 
+    def continue_job(self, job: JobEnvelope) -> None:
+        """Return a healthy, budget-yielding job to the queue with a fresh retry allowance."""
+        self._move(replace(job, deliveries=0), "claimed", "pending")
+
     def fail(self, job: JobEnvelope) -> str:
         """Return the job to pending, or park it in dead/ once poisoned."""
         if job.deliveries >= self.max_deliveries:
@@ -176,7 +180,9 @@ class FileJobQueue:
     def _move(self, job: JobEnvelope, source: str, target: str) -> None:
         source_path = self.root / source / f"{job.job_id}.json"
         target_path = self.root / target / f"{job.job_id}.json"
-        source_path.write_text(
+        temporary = source_path.with_suffix(".tmp")
+        temporary.write_text(
             json.dumps(job.to_dict(), ensure_ascii=False), encoding="utf-8"
         )
+        os.replace(temporary, source_path)
         os.replace(source_path, target_path)

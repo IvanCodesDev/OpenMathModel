@@ -15,7 +15,7 @@ from .ports import NodeServices
 from .states import TaskState
 
 
-def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict[str, dict[str, Any]]:
+def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState, lane_id: str | None = None) -> dict[str, dict[str, Any]]:
     """First published definitions since the current plan; later attempts may only fill missing fields."""
     experiments = (TaskState.EXPERIMENTING, TaskState.VALIDATING)
     if state not in experiments:
@@ -28,7 +28,8 @@ def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict
             history.append(step)
     initial: dict[str, dict[str, Any]] = {}
     for step in reversed(history):
-        outputs = step.outputs if step.state is TaskState.EXPERIMENTING else step.outputs.get("robustness") or {}
+        stage = step.outputs if lane_id is None else step.outputs.get("lane_outputs", {}).get(lane_id, {})
+        outputs = stage if step.state is TaskState.EXPERIMENTING else stage.get("robustness") or {}
         baseline = outputs.get("criterion_baseline") or {}
         if not baseline:  # Earlier event versions stored just the check rows.
             rows = (outputs.get("metrics") or outputs).get("checks") or []
@@ -51,7 +52,7 @@ def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict
     return initial
 
 
-def _criterion_sources(snapshot: TaskRunSnapshot, state: TaskState) -> dict[str, dict[str, Any]]:
+def _criterion_sources(snapshot: TaskRunSnapshot, state: TaskState, lane_id: str | None = None) -> dict[str, dict[str, Any]]:
     """Keep the original script identities even after several same-plan retries."""
     if state not in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
         return {}
@@ -64,7 +65,8 @@ def _criterion_sources(snapshot: TaskRunSnapshot, state: TaskState) -> dict[str,
         report_key = {TaskState.EXPERIMENTING: "sandbox_report", TaskState.VALIDATING: "robustness"}.get(step.state)
         if report_key is None:
             continue
-        report = step.outputs.get(report_key) or {}
+        stage = step.outputs if lane_id is None else step.outputs.get("lane_outputs", {}).get(lane_id, {})
+        report = stage.get(report_key) or {}
         ident = report.get("final_code_artifact") if isinstance(report, Mapping) else None
         # Overwrite while walking backwards: the first published version wins.
         # Missing original evidence must not silently become a newer version.
@@ -97,7 +99,7 @@ class NodeContext:
 
     @staticmethod
     def for_step(
-        snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int
+        snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int, lane_id: str | None = None
     ) -> "NodeContext":
         return NodeContext(
             run_id=snapshot.run_id,
@@ -108,8 +110,8 @@ class NodeContext:
             inputs=dict(snapshot.inputs),
             prior_outputs={key: dict(value) for key, value in snapshot.outputs.items()},
             review_decisions=dict(snapshot.review_decisions),
-            initial_check_criteria=_initial_check_criteria(snapshot, state),
-            criterion_sources=_criterion_sources(snapshot, state),
+            initial_check_criteria=_initial_check_criteria(snapshot, state, lane_id),
+            criterion_sources=_criterion_sources(snapshot, state, lane_id),
             iteration_feedback=(
                 dict(snapshot.iteration_feedback) if snapshot.iteration_feedback else None
             ),

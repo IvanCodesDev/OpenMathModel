@@ -503,7 +503,12 @@ def build_full_chain_llm(
     """
     return StubLlmPort(
         {
-            "problem_analysis.default": stub_response(CANNED_ANALYSIS, fenced=True),
+            # All shadow profiles receive the same single logical unit for the serial golden trace.
+            "problem_analysis.default": stub_response({
+                **CANNED_ANALYSIS, "subquestions": [{
+                    "id": "q1", "text": "预测下季度运量并据此优化车辆配置", "depends_on": [],
+                }],
+            }, fenced=True),
             "data_preparation.default": stub_response(CANNED_PREPARATION),
             # 方案阶段（H3）：三路 Proposer 并行 + 一次归约 + 一次规范化（假设表 /
             # 符号表）；default 只在无监督者的装配里被消费，本会话有监督者，留着

@@ -113,6 +113,7 @@ def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
             attempt=int(payload["attempt"]),
             status=StepStatus.RUNNING,
             started_at=event.created_at,
+            lane_order=list(payload.get("lane_order", [])),
         )
     )
 
@@ -122,9 +123,21 @@ def _on_artifact_produced(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     step.artifacts.append(ArtifactRef.from_dict(event.payload["artifact"]))
 
 
+def _on_lane_event(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
+    payload = event.payload
+    step = _require_step(snapshot, payload["step_id"])
+    pending = next((key for key in step.lane_order if key not in step.lanes), None)
+    if pending is None or step.status is not StepStatus.RUNNING or payload["lane_id"] != pending:
+        raise ReduceError("lane event outside the active step or dependency order")
+    if event.event_type is EventType.LANE_SUCCEEDED:
+        step.lanes[pending] = dict(payload["result"])
+
+
 def _on_step_succeeded(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     payload = event.payload
     step = _require_step(snapshot, payload["step_id"])
+    if step.lane_order and set(step.lanes) != set(step.lane_order):
+        raise ReduceError("stage completed before all lanes succeeded")
     step.status = StepStatus.SUCCEEDED
     step.ended_at = event.created_at
     step.outputs = dict(payload.get("outputs") or {})
@@ -353,6 +366,10 @@ def _on_run_resumed(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
 
 def _on_run_cancelled(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     snapshot.cancel_requested = True
+    for step in snapshot.steps:
+        if step.lane_order and step.status is StepStatus.RUNNING:
+            step.status = StepStatus.CANCELLED
+            step.ended_at = event.created_at
 
 
 def _on_run_retried(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
@@ -361,6 +378,7 @@ def _on_run_retried(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     snapshot.state = target
     snapshot.failure = None
     snapshot.cancel_requested = False
+    _discard_from(snapshot, target)
     # retry 语义是"重新执行该状态"：即使其最近一次步骤已 SUCCEEDED（审批拒绝重做），
     # 下一次 advance 也必须重跑而不是顺延到下一阶段。
     snapshot.force_rerun = True
@@ -440,6 +458,8 @@ _HANDLERS = {
     EventType.RUN_CREATED: _on_run_created,
     EventType.STATE_CHANGED: _on_state_changed,
     EventType.STEP_STARTED: _on_step_started,
+    EventType.LANE_STARTED: _on_lane_event,
+    EventType.LANE_SUCCEEDED: _on_lane_event,
     EventType.ARTIFACT_PRODUCED: _on_artifact_produced,
     EventType.STEP_SUCCEEDED: _on_step_succeeded,
     EventType.STEP_FAILED: _on_step_failed,

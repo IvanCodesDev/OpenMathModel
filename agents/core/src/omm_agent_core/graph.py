@@ -4,7 +4,7 @@
 控制流事件序列等价，不比内容）→ 等价证明后切换默认 → 再启用 v2 特性（lane /
 迭代边 / join）。前两步已走完；第三步里迭代边（``iter``，有界回退）、条件边（``cond``，
 自动回退）与闸门上的回退余额（``iteration_budget``）已落在 ``modeling_v2()`` 并成为
-缺省档位（``DEFAULT_GRAPH_MODE``），lane / join / 向前条件分叉仍是后续步。第一步的机件：
+缺省档位（``DEFAULT_GRAPH_MODE``），子问题按依赖顺序汇合，向前条件分叉仍是后续步。第一步的机件：
 
 - ``GraphSpec``：Python DSL 声明的图 + 装配期校验 + D1.5 形状的 JSON 快照；
 - ``Scheduler`` 端口：引擎「接下来跑哪个状态」的唯一决策点。``LinearScheduler``
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from .errors import AgentError, ErrorCode
-from .models import StepStatus, TaskRunSnapshot
+from .models import StepRun, StepStatus, TaskRunSnapshot
 from .states import WORK_SEQUENCE, WORK_STATES, TaskState, next_work_state
 
 NODE_KINDS: tuple[str, ...] = ("agent", "gate", "map", "join", "subgraph")
@@ -45,6 +45,39 @@ def stage_output_schema_id(state: TaskState) -> str:
     契约化时这里与 ``STAGE_OUTPUT_SCHEMA_IDS`` 一并换成正式 id。
     """
     return f"{state.value.lower().replace('_', '-')}.outputs.v1"
+
+
+def question_map() -> dict[str, Any]:
+    return {"id": "lanes", "over": "problem-frame.v1:subquestions",
+            "body": ["experimenting", "validating"], "join": "all-of"}
+
+
+def ordered_questions(raw: Any) -> list[dict[str, Any]]:
+    """Stable topological order; an absent list is valid for historical runs."""
+    if not isinstance(raw, list):
+        raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED, "子问题须为列表")
+    questions: dict[str, dict[str, Any]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED, "子问题须包含 id、text 和 depends_on")
+        key, title, deps = item.get("id"), item.get("text"), item.get("depends_on")
+        if (not isinstance(key, str) or not key.strip() or key in questions
+                or not isinstance(title, str) or not title.strip()
+                or not isinstance(deps, list) or not all(isinstance(x, str) for x in deps)):
+            raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED, f"子问题标识重复或输入无效：{key!r}")
+        questions[key] = item
+    done: set[str] = set()
+    ordered = []
+    while len(done) < len(questions):
+        ready = next((q for k, q in questions.items()
+                      if k not in done and done.issuperset(q["depends_on"])), None)
+        if ready is None:
+            blocked = {k: [d for d in q["depends_on"] if d not in done]
+                       for k, q in questions.items() if k not in done}
+            raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED, f"子问题依赖缺失或成环：{blocked}")
+        ordered.append(ready)
+        done.add(ready["id"])
+    return ordered
 
 
 # ── 图模型（§6.2）───────────────────────────────────────────────────────────
@@ -329,7 +362,7 @@ class GraphSpec:
     version: int
     nodes: tuple[GraphNode, ...]
     edges: tuple[GraphEdge, ...] = ()
-    #: map / join 结构（子问题并行 lane）随 H4 定形，这里只原样透传快照。
+    #: 子问题映射与 all-of 汇合声明；装配时校验，运行时按依赖展开。
     maps: tuple[dict[str, Any], ...] = ()
 
     @property
@@ -493,7 +526,7 @@ class GraphSpec:
                 )
 
         entry = self.entry()
-        forward = {node.id: [] for node in self.nodes}
+        forward: dict[str, list[str]] = {node.id: [] for node in self.nodes}
         for edge in self.edges:
             if edge.kind not in LOOP_EDGE_KINDS:
                 forward[edge.source].append(edge.target)
@@ -546,6 +579,14 @@ class GraphSpec:
                     graph=graph, node_id=node_id, missing=missing,
                 )
             available[node_id] = upstream | set(node.writes)
+
+        if self.maps and (self.maps != (question_map(),)
+                          or "problem_analysis" not in ids
+                          or forward.get("experimenting") != ["validating"]
+                          or "paper_writing" not in forward.get("validating", [])
+                          or stage_output_schema_id(TaskState.PROBLEM_ANALYSIS)
+                          not in nodes_by_id["experimenting"].reads):
+            raise _defect(ErrorCode.GRAPH_ILLEGAL_TRANSITION, "子问题映射须覆盖实验、检验和 all-of 出口")
 
     @staticmethod
     def _topological_order(forward: dict[str, list[str]], graph: str) -> list[str]:
@@ -650,7 +691,7 @@ def modeling_v2() -> GraphSpec:
     条件边 ``validating → experimenting``：验证节点要开 G3 且系统推荐「重做实验」时，图先自动
     回实验（≤ ``MODELING_V2_AUTO_REDO_ITERS`` 轮），轮次用尽（E430）才把 G3 交给人——D2.1
     「E430→G3」。推荐「接受并记录局限」的 G3 照旧直接开门（现有剧本控制流不变）。
-    lane / join 仍是后续步。
+    多子问题的实验与检验按依赖顺序执行，各自完成后才发布阶段版本。
     """
     base = linear_v1()
     edges: list[GraphEdge] = list(base.edges)
@@ -684,7 +725,7 @@ def modeling_v2() -> GraphSpec:
             source="paper_writing", target=producer.value.lower(), kind="cond",
             when=f"outputs.source_repair_target == '{producer.value}'", max_iters=1,
         ))
-    return GraphSpec(id="modeling", version=2, nodes=base.nodes, edges=tuple(edges))
+    return GraphSpec(id="modeling", version=2, nodes=base.nodes, edges=tuple(edges), maps=(question_map(),))
 
 
 # ── 调度器端口（§6.3）───────────────────────────────────────────────────────
@@ -700,7 +741,7 @@ class Scheduler(Protocol):
     def select_target(self, snapshot: TaskRunSnapshot) -> TaskState: ...
 
 
-def _latest_step(snapshot: TaskRunSnapshot, state: TaskState):
+def _latest_step(snapshot: TaskRunSnapshot, state: TaskState) -> StepRun | None:
     for step in reversed(snapshot.steps):
         if step.state is state:
             return step
@@ -748,6 +789,43 @@ class GraphScheduler:
                     graph=spec.workflow_version, node_id=node.id,
                 )
         self.spec = spec
+
+    def runtime_inputs(self, snapshot: TaskRunSnapshot, state: TaskState) -> list[dict[str, Any]]:
+        if not self.spec.maps:
+            return []
+        node = self.spec.node_for_state(state)
+        assert node is not None
+        available = {schema for producer in self.spec.nodes
+                     if isinstance(snapshot.outputs.get(producer.state.value), dict)
+                     for schema in producer.writes}
+        missing = [schema for schema in node.reads if schema not in available]
+        if missing:
+            raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED,
+                          f"{node.id} 缺少本轮上游产出：{', '.join(missing)}", missing=missing)
+        analysis = snapshot.outputs.get(TaskState.PROBLEM_ANALYSIS.value, {})
+        questions = ordered_questions(analysis.get("subquestions", []))
+        for source in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+            if stage_output_schema_id(source) not in node.reads:
+                continue
+            data = snapshot.outputs.get(source.value, {})
+            producer = _latest_step(snapshot, source)
+            if "lane_outputs" not in data and not (producer and producer.lane_order):
+                continue
+            expected = {q["id"] for q in questions}
+            parts, workspaces = data.get("lane_outputs"), data.get("lane_workspaces")
+            if (not expected or not isinstance(parts, dict) or set(parts) != expected
+                    or not all(isinstance(value, dict) for value in parts.values())
+                    or not isinstance(workspaces, dict) or set(workspaces) != expected
+                    or not all(isinstance(value, str) and value for value in workspaces.values())):
+                raise _defect(ErrorCode.GRAPH_READS_UNSATISFIED,
+                              f"{node.id} 缺少 {source.value} 的完整分支产出")
+        if len(questions) < 2 or state not in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+            return []
+        if state is TaskState.VALIDATING:
+            experiment = snapshot.outputs[TaskState.EXPERIMENTING.value]
+            if "lane_outputs" not in experiment:
+                return []  # Historical whole-problem experiment, validated as it was produced.
+        return questions
 
     def auto_iteration(
         self,

@@ -5320,6 +5320,66 @@
         "title": "SourceStage1",
         "type": "string"
       },
+      "StageOutputVersion": {
+        "properties": {
+          "content": {
+            "additionalProperties": true,
+            "title": "Content",
+            "type": "object"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "lane_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Id"
+          },
+          "node": {
+            "title": "Node",
+            "type": "string"
+          },
+          "problem_frame": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProblemFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "node",
+          "version",
+          "content_hash",
+          "schema_id",
+          "content"
+        ],
+        "title": "StageOutputVersion",
+        "type": "object"
+      },
       "StageOutputs": {
         "description": "六类页面正文投影的聚合响应：GET /v1/task-runs/{run_id}/stage-outputs。\n\n每个字段是对应阶段（PROBLEM_ANALYSIS/DATA_PREPARATION/MODEL_PLANNING/\nEXPERIMENTING+VALIDATING/PAPER_WRITING）真实节点的最新成功输出投影；阶段\n尚未成功完成时对应字段为 null（不是 404——运行本身存在，只是该阶段的正文\n还没有）。delivery_manifest 在运行尚无任何可交付内容时也为 null。",
         "properties": {
@@ -6259,6 +6319,7 @@
           "run.log",
           "step.started",
           "step.succeeded",
+          "stage.output.updated",
           "step.failed",
           "approval.requested",
           "approval.resolved",
@@ -9628,6 +9689,84 @@
           }
         },
         "summary": "Get Stage Outputs",
+        "tags": [
+          "stage-outputs"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/{node}": {
+      "get": {
+        "operationId": "get_stage_output_version_api_v1_task_runs__run_id__stage_outputs__node__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "title": "Node",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lane_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lane Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageOutputVersion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Stage Output Version",
         "tags": [
           "stage-outputs"
         ]

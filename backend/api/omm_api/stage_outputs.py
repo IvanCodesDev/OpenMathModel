@@ -22,6 +22,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from omm_agent_core import WORK_SEQUENCE
 from omm_agent_skills.figures import figure_inventory
 from omm_contracts import (
     ApprovalDecisionType,
@@ -69,10 +70,14 @@ def superseded_step_ids(steps: Iterable[StepRunRow]) -> set[str]:
 
 
 def current_pass_artifacts(
-    artifact_rows: Iterable[ArtifactRow], steps: Iterable[StepRunRow]
+    artifact_rows: Iterable[ArtifactRow], steps: Iterable[StepRunRow], stages: dict[str, StageState] | None = None
 ) -> list[ArtifactRow]:
     """过滤掉被后一趟替换的产物（见 :func:`superseded_step_ids`）。"""
-    superseded = superseded_step_ids(steps)
+    step_list = list(steps)
+    superseded = superseded_step_ids(step_list)
+    if stages is not None:
+        superseded.update(step.id for step in step_list
+                          if step.node in stages and stages[step.node].step_id != step.id)
     return [row for row in artifact_rows if (row.producer_step or "") not in superseded]
 
 _PROBLEM_ANALYSIS = "PROBLEM_ANALYSIS"
@@ -127,6 +132,17 @@ def _dt(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def invalidated_stages(event_type: str, payload: dict) -> tuple[str, ...]:
+    if event_type in ("RUN_REDO", "RUN_RETRIED"):
+        target = payload.get("target_state")
+    elif event_type == "REVIEW_RESOLVED" and payload.get("approved") and payload.get("rerun"):
+        target = payload.get("resume_state")
+    else:
+        return ()
+    order = tuple(state.value for state in WORK_SEQUENCE)
+    return order[order.index(target):] if target in order else ()
+
+
 def replay_stage_outputs(
     session: Session, run_id: str
 ) -> tuple[dict[str, StageState], dict[str, str]]:
@@ -141,11 +157,17 @@ def replay_stage_outputs(
     stages: dict[str, StageState] = {}
     for row in rows:
         payload = row.payload or {}
+        for node in invalidated_stages(row.event_type, payload):
+            state = stages.setdefault(node, StageState())
+            state.outputs, state.at, state.step_id = {}, _dt(row.created_at), None
         if row.event_type == "STEP_STARTED":
             step_id = payload.get("step_id")
             node = payload.get("state")
             if step_id is not None and node is not None:
                 step_nodes[str(step_id)] = str(node)
+                if payload.get("lane_order"):
+                    stage = stages.setdefault(str(node), StageState())
+                    stage.outputs, stage.at, stage.step_id = {}, _dt(row.created_at), None
             continue
         if row.event_type == "STEP_SUCCEEDED":
             step_id = str(payload.get("step_id"))
@@ -176,6 +198,8 @@ def overlay_stage_output_rows(
     ).scalars()
     for row in rows:
         state = stages.setdefault(row.node, StageState())
+        if state.at is not None and state.step_id is None:
+            continue  # Historical databases may still mark a withdrawn version current.
         state.outputs = dict(row.content or {})
         state.at = as_utc(row.created_at)
         state.count = max(state.count, int(row.version))
@@ -189,7 +213,7 @@ def _strs(values: Any) -> list[str]:
     return [str(v) for v in values]
 
 
-def _problem_frame(run_id: str, state: Optional[StageState]) -> Optional[ProblemFrame]:
+def problem_frame(run_id: str, state: Optional[StageState]) -> Optional[ProblemFrame]:
     """读题正文投影（problem-frame.v1，H1）。
 
     门槛=objectives 在场（prompt v5 起 required；只有 title 的远古输出投影为
@@ -1541,7 +1565,7 @@ def build_stage_outputs(
             .where(ArtifactRow.run_id == run.id)
             .order_by(ArtifactRow.created_at.asc(), ArtifactRow.id.asc())
         ).scalars(),
-        steps,
+        steps, stages,
     )
 
     # G1 决策台账进方案投影：审批行是决策的持久事实（resolution 由动作层落库）
@@ -1573,7 +1597,7 @@ def build_stage_outputs(
 
     return StageOutputs(
         run_id=run.id,
-        problem_frame=_problem_frame(run.id, stages.get(_PROBLEM_ANALYSIS)),
+        problem_frame=problem_frame(run.id, stages.get(_PROBLEM_ANALYSIS)),
         dataset_profile=_dataset_profile(
             run.id,
             stages.get(_DATA_PREPARATION),
