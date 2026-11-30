@@ -66,6 +66,7 @@ export interface ChatIntakeState {
 }
 
 export interface ChatMeta {
+  agent_trace?: ConversationTraceRow[];
   endpoint?: string;
   host?: string;
   model?: string;
@@ -161,6 +162,7 @@ export interface StartChatTurnBody {
   route?: string;
   endpoint_id?: string;
   route_question?: string;
+  web_search?: boolean;
   route_context?: string;
   route_state?: { difficulty: number; endpoint_id?: string; turns: number };
   images?: unknown[];

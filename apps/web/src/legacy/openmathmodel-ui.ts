@@ -36,7 +36,8 @@ import {
   resetComposerReferences,
   restorePendingTaskReferences,
 } from "../integration/composer-references";
-import { loadConversationLog } from "../tasks/conversation-log";
+import { loadConversationLog, visibleReplyTrace } from "../tasks/conversation-log";
+import { showWebTrace } from "../integration/stream-item";
 import { PAPER_EXPORT_CHOICES, exportPaper as exportPaperDocument } from "../integration/paper-export";
 import {
   endpointHost,
@@ -84,7 +85,10 @@ import {
   syncPrivacyGatesOnce,
 } from "../preferences/privacy-preferences";
 import { mountModelingWorkspace } from "../integration/modeling-workspace-controller";
-import { syncPaperOutlineFromEditor } from "../integration/stage-content";
+import { EditorSync, isProjectEditor, serializeEditor } from "../integration/editor-sync";
+import { autoSaveEnabled } from "../preferences/task-preferences";
+import { saveHistoryEnabled } from "../preferences/privacy-preferences";
+import { restoreStageManuscript, stopPaperStream, syncPaperOutlineFromEditor } from "../integration/stage-content";
 import { demoMode } from "../integration/demo-mode";
 import { guardRunBoundRoute } from "../integration/auth-guard";
 import { mountSidebarSearch } from "../integration/sidebar-search";
@@ -379,19 +383,23 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     </div>`;
   }
 
-  function composer(placeholder, compact = false) {
+  function composer(compact = false) {
     const options = composerModelOptions();
     let savedModel = "auto";
     try { savedModel = localStorage.getItem("openmathmodelSelectedModel") || "auto"; } catch {}
     const selected = options.find(option => option.id === savedModel) || options[0];
     return `<div class="composer ${compact ? "chat-composer" : ""}">
-      <div class="composer-input-row"><textarea aria-label="任务描述" placeholder="${placeholder}"></textarea></div>
+      <div class="composer-input-row"><textarea aria-label="任务描述"></textarea></div>
       <div class="composer-tools">
         <input class="file-input" type="file" multiple hidden>
         <div class="composer-tool-group">
-          <button class="tool-button icon-tool" data-action="attach" title="添加文件（也可直接拖入或粘贴）">${icon("plus")}</button>
-          <button class="tool-button" data-action="reference">${icon("at")}<span class="tool-label">添加上下文</span></button>
-          <button class="tool-button" data-action="mode">${icon("circles-three-plus")}<span class="tool-label">${t(currentChatMode().label)}</span>${icon("caret-down")}</button>
+          <button class="tool-button icon-tool" data-action="attach" aria-label="${t("添加文件")}" title="添加文件（也可直接拖入或粘贴）">${icon("plus")}</button>
+          <label class="tool-button icon-tool web-search-option" title="${t("联网搜索")}">
+            <input type="checkbox" data-web-search aria-label="${t("联网搜索")}">
+            ${icon("globe")}
+          </label>
+          <button class="tool-button" data-action="reference" title="${t("添加上下文")}">${icon("at")}<span class="tool-label">添加上下文</span></button>
+          <button class="tool-button" data-action="mode" title="${t("对话模式")}">${icon("circles-three-plus")}<span class="tool-label">${t(currentChatMode().label)}</span>${icon("caret-down")}</button>
         </div>
         <div class="composer-model-picker" data-model-picker>
           <button type="button" class="composer-model" data-action="model-picker" aria-haspopup="listbox" aria-expanded="false" title="选择模型">
@@ -420,7 +428,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
             <button data-task-type="论文优化">${icon("file-text")} 论文优化</button>
             <button data-task-type="模型比较">${icon("arrows-left-right")} 模型比较</button>
           </div>
-          ${composer("描述任务，/ 快速调用，@ 添加上下文")}
+          ${composer()}
           <p class="muted" data-task-start-status role="status" hidden></p>
         </div>
         <p class="composer-note">AI 可能会出错，请核查关键结论、代码与引用。</p>
@@ -538,7 +546,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         ${demo ? attachments : ""}
         <button class="focused-stage-cta" type="button"${demo ? ` data-go="${stage.next}"` : ""} data-agent-cta${demo ? "" : " hidden"}>${demo ? stage.button : ""}</button>
       </div>
-      ${composer("继续描述任务，/ 快速调用，@ 添加上下文", true)}
+      ${composer(true)}
     </section>`;
   }
 
@@ -547,24 +555,12 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     return `<div class="focused-workspace-tabs" role="tablist">${tabs.map(([key, label, iconName, hidden]) => `<button type="button" class="${key === activeTab ? "active" : ""}" data-workspace-tab="${key}" role="tab" aria-selected="${key === activeTab}"${hidden ? " hidden" : ""}>${icon(iconName)}<span>${label}</span></button>`).join("")}</div>`;
   }
 
-  /**
-   * 手机档两栏放不下，改成一次只显示一侧。控件常驻 DOM，靠 CSS 在桌面端隐藏，
-   * 这样切换视口宽度时不需要重新渲染页面。
-   */
-  function modelingPaneSwitch() {
-    return `<div class="modeling-pane-switch" role="tablist" aria-label="切换 Agent 对话与工作区">
-      <button type="button" data-modeling-pane="agent" role="tab" aria-selected="false">Agent 对话</button>
-      <button type="button" class="active" data-modeling-pane="stage" role="tab" aria-selected="true">工作区</button>
-    </div>`;
-  }
-
   // 五个阶段一律走聚焦工作台；旧的非聚焦分支已随合并工作台（ADR-0009）退役。
   function modelingShell(content, active) {
     return `<div class="modeling-shell modeling-clone-shell" data-modeling-shell data-focused-stage="${active}" data-workspace-page="${active}">
       ${focusedModelingHeader(active)}
-      <div class="focused-modeling-split" data-modeling-split data-mobile-pane="stage">
-        ${modelingPaneSwitch()}
-        <aside class="focused-agent-pane">${focusedAgentPane(active)}</aside>
+      <div class="focused-modeling-split" data-modeling-split>
+        <div class="focused-agent-pane">${focusedAgentPane(active)}</div>
         <div class="modeling-resizer focused-modeling-resizer" data-modeling-resizer role="separator" aria-label="调整 Agent 与建模内容的宽度" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="58" aria-valuenow="27" tabindex="0"></div>
         <main class="focused-stage-pane" data-stage-view>${content}</main>
       </div>
@@ -627,7 +623,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
               <button type="button" class="running-live-cta" data-agent-cta data-live-only>Agent 正在执行</button>
             </div>
           </div>
-          ${composer("继续描述任务，/ 快速调用，@ 添加上下文", true)}
+          ${composer(true)}
         </section>
       </section>`, "chat");
   }
@@ -1875,6 +1871,8 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     $$(".workspace-stage", host).forEach(pane => { pane.hidden = pane.dataset.stagePane !== stageKey; });
     const shell = host.closest("[data-modeling-shell]");
     if (shell) {
+      const mobileScroll = host.closest(".focused-agent-scroll");
+      if (mobileScroll && shell.dataset.focusedStage !== stageKey) mobileScroll.scrollTop = 0;
       shell.dataset.focusedStage = stageKey;
       shell.dataset.workspacePage = stageKey;
       const stagePane = $(".focused-stage-pane", shell);
@@ -1959,6 +1957,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     backdrop.onclick = event => { if (event.target === backdrop) backdrop.remove(); };
     $("[data-modal-confirm]", backdrop).onclick = () => { onConfirm?.(backdrop); backdrop.remove(); };
     $("input,textarea", backdrop)?.focus();
+    return backdrop;
   }
 
   function settingsToggle(name, label, description, checked = true) {
@@ -3173,13 +3172,13 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   /**
    * 重建一条追问回复块（历史记录恢复 / 后台完成补录共用）。
    * 有轨迹的历史回复重建过程区（旧记录没有轨迹字段则保持纯文本形态）；
-   * 行内耗时用落盘的最终值，不再走秒。已撤下的样板行（RETIRED_TRACE_TITLES）
+   * 行内耗时用落盘的最终值，不再走秒。已撤下的样板行
    * 与折叠头（用户要求）不再重建。
    */
   function appendRestoredReply(scroll, entry) {
     const replyBlock = document.createElement("div");
     replyBlock.className = "assistant-block follow-up-reply";
-    const traceRows = (entry.trace ?? []).filter(row => !RETIRED_TRACE_TITLES.has(row.title));
+    const traceRows = visibleReplyTrace(entry.trace ?? []);
     const traceMarkup = traceRows.length ? `<div class="agent-stream reply-trace"></div>` : "";
     replyBlock.innerHTML = `
       <div class="assistant-id">${projectLogo("assistant-logo")}<span>Agent</span></div>
@@ -3189,7 +3188,9 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     if (entry.reasoning) {
       replyBlock.insertBefore(createRestoredThinkingBlock(entry.reasoning), $(".analysis-copy", replyBlock));
     }
-    traceRows.forEach(row => appendReplyTraceRow(replyBlock, {
+    traceRows.forEach(row => row.title === "查阅公开来源"
+      ? showWebTrace($(".reply-trace", replyBlock), row)
+      : appendReplyTraceRow(replyBlock, {
       icon: row.icon,
       title: row.title,
       suffix: row.suffix ?? "",
@@ -3319,7 +3320,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       const proposal = turn === turns[turns.length - 1] ? lastPendingProposal(turn.meta?.actions) : null;
       if (proposal) offerProposalCta(findRestoredTraceRow(replyBlock, entry, actionTraceTitle(proposal)));
     }
-    scroll.scrollTop = scroll.scrollHeight;
+    if (!scroll.querySelector(":scope > [data-stage-view]")) scroll.scrollTop = scroll.scrollHeight;
   });
 
   /**
@@ -3327,7 +3328,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
    * 文本：语言切换会把行标题翻成英文，文本对不上。
    */
   function findRestoredTraceRow(replyBlock, entry, title) {
-    const rows = (entry.trace ?? []).filter(row => !RETIRED_TRACE_TITLES.has(row.title));
+    const rows = visibleReplyTrace(entry.trace ?? []);
     const index = rows.map(row => row.title).lastIndexOf(title);
     if (index < 0) return null;
     return replyBlock.querySelectorAll(".reply-trace .stream-item")[index] ?? null;
@@ -3338,6 +3339,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     // 是 .focused-agent-scroll。此前只认前者，聚焦页点发送静默无效（消息发不出去）。
     const scroll = $(".chat-scroll") || $(".focused-agent-scroll");
     if (!scroll) return;
+    composer?.setAttribute("data-awaiting-reply", "");
     // 随消息发送的附件（ADR-0010 批次三）与「添加上下文」引用：
     // 气泡下方以纸夹/@ 徽标如实展示。
     const store = composer ? attachmentsOf(composer) : undefined;
@@ -3362,7 +3364,9 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         <div class="analysis-copy"><p class="thinking-plain"><span class="thinking-label thinking-shimmer">${t("思考中…")}</span></p></div>
       </div>`);
     scroll.scrollTo({ top: scroll.scrollHeight, behavior: "smooth" });
-    void streamAssistantReply(text, replyId, scroll, { attachments: store });
+    void streamAssistantReply(text, replyId, scroll, {
+      attachments: store, webSearch: !!composer?.querySelector("[data-web-search]:checked"),
+    });
   }
 
   /**
@@ -3433,21 +3437,8 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   }
 
   /**
-   * 已撤下的轨迹样板行（用户要求）：每轮内容雷同、无增量信息的固定标题。
-   * 新回复不再生成；旧对话记录里已落盘的同名行在恢复重建时一并过滤。
-   * 「已暂停（保留部分回复）」同样撤下——这件事现在由正文尾部那句灰字说明
-   * （entryFromTurn 的 note），留着会和它重复。
-   */
-  const RETIRED_TRACE_TITLES = new Set([
-    "已读取任务与对话上下文",
-    "已同步给执行中的智能体",
-    "已生成回复",
-    "已暂停（保留部分回复）",
-  ]);
-
-  /**
    * 回复内的执行过程行：与工作台执行轨迹同构（stream-item 结构与交互），
-   * 只承载**已经发生**的事实（附件解析、Auto 难度路由、运行控制回执），
+   * 只承载**已经发生**的事实（运行控制回执），
    * 出现在思考块与正文之前。标签与后缀分节点写入，便于语言切换逐段翻译。
    * 生成本身不再写行（正文的流式输出就是进度），所以这里不需要走秒与落定：
    * elapsed 由调用方给定文本（历史记录里落盘的最终耗时）。
@@ -3556,6 +3547,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         button.title = t("暂停生成");
         button.setAttribute("aria-label", t("暂停生成"));
       } else {
+        button.closest(".composer")?.removeAttribute("data-awaiting-reply");
         delete button.dataset.mode;
         button.innerHTML = icon("arrow-up");
         button.title = t("发送（Enter）");
@@ -3565,18 +3557,17 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   }
 
   /**
-   * 回复气泡的呈现器：思考块 + 流式 Markdown 正文 + Auto 难度行。
+   * 回复气泡的呈现器：思考块 + 流式 Markdown 正文。
    * 首发（streamAssistantReply）与重进续接（attachAssistantReply）共用同一套，
    * 半截续上的回复与从头看着生成的回复长得一样。
    * 对话页不暴露任何接口信息：模型名、实际域名、中转/备用标记都不出现在回复里，
    * 「允许使用第三方中转站」的透明化只体现为设置中心的本机用量记录。
    */
-  function createReplyPresenter(replyBlock, copy, scroll, { traceLog = null } = {}) {
+  function createReplyPresenter(replyBlock, copy, scroll) {
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
     // 流式正文渲染：节流 + 块级增量上屏（stream-render），公式排版随之削峰。
     // 旧写法逐增量整段重建 innerHTML + 全量排版，长回复（尤其多公式）明显卡顿。
     const renderer = createStreamingMarkdownRenderer(copy, { stickTo: scroll });
-    let difficultyShown = false;
     let thinking = null;
     let answerStarted = false;
     // 回复结束后才执行的运行控制回执（ADR-0020）：DOM 上追加在轨迹末尾，轨迹日志里也要排在
@@ -3585,26 +3576,16 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     return {
       tailRows,
       handlers: {
+        onMeta: meta => {
+          const row = meta.agent_trace?.find(entry => entry.title === "查阅公开来源");
+          const host = $(".reply-trace", replyBlock);
+          if (host && row) showWebTrace(host, row);
+        },
         // 行⓪'：服务端在**回复结束后**执行 / 提议的运行控制动作（ADR-0018 / ADR-0020）——
         // 「继续」重试了阶段、「用方案 B」选了选项。回复说完才发生，追加在轨迹末尾，
         // 用户看到的顺序是：回复正文 → 动作回执 → 运行的执行步骤。
         onAction: action => {
           presentRunControlAction(replyBlock, action, { traceLog: tailRows });
-        },
-        onMeta: current => {
-          // 行②：Auto 路由真实发生的难度判定（详情 = 判定理由；继承/短路轮
-          // judged=false 不出现，不制造噪音）。接口域名与模型名一律不落地到回复里。
-          if (!difficultyShown && current.route?.judged && typeof current.route.difficulty === "number") {
-            difficultyShown = true;
-            const row = {
-              icon: "gauge",
-              title: "已判定问题难度",
-              suffix: ` ${current.route.difficulty}/5`,
-              detail: current.route.reason || "",
-            };
-            appendReplyTraceRow(replyBlock, row);
-            traceLog?.push(row);
-          }
         },
         onReasoning: (_piece, full) => {
           const stick = nearBottom();
@@ -3635,7 +3616,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
 
   /** 回复收尾：首发与续接共用。
    *  生成过程本身不再写任何过程行——正文的流式输出与「思考中…」占位已经说明它在跑，
-   *  说完了正文就是证据（同 RETIRED_TRACE_TITLES 那几条样板行的理由）。
+   *  说完了正文就是证据。
    *  唯一的例外是被用户暂停：只收到半截必须讲清楚，在正文尾部补一句灰字，
    *  与刷新后由 entryFromTurn 重建出来的那句完全一致（同一个 .reply-interrupted 形态）。
    *  tailRows 是回复结束后才到的运行控制回执（ADR-0020），接在轨迹末尾，顺序与页面一致。 */
@@ -3646,7 +3627,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         `<p class="muted reply-interrupted">${t("已暂停生成，以上为暂停前已生成的部分。")}</p>`,
       );
     }
-    traceLog.push(...tailRows);
+    traceLog.push(...(meta.agent_trace ?? []).filter(row => row.title === "查阅公开来源"), ...tailRows);
   }
 
   /** 回复失败态的统一收口：暂停安静收尾；不可用且允许移除则整块消失；否则如实说明。
@@ -3684,7 +3665,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     const copy = replyBlock?.querySelector(".analysis-copy");
     if (!replyBlock || !copy) return false;
     const traceLog = [];
-    const presenter = createReplyPresenter(replyBlock, copy, scroll, { traceLog });
+    const presenter = createReplyPresenter(replyBlock, copy, scroll);
     // 暂停键对续接的轮同样生效：让服务端停，不是不看了
     const abortController = new AbortController();
     setComposerGenerating(abortController);
@@ -3736,7 +3717,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       // 视觉直通（ADR-0010）：生效模型具备视觉能力时，托盘位图以原图随消息直发，
       // 跳过分钟级 OCR 并钉住该接口；其余附件照走文本解析通道。
       let passthroughImages = [];
-      let passthroughNames = [];
       let pinEndpointId;
       if (store && store.list().length > 0) {
         let passthroughIds;
@@ -3747,7 +3727,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
           );
           if (effective.modality === "vision") {
             passthroughImages = await encodePassthroughImages(plan.send);
-            passthroughNames = plan.send.map(item => item.file.name);
             pinEndpointId = effective.endpointId;
             passthroughIds = new Set(plan.send.map(item => item.id));
           }
@@ -3755,45 +3734,19 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         attachmentContext = (await collectConversationAttachments(store, passthroughIds)).block;
       }
       const contextBlocks = [referenceBlock, attachmentContext].filter(Boolean).join("\n\n");
-      // ── 执行轨迹：每条回复都由真实过程行组成（与首条 Agent 消息同构）。
-      //    traceLog 收集落定后的行，回复完成后补写到服务端这一轮，恢复时原样重建。
-      //    「已读取任务与对话上下文」「已同步给执行中的智能体」两条样板行已按
-      //    用户要求撤下（每轮内容雷同、无增量信息）；动作本身照常发生。
-      // 行①：附件/引用解析完成并注入上下文（真实动作，解析在上面刚发生）
-      if (attachmentNames.length || references.length) {
-        const contextNames = [...attachmentNames, ...references.map(reference => `@${reference.title}`)];
-        const row = {
-          icon: "paperclip",
-          title: attachmentNames.length ? "已解析并注入附件" : "已添加上下文引用",
-          suffix: ` ×${contextNames.length}`,
-          detail: contextNames.join("\n"),
-        };
-        appendReplyTraceRow(replyBlock, row);
-        traceLog.push(row);
-      }
-      // 行①'：图片原图直通视觉模型（真实动作：这些图跳过 OCR 随消息直发）
-      if (passthroughNames.length) {
-        const row = {
-          icon: "image",
-          title: "原图已直通视觉模型",
-          suffix: ` ×${passthroughNames.length}`,
-          detail: passthroughNames.join("\n"),
-        };
-        appendReplyTraceRow(replyBlock, row);
-        traceLog.push(row);
-      }
       // 绑定真实运行的追问不再由页面先 POST 一条备注：服务端托管轮先经运行控制**计划**
       // （ADR-0018 / ADR-0020）——识别「重试 / 用方案 B / 从数据准备重做」，回复说完才真正
       // 执行，普通补充要求照旧落成备注注入后续节点，页面只负责渲染 action 回执。
-      // 生成本身不写过程行（正文流式输出就是进度）；难度判定行到达时追加，
+      // 生成本身不写过程行（正文流式输出就是进度）；
       // action 回执在回复结束后到达、排在它后面。
-      presenter = createReplyPresenter(replyBlock, copy, scroll, { traceLog });
+      presenter = createReplyPresenter(replyBlock, copy, scroll);
       const { text: reply, meta, turnId: startedTurnId } = await sendConversationTurn(text, {
         ...presenter.handlers,
         onTurnStarted: turn => { turnId = turn.id; },
       }, {
         attachmentContext: contextBlocks,
         openingAnalysis: options.opening === true,
+        webSearch: options.webSearch === true,
         attachmentNames: [...attachmentNames, ...references.map(reference => `@${reference.title}`)],
         ...(passthroughImages.length ? { images: passthroughImages, pinEndpointId } : {}),
         signal: abortController.signal,
@@ -3955,6 +3908,25 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     $('[data-action="toggle-sidebar-drawer"]', host)?.setAttribute("aria-expanded", "false");
   }
 
+  // 复用同一份阶段正文和编辑器，跨断点时保留草稿与所选页签。
+  function syncWorkspaceLayout() {
+    const shell = $(".modeling-clone-shell[data-modeling-shell]");
+    if (!shell) return;
+    const split = $("[data-modeling-split]", shell);
+    const scroll = $(".focused-agent-scroll", split);
+    const stage = $("[data-stage-view]", shell);
+    const header = $(".focused-modeling-topbar", shell);
+    if (matchesViewport(DRAWER_VIEWPORT)) {
+      if (stage.parentElement === scroll) return;
+      scroll.prepend(stage);
+      stage.prepend(header);
+      scroll.scrollTop = 0;
+    } else if (stage.parentElement !== split) {
+      shell.prepend(header);
+      split.append(stage);
+    }
+  }
+
   /**
    * 视口跨过断点时同步侧栏形态：进入 821~1180 自动收成图标栏，回到宽屏还原用户偏好，
    * 离开手机档必须收掉抽屉，否则宽屏会留下一层遮罩挡住页面。
@@ -3982,6 +3954,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     };
     rail.addEventListener("change", sync);
     drawer.addEventListener("change", sync);
+    drawer.addEventListener("change", syncWorkspaceLayout);
   }
 
   // ── 论文编辑器（业主指定实现）：工具栏真实命令、KaTeX 公式、本机草稿、结构检查与导出 ──
@@ -4054,7 +4027,8 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   let paperDirty = false;
   let paperInitialHtml = "";
 
-  function savePaperDraftNow(label = "草稿已保存到本机") {
+  let cloudPaper;
+  function savePaperDraftNow(label = "草稿已保存到本机", manual = true) {
     const page = paperPage();
     if (!page) return;
     // 手动保存（Ctrl+S / 公式弹窗确认）同样是用户编辑动作，补上用户草稿标记
@@ -4062,6 +4036,11 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     clearTimeout(paperAutosaveTimer);
     paperDirty = false;
     // 存储不可用时仅本次会话生效
+    if (cloudPaper) {
+      if (manual || (autoSaveEnabled() && saveHistoryEnabled())) cloudPaper.save(serializeEditor(page), manual);
+      refreshPaperStatus(page);
+      return;
+    }
     writeUserPaperDraft(page.innerHTML);
     const now = new Date();
     const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -4076,23 +4055,27 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     page.dataset.userEdited = "true";
     // 逐键只改状态文案，字数与落盘放进防抖回调，避免每击键读一次 innerText
     paperDirty = true;
+    stopPaperStream(page);
     const state = $("[data-editor-savestate]");
     if (state) state.textContent = "正在编辑…";
     clearTimeout(paperAutosaveTimer);
-    paperAutosaveTimer = window.setTimeout(() => savePaperDraftNow(), 700);
+    paperAutosaveTimer = window.setTimeout(() => savePaperDraftNow(undefined, false), 700);
   }
 
   function resetPaperDraft() {
     const page = paperPage();
     if (!page || !paperInitialHtml) return;
-    modal("恢复初始正文", "<p>将丢弃本机草稿，恢复到本次打开时的初始正文。确认继续？</p>", () => {
+    modal("恢复初始正文", cloudPaper ? "<p>将清除项目编辑草稿，恢复阶段正文。其他设备重新打开后也会看到此次更新。</p>" : "<p>将丢弃本机草稿，恢复到本次打开时的初始正文。确认继续？</p>", () => {
+      clearTimeout(paperAutosaveTimer);
       page.innerHTML = paperInitialHtml;
       // 用户草稿标记与已填充版本号一并复位：真实运行的下一次刷新会重新灌入
       // Agent 定稿；不清标记的话，被丢弃的草稿会继续挡住真实正文回来。
       delete page.dataset.userEdited;
       delete page.dataset.stageDraftVersion;
-      clearPaperDraft();
+      if (cloudPaper) cloudPaper.save(null, true);
+      else clearPaperDraft();
       paperDirty = false;
+      restoreStageManuscript(page);
       renderFormulas(page);
       refreshPaperStatus(page, "已恢复初始正文");
       toast("已恢复初始正文");
@@ -4217,9 +4200,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     if (result === "duplicate") toast("该来源已在引用列表中");
     else if (result === "full") toast("最多引用 4 份资料，先移除一份再添加");
     else toast("已引用到输入框，直接输入修改要求即可");
-    // 手机档此刻可能停在工作区一侧：切回 Agent 对话，让引用与输入框可见
-    const agentPaneSwitch = $('[data-modeling-pane="agent"]');
-    if (agentPaneSwitch && composerNode.offsetParent === null) agentPaneSwitch.click();
     textarea.focus();
   }
 
@@ -4293,7 +4273,35 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     paperInitialHtml = page.innerHTML;
 
     // 本机草稿：刷新或换页后不丢内容；只恢复本项目里用户亲手编辑过的正文
-    const saved = readUserPaperDraft();
+    cloudPaper = undefined;
+    if (isProjectEditor()) {
+      const saveButton = $('[data-action="paper-save-now"]');
+      if (saveButton) saveButton.title = "立即同步项目草稿 (Ctrl+S)";
+      const resetButton = $('[data-action="paper-reset-draft"]');
+      if (resetButton) resetButton.title = "清除项目草稿并恢复阶段正文";
+      cloudPaper = new EditorSync(page, paperInitialHtml,
+        message => refreshPaperStatus(page, message),
+        () => {
+          stopPaperStream(page);
+          if (!page.dataset.userEdited) restoreStageManuscript(page);
+          renderFormulas(page);
+          syncPaperOutlineFromEditor();
+          refreshPaperStatus(page);
+        },
+        (revision, excerpts, choose) => {
+          const dialog = modal("项目草稿版本冲突",
+            `<p>云端已有版本 ${revision}，本页的编辑仍保留。请选择要使用的正文。</p>
+            <p><label><input type="radio" name="draft-choice" value="local" checked>保留本页编辑并同步</label><small data-draft-excerpt="local"></small></p>
+            <p><label><input type="radio" name="draft-choice" value="remote">采用云端版本</label><small data-draft-excerpt="remote"></small></p>`,
+            box => choose(box.querySelector('[name="draft-choice"]:checked').value));
+          for (const side of ["local", "remote"]) dialog.querySelector(`[data-draft-excerpt="${side}"]`).textContent = excerpts[side];
+          dialog.querySelector("[data-modal-cancel]").onclick = () => { choose("later"); dialog.remove(); };
+          dialog.onclick = event => { if (event.target === dialog) { choose("later"); dialog.remove(); } };
+        });
+      page.dataset.projectDraft = "true";
+      void cloudPaper.start();
+    }
+    const saved = cloudPaper ? null : readUserPaperDraft();
     if (saved && saved.html !== page.innerHTML) {
       page.innerHTML = saved.html;
       page.dataset.userEdited = "true";
@@ -4333,9 +4341,9 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     });
 
     // 关页/切走前兜底落盘，防止 700ms 防抖窗口内丢稿
-    window.addEventListener("beforeunload", () => { if (paperDirty) savePaperDraftNow(); });
+    window.addEventListener("beforeunload", () => { if (paperDirty) savePaperDraftNow(undefined, false); });
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden" && paperDirty) savePaperDraftNow();
+      if (document.visibilityState === "hidden" && paperDirty) savePaperDraftNow(undefined, false);
     });
 
     $$("[data-editor-menu]").forEach(button => button.addEventListener("click", () => {
@@ -4420,6 +4428,12 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
 
   function bindCommon(screen) {
     bindResponsiveShell();
+    const composerNode = $(".composer");
+    const textarea = composerNode?.querySelector("textarea");
+    // Enter 保留焦点。等用户再次点击或输入时再展开，继续写下一条。
+    for (const eventName of ["focus", "pointerdown", "input"]) {
+      textarea?.addEventListener(eventName, () => composerNode.removeAttribute("data-awaiting-reply"));
+    }
     document.addEventListener("click", event => {
       if (!event.target.closest("[data-model-picker]")) {
         $$("[data-model-picker].open").forEach(picker => {
@@ -4432,20 +4446,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       if (codeTab) { switchMethodLanguage(codeTab.dataset.codeLang); return; }
       const goButton = event.target.closest("[data-go]");
       if (goButton) { go(goButton.dataset.go); return; }
-      const paneButton = event.target.closest("[data-modeling-pane]");
-      if (paneButton) {
-        const split = paneButton.closest("[data-modeling-split]");
-        if (!split) return;
-        split.dataset.mobilePane = paneButton.dataset.modelingPane;
-        $$("[data-modeling-pane]", split).forEach(button => {
-          const on = button === paneButton;
-          button.classList.toggle("active", on);
-          button.setAttribute("aria-selected", String(on));
-        });
-        // 图表按容器宽度绘制，从隐藏态切回来必须重算一次。
-        requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
-        return;
-      }
       const action = event.target.closest("[data-action]")?.dataset.action;
       if (!action) return;
       const target = event.target.closest("[data-action]");
@@ -5357,6 +5357,7 @@ export function activateScreen(screen: ScreenId): void {
   // 这里在 useLayoutEffect 里同步执行，浏览器还没绘制，用户看不到残页。
   guardRunBoundRoute(screen);
   document.body.dataset.screen = screen;
+  syncWorkspaceLayout();
   bindCommon(screen);
   bindScreen(screen);
   initModelingResizer();

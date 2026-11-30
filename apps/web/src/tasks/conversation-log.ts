@@ -25,6 +25,66 @@ export interface ConversationTraceRow {
   detail?: string;
   /** 已落定的耗时文本（如 "12.3s"）；恢复时直接展示，不再走秒。 */
   elapsed?: string;
+  elapsed_ms?: number;
+  narration?: string;
+  web_sources?: WebSource[];
+}
+
+export interface WebSource {
+  title: string;
+  url: string;
+  kind: "page" | "snippet";
+  accessed: string;
+  published?: string;
+  excerpt: string;
+}
+
+// 兼容旧版写入服务端和本机的内部事件。路由、评分、上下文装配仍在后台执行。
+const INTERNAL_TRACE_TITLES = new Set([
+  "接待判定", "已判定问题难度", "分析请求", "选择对话工具", "选择回答方式",
+  "工具调度未通过校验", "结束工具调用", "已读取任务与对话上下文", "已同步给执行中的智能体",
+  "已生成回复", "已暂停（保留部分回复）", "已解析并注入附件", "已添加上下文引用", "原图已直通视觉模型",
+]);
+
+const KNOWLEDGE_ACTIVITY = new Set(["检索知识库", "阅读知识卡片", "读取知识卡片"]);
+
+/** 首页直播、续接、历史与工作台旧回复统一在这里归并，服务端的完整工具观测仍可供答复引用。 */
+export function visibleReplyTrace(rows: ConversationTraceRow[]): ConversationTraceRow[] {
+  const visible: ConversationTraceRow[] = [];
+  for (const row of rows) {
+    if (typeof row?.title !== "string") continue;
+    const title = row.title.split("·", 1)[0].trim();
+    if (INTERNAL_TRACE_TITLES.has(title) || title === "查询当前时间" || title === "计算失败") continue;
+    // 单步四则运算与时钟查询直接体现在回答；作为核对资料的一步，计算也归入最终答案。
+    if (title === "计算" && (visible.length || !row.suffix || /^\s*[+-]?[\d.]+\s*[+*/-]\s*[+-]?[\d.]+\s*$/.test(row.suffix))) continue;
+    if (row.narration === "匹配内容仅见于本轮输入。") continue;
+    const previous = visible.at(-1);
+    const sourceLookup = title === "查找对话记录" && row.detail?.includes(" · 摘录第 ") && !row.detail.startsWith("用户 · ");
+    // 附件已在本轮取得时，等查找结果能定位来源才补明细，避免在途的通用检索行闪现。
+    if (previous?.title === "核对附件" && title === "查找对话记录" && row.elapsed_ms === undefined && !row.detail) continue;
+    const displayTitle = KNOWLEDGE_ACTIVITY.has(title) ? "查阅知识库"
+      : sourceLookup ? "核对附件" : row.title;
+    const grouped = displayTitle === "核对附件" || displayTitle === "查阅知识库" || displayTitle === "查找对话记录";
+    if (grouped && previous?.title === displayTitle) {
+      if (sourceLookup && row.detail) {
+        const hits = row.detail.split("\n");
+        const names = new Set(hits.map(line => line.split(" · 摘录第 ")[0]));
+        const kept = (previous.detail || "").split("\n").filter(line =>
+          line && !(line.includes(" · 摘录开头 · ") && names.has(line.split(" · 摘录开头 · ")[0])));
+        previous.detail = [...new Set([...kept, ...hits])].join("\n");
+      } else {
+        previous.detail = [...new Set([previous.detail, row.detail].filter(Boolean))].join("\n\n");
+      }
+      if (row.elapsed_ms !== undefined) previous.elapsed_ms = (previous.elapsed_ms ?? 0) + row.elapsed_ms;
+      if (displayTitle !== "核对附件" && row.suffix && row.suffix !== previous.suffix) delete previous.suffix;
+      delete previous.narration;
+    } else {
+      const result = { ...row, title: displayTitle, ...(sourceLookup ? { suffix: "", narration: "" } : {}) };
+      if (result.elapsed && /^(?:<\s*)?0(?:\.\d+)?s$/.test(result.elapsed)) delete result.elapsed;
+      visible.push(result);
+    }
+  }
+  return visible;
 }
 
 export interface ConversationLogEntry {
@@ -67,12 +127,24 @@ export function sanitizeTrace(value: unknown): ConversationTraceRow[] {
   for (const item of value.slice(0, MAX_TRACE_ROWS)) {
     const row = item as Partial<ConversationTraceRow>;
     if (typeof row?.icon !== "string" || typeof row?.title !== "string" || !row.title) continue;
+    const sources = Array.isArray(row.web_sources) ? row.web_sources.slice(0, 2).flatMap(source => {
+      if (!source || (source.kind !== "page" && source.kind !== "snippet")
+        || typeof source.url !== "string" || !/^https?:\/\//i.test(source.url)
+        || typeof source.title !== "string" || typeof source.excerpt !== "string") return [];
+      return [{ kind: source.kind, url: source.url.slice(0, 2048), title: source.title.slice(0, 200),
+        excerpt: source.excerpt.slice(0, 400), accessed: typeof source.accessed === "string" ? source.accessed.slice(0, 64) : "",
+        published: typeof source.published === "string" ? source.published.slice(0, 64) : "" }];
+    }) : [];
     rows.push({
+      ...(sources.length ? { web_sources: sources } : {}),
       icon: row.icon.slice(0, 40),
       title: row.title.slice(0, 120),
       ...(typeof row.suffix === "string" && row.suffix ? { suffix: row.suffix.slice(0, 40) } : {}),
       ...(typeof row.detail === "string" && row.detail ? { detail: row.detail.slice(0, MAX_TRACE_FIELD_CHARS) } : {}),
       ...(typeof row.elapsed === "string" && row.elapsed ? { elapsed: row.elapsed.slice(0, 20) } : {}),
+      ...(typeof row.elapsed_ms === "number" && Number.isFinite(row.elapsed_ms) && row.elapsed_ms >= 0
+        ? { elapsed_ms: row.elapsed_ms } : {}),
+      ...(typeof row.narration === "string" && row.narration ? { narration: row.narration.slice(0, MAX_TRACE_FIELD_CHARS) } : {}),
     });
   }
   return rows;

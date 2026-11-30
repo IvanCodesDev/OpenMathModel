@@ -1,3 +1,9 @@
+import { attachRowDetail, createStreamItem, formatElapsed, markActivity, wireExpandable, type ActivityKind } from "./stream-item";
+import { artifactDownloadUrl } from "./paper-figures";
+import { renderWebSources } from "./stream-item";
+import type { WebSource } from "../tasks/conversation-log";
+import { ACCEPT_ATTRIBUTE } from "../attachments/formats";
+import { uploadSupplement } from "../attachments/upload";
 import { TERMINAL_TASK_RUN_STATUSES, type ModelingWorkspaceView } from "@openmathmodel/contracts";
 import { mountComposerAttachments } from "../attachments/composer-attachments";
 import { invalidateMe } from "../auth/api";
@@ -6,6 +12,7 @@ import { configureConversation, hydrateConversation } from "./agent-chat";
 import { redirectToLogin } from "./auth-guard";
 import {
   applyChosenOption,
+  decisionHeading,
   REJECT_OPTION_ID,
   shouldOfferOptions,
   type ChosenApprovalOption,
@@ -153,16 +160,6 @@ function parseIso(value: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** 耗时展示：10 秒内一位小数，一分钟内整秒，更长用分+秒。 */
-function formatElapsed(ms: number): string {
-  const clamped = Math.max(0, ms);
-  if (clamped < 10_000) return `${(clamped / 1000).toFixed(1)}s`;
-  if (clamped < 60_000) return `${Math.round(clamped / 1000)}s`;
-  const minutes = Math.floor(clamped / 60_000);
-  const seconds = Math.round((clamped % 60_000) / 1000);
-  return `${minutes}m ${seconds}s`;
-}
-
 function renderStatus(root: HTMLElement, screen: ScreenId, view: ModelingWorkspaceView): void {
   root.dataset.runId = view.run_id;
   root.dataset.projectId = view.project_id;
@@ -301,6 +298,13 @@ function formatStageOutputs(node: string, outputs: Record<string, unknown>): str
     parts.push(section("约束条件", list(outputs.constraints)));
     parts.push(section("数据需求", list(outputs.data_requirements)));
     parts.push(section("关键假设", list(outputs.key_assumptions)));
+    const questions = Array.isArray(outputs.subquestions) ? outputs.subquestions : [];
+    parts.push(section(t("子问题"), questions.flatMap(question => {
+      const text = str(question?.text);
+      if (!text) return [];
+      const dependencies = list(question.depends_on);
+      return [`${[str(question.id), text].filter(Boolean).join(" · ")}${dependencies.length ? `（${t("依赖")} ${dependencies.join("、")}）` : ""}`];
+    })));
     const outline = Array.isArray(outputs.plan_outline)
       ? (outputs.plan_outline as Array<Record<string, unknown>>)
         .map(item => str(item?.text)).filter(Boolean)
@@ -389,7 +393,6 @@ interface PendingStreamRow {
   /** 行标题原文（重试计数、落定时的后缀都以它为基底）。 */
   titleBase: string;
   /** 同一 key 的第几次尝试（模型调用失败自动重试时递增，行复用不堆叠）。 */
-  attempts: number;
   /** 实时生成区（llm_delta 事件流入的可展开详情），首个增量到达时创建。 */
   livePre?: HTMLElement;
   /** 实时生成区的文本节点：打字机逐字往里追加（appendData 摊销 O(1)）。 */
@@ -608,7 +611,8 @@ function followConversationTail(root: HTMLElement): void {
   const options = previous instanceof HTMLElement && previous.dataset.approvalOptions !== undefined
     ? previous
     : null;
-  const movable = options ? [options, cta] : [cta];
+  const evidence = options?.previousElementSibling;
+  const movable = options ? (evidence?.hasAttribute("data-approval-evidence") ? [evidence, options, cta] : [options, cta]) : [cta];
   const blocks = runTraceBlocks(scroll);
   const tail = blocks[blocks.length - 1];
   if (!tail) {
@@ -767,22 +771,6 @@ interface ProcessMeta {
   elapsedMs?: number;
 }
 
-/** 可展开行的开合交互：组行、带详情的过程行共用。 */
-function wireExpandable(row: HTMLElement, panel: HTMLElement, onOpen?: () => void): void {
-  const toggle = (): void => {
-    panel.hidden = !panel.hidden;
-    row.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) onOpen?.();
-  };
-  row.addEventListener("click", toggle);
-  row.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      toggle();
-    }
-  });
-}
-
 /** 组容器：组行（图标 · 标题 · 用时 · 折叠箭头）、组里最新一句 agent 旁白、折叠体。
  *  沿用「写入产物文件 ×N」的 .stream-group 结构，默认收起。 */
 function createActivityGroup(kind: "process" | "subagent", icon: string, title: string): HTMLElement {
@@ -799,6 +787,7 @@ function createActivityGroup(kind: "process" | "subagent", icon: string, title: 
     <p class="stream-activity-note" hidden></p>
     <div class="stream-group-body" hidden></div>`;
   setActivityTitle(container, title);
+  markActivity(container, "执行");
   wireExpandable(
     container.querySelector<HTMLElement>(":scope > .stream-row")!,
     container.querySelector<HTMLElement>(":scope > .stream-group-body")!,
@@ -820,6 +809,8 @@ function refreshActivityGroup(group: HTMLElement): void {
   if (group.dataset.activity === "process") {
     const rows = [...activityBody(group).children].filter((node): node is HTMLElement => node instanceof HTMLElement);
     const steps = rows.map(row => row.dataset.traceStep).filter(Boolean) as TraceStep[];
+    markActivity(group, steps.every(step => step === "think") ? "思考"
+      : steps.every(step => ["read", "list", "probe", "search"].includes(step)) ? "查证" : "执行");
     setActivityTitle(group, processGroupTitle(rows.map(row => row.dataset.promptId ?? ""), steps));
     const total = rows.reduce((sum, row) => sum + (Number(row.dataset.elapsedMs) || 0), 0);
     const time = group.querySelector<HTMLElement>(":scope > .stream-row > .stream-elapsed");
@@ -1004,6 +995,7 @@ function streamFailure(root: HTMLElement, reason: string, payload: Record<string
   if (!message) return;
   const note = document.createElement("div");
   note.className = "analysis-copy stream-note stream-failure";
+  note.dataset.activityKind = "待处理";
   const body = document.createElement("p");
   body.className = "stream-failure-message";
   body.textContent = message;
@@ -1018,7 +1010,52 @@ function streamFailure(root: HTMLElement, reason: string, payload: Record<string
   streamAppend(root, note);
 }
 
+function streamMissingMaterials(root: HTMLElement, missing: string[]): void {
+  const note = document.createElement("div");
+  note.className = "analysis-copy stream-note";
+  note.dataset.activityKind = "待处理";
+  for (const message of missing) {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = message;
+    note.append(paragraph);
+  }
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ACCEPT_ATTRIBUTE;
+  input.hidden = true;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "material-supplement";
+  button.textContent = t("补充附件");
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  button.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file || !root.dataset.runId || !root.dataset.projectId) return;
+    button.disabled = true;
+    status.textContent = t("正在上传…");
+    try {
+      await uploadSupplement(file, root.dataset.projectId, root.dataset.runId);
+      status.textContent = `${t("已补充附件")} · ${file.name}`;
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : t("上传失败");
+    } finally {
+      input.value = "";
+      button.disabled = false;
+    }
+  };
+  const actions = document.createElement("div");
+  actions.className = "stream-cta";
+  actions.append(button, status, input);
+  note.append(actions);
+  streamAppend(root, note);
+}
+
 interface StreamRowOptions {
+  activity?: ActivityKind;
+  webSources?: WebSource[];
+  artifactId?: string;
   key?: string;
   icon: string;
   title: string;
@@ -1063,6 +1100,7 @@ function appendGrouped(root: HTMLElement, item: HTMLElement, group: StreamRowGro
       </div>
       <div class="stream-group-body" hidden></div>`;
     container.querySelector<HTMLElement>(".stream-title > span")!.textContent = group.title;
+    markActivity(container, group.key === "supplements" ? "查证" : "产出");
     const groupBody = container.querySelector<HTMLElement>(".stream-group-body")!;
     wireExpandable(container.querySelector<HTMLElement>(".stream-row")!, groupBody);
     if (!state.replaying) container.classList.add("stream-in");
@@ -1082,28 +1120,6 @@ function appendGrouped(root: HTMLElement, item: HTMLElement, group: StreamRowGro
   if (badge) badge.textContent = `×${body.children.length}`;
   followConversationTail(root);
   if (stick && scroll) scroll.scrollTop = scroll.scrollHeight;
-}
-
-/** 给已有过程行补挂可展开详情区（创建时或实时增量首次到达时调用）。 */
-function attachRowDetail(
-  item: HTMLElement,
-  options: { mono?: boolean; live?: boolean; open?: boolean } = {},
-): HTMLElement {
-  const row = item.querySelector<HTMLElement>(".stream-row")!;
-  const detail = document.createElement("div");
-  detail.className = `stream-detail${options.mono ? " is-mono" : ""}${options.live ? " is-live" : ""}`;
-  detail.hidden = !options.open;
-  const pre = document.createElement("pre");
-  detail.append(pre);
-  item.append(detail);
-  row.classList.add("is-expandable");
-  row.setAttribute("role", "button");
-  row.tabIndex = 0;
-  row.setAttribute("aria-expanded", String(Boolean(options.open)));
-  row.insertAdjacentHTML("beforeend", '<i class="ph ph-caret-down stream-chevron" aria-hidden="true"></i>');
-  // 生成中途展开实时区：直接跳到最新内容处继续跟随
-  wireExpandable(row, detail, options.live ? () => { pre.scrollTop = pre.scrollHeight; } : undefined);
-  return pre;
 }
 
 // ── 实时生成区的打字机：服务端按秒批量下发增量，前端逐字匀速上屏 ────────────
@@ -1167,19 +1183,21 @@ function shineTitleOnce(title: HTMLElement): void {
   title.addEventListener("animationend", () => title.classList.remove("title-shine-once"), { once: true });
 }
 
-function streamRow(root: HTMLElement, options: StreamRowOptions): void {
+function streamRow(root: HTMLElement, options: StreamRowOptions): HTMLElement {
   const state = streamState(root);
-  const item = document.createElement("div");
-  item.className = `stream-item${options.waitingSinceMs !== undefined ? " is-waiting" : ""}`;
-  item.innerHTML = `
-    <div class="stream-row">
-      <i class="ph ph-${options.icon}" aria-hidden="true"></i>
-      <span class="stream-title"></span>
-      <time class="stream-elapsed"></time>
-    </div>`;
+  const step = options.process?.step;
+  const activity = options.activity ?? (step === "think" ? "思考" : step && ["read", "search", "list", "probe"].includes(step) ? "查证" : "执行");
+  const item = createStreamItem(options.icon, options.title, activity);
+  renderWebSources(item, options.webSources);
+  item.classList.toggle("is-waiting", options.waitingSinceMs !== undefined);
   const title = item.querySelector<HTMLElement>(".stream-title")!;
-  title.textContent = options.title;
   const timeCell = item.querySelector<HTMLElement>(".stream-elapsed")!;
+  if (options.artifactId) {
+    const link = document.createElement("a");
+    link.href = artifactDownloadUrl(options.artifactId);
+    link.textContent = title.textContent;
+    title.replaceChildren(link);
+  }
   if (options.waitingSinceMs !== undefined) {
     // 进行中的行：标题持续扫光（与「思考中…」同一动效语言），落定时移除
     title.classList.add("thinking-shimmer");
@@ -1193,7 +1211,6 @@ function streamRow(root: HTMLElement, options: StreamRowOptions): void {
         element: item,
         sinceServerMs: options.waitingSinceMs ?? null,
         titleBase: options.title,
-        attempts: 1,
       });
     }
   } else if (options.elapsedMs !== undefined) {
@@ -1213,6 +1230,7 @@ function streamRow(root: HTMLElement, options: StreamRowOptions): void {
   } else {
     streamAppend(root, item);
   }
+  return item;
 }
 
 /** 移除等待中的行：被信息更完整的行整体替换时用（与「落定」不同，不保留元素）。 */
@@ -1246,8 +1264,6 @@ function settleStreamRow(
     title.classList.remove("thinking-shimmer");
     if (options.title) {
       title.textContent = options.title;
-    } else if (entry.attempts > 1 && !options.failed) {
-      title.textContent = `${entry.titleBase}（第 ${entry.attempts} 次尝试成功）`;
     } else {
       title.textContent = entry.titleBase;
     }
@@ -1296,7 +1312,9 @@ function settlePendingLlmRows(
 function ingestStreamEvent(
   root: HTMLElement,
   event: { sequence?: number; type?: string; payload?: Record<string, unknown>; created_at?: string },
-  replay = false,
+  replay: boolean,
+  runId: string,
+  signal: AbortSignal,
 ): void {
   const sequence = Number(event.sequence);
   const state = streamState(root);
@@ -1311,6 +1329,23 @@ function ingestStreamEvent(
   if (markFirstStageSettled(event.type ?? "", payload)) state.firstStageSettled = true;
 
   switch (event.type) {
+    case "stage.output.updated": {
+      const version = Number(payload.version);
+      if (payload.node !== "PROBLEM_ANALYSIS" || !Number.isSafeInteger(version) || version < 1) return;
+      const row = root.querySelector<HTMLElement>(`[data-problem-version="${version}"]`);
+      const detail = row?.querySelector("pre");
+      if (!row || !detail) return;
+      void modelingWorkspaceApi.getStageOutputVersion(runId, "PROBLEM_ANALYSIS", version, signal)
+        .then(output => {
+          if (signal.aborted || output.run_id !== runId || output.node !== payload.node ||
+              output.version !== version || output.content_hash !== payload.content_hash || !output.problem_frame) return;
+          detail.textContent = formatStageOutputs(output.node, {
+            ...output.problem_frame, plan_outline: output.content.plan_outline,
+          });
+          row.dataset.contentHash = output.content_hash;
+        }).catch(() => { /* The durable completion event already supplies the details if offline. */ });
+      return;
+    }
     case "run.node_changed": {
       closeSubagent(state, null);
       // COMPLETED 是端点不是阶段：服务端给不出中文名（label 落成枚举原文），
@@ -1348,15 +1383,14 @@ function ingestStreamEvent(
         const key = `llm:${String(payload.prompt_id)}`;
         const stage = thinkingStage(String(payload.prompt_id ?? ""));
         // repair = 上次输出没过结构校验、这次带着错误反馈重生成：如实标注
-        const title = `深度思考${stage ? ` · ${stage}` : ""}${payload.repair === true ? "（修复输出格式）" : ""}`;
+        const title = `深度思考${stage ? ` · ${stage}` : ""}`;
         // 同一提示词的上一次调用还没落定（调用失败重试、进程重启续跑、历史
         // 回放的孤儿行）：复用同一行推进尝试计数，绝不堆出一排相同的走秒行。
         const existing = state.pending.get(key);
         if (existing) {
-          existing.attempts += 1;
           existing.sinceServerMs = eventMs;
           const titleNode = existing.element.querySelector<HTMLElement>(".stream-title");
-          if (titleNode) titleNode.textContent = `${title}（第 ${existing.attempts} 次尝试）`;
+          if (titleNode) titleNode.textContent = title;
           const timeCell = existing.element.querySelector<HTMLElement>(".stream-elapsed");
           if (timeCell) {
             // 与新行同规则：锚定事件时间，重放的重试行也从真实起点累计
@@ -1397,25 +1431,18 @@ function ingestStreamEvent(
         return;
       }
       if (kind === "llm_call_failed") {
-        // 一次调用失败（超时/限流/网关错误）：行保留并标注重试中；若这是
-        // 最后一次尝试，随后的 step.failed / 运行终态会把它彻底落定。
-        const entry = state.pending.get(`llm:${String(payload.prompt_id)}`);
-        if (entry) {
-          const titleNode = entry.element.querySelector<HTMLElement>(".stream-title");
-          if (titleNode) titleNode.textContent = `${entry.titleBase}（上次调用中断，自动重试中）`;
-        }
+        // 自动修复保留原行，最终失败由阶段的终态事件解释。
         return;
       }
       if (kind === "thinking") {
         const key = `llm:${String(payload.prompt_id)}`;
-        const dropped = dropPendingStreamRow(root, key);
+        dropPendingStreamRow(root, key);
         const promptId = String(payload.prompt_id ?? "");
         const stage = thinkingStage(promptId);
-        const retries = dropped && dropped.attempts > 1 ? `（第 ${dropped.attempts} 次尝试成功）` : "";
         const elapsedMs = Number(payload.elapsed_ms) || 0;
         streamRow(root, {
           icon: "sparkle",
-          title: `深度思考${stage ? ` · ${stage}` : ""}${retries}`,
+          title: `深度思考${stage ? ` · ${stage}` : ""}`,
           elapsedMs,
           detail: String(payload.text ?? ""),
           process: { step: "think", promptId, elapsedMs },
@@ -1425,6 +1452,11 @@ function ingestStreamEvent(
       if (kind === "agent_note") {
         const text = String(payload.text ?? "").trim();
         if (text) streamAgentNote(root, text, String(payload.prompt_id ?? ""));
+        return;
+      }
+      if (kind === "user_note") {
+        const message = typeof payload.message === "string" ? payload.message.trim() : "";
+        if (message && !String(payload.text ?? "").startsWith("/paper-review-existing")) streamNarration(root, message);
         return;
       }
       if (kind === "llm_call") {
@@ -1447,7 +1479,8 @@ function ingestStreamEvent(
         if (!total) return;
         streamRow(root, {
           icon: "paperclip",
-          title: `已读取题目附件与引用材料 ×${total}`,
+          activity: "查证",
+          title: `已接收题目材料 ×${total}`,
           detail: [...attachments, ...references.map(titleText => `@${titleText}`)].join("\n"),
         });
         return;
@@ -1461,16 +1494,12 @@ function ingestStreamEvent(
         if (message) streamNarration(root, message.endsWith("。") ? message : `${message}。`);
         return;
       }
-      if (
-        kind === "task_renamed" || kind === "budget_limit" || kind === "user_note"
-        || kind === "executor_restarted" || kind === "auto_redo_exhausted" || kind === "redo_requested"
-      ) {
-        // 有现成人话 message 的运营事件（改名 / 预算 / 用户补充要求已落成运行备注 /
-        // 后端进程中途重启打断了在途调用并自动重试 / 自动回退用尽 / 按要求从某阶段重做）：
-        // 以叙述行呈现，不落进原始 JSON 兜底——兜底会把备注全文连 note_id 一起摊开。
-        // executor_restarted 紧跟在被打断的思考行（标「本次调用中断」）之后，说明中断
-        // 原因不是用户的操作；进行中的子代理会话随进程一起断了。
-        if (kind === "executor_restarted") closeSubagent(state, null, "已中断");
+      if (kind === "executor_restarted") {
+        closeSubagent(state, null, "已中断");
+        return;
+      }
+      if (kind === "budget_limit" || kind === "auto_redo_exhausted" || kind === "redo_requested") {
+        // 这些事件会改变剩余工作或执行预算，用户需要知道其影响。
         const message = String(payload.message ?? "").trim();
         if (message) streamNarration(root, message.endsWith("。") ? message : `${message}。`);
         return;
@@ -1550,14 +1579,7 @@ function ingestStreamEvent(
         }, !replay);
         return;
       }
-      // 其他 run.log（未来的工具调用等）：原样以等宽详情展示
-      streamRow(root, {
-        icon: "terminal-window",
-        title: String(payload.tool ?? payload.message ?? "运行日志"),
-        detail: JSON.stringify(payload, null, 2),
-        mono: true,
-        elapsedMs: Number(payload.elapsed_ms) || undefined,
-      });
+      // 未声明用户可读语义的日志留在事件记录。实时展示与历史回放共用此出口。
       return;
     }
     case "step.succeeded": {
@@ -1578,12 +1600,27 @@ function ingestStreamEvent(
         streamAppend(root, paragraph);
       }
       const detail = formatStageOutputs(node, outputs);
+      const report = outputs.web_research as { sources?: WebSource[]; notes?: string[] } | undefined;
+      if (node === "PROBLEM_ANALYSIS" && report) {
+        if (report.sources?.length) streamRow(root, {
+          icon: "globe", title: t("查阅公开来源"), activity: "查证", webSources: report.sources,
+        });
+        for (const note of new Set(report.notes ?? [])) streamNarration(root, note);
+      }
+      if (Array.isArray(outputs.missing_materials)) {
+        const missing = outputs.missing_materials.filter((line): line is string => typeof line === "string" && !!line.trim());
+        if (missing.length) streamMissingMaterials(root, missing);
+      }
       if (detail) {
-        streamRow(root, {
+        const row = streamRow(root, {
           icon: "clipboard-text",
+          activity: "产出",
           title: `阶段产出 · ${label}${revisionSuffix(state)}`,
           detail,
         });
+        if (node === "PROBLEM_ANALYSIS" && typeof payload.output_version === "number") {
+          row.dataset.problemVersion = String(payload.output_version);
+        }
       }
       return;
     }
@@ -1598,13 +1635,16 @@ function ingestStreamEvent(
       streamRow(root, {
         key: `approval:${String(payload.approval_id ?? sequence)}`,
         icon: "hand-palm",
+        activity: "待处理",
         title: `等待确认：${String(payload.title ?? "") || "需要人工确认"}`,
         waitingSinceMs: eventMs,
       });
       return;
     }
     case "approval.resolved": {
-      settleStreamRow(root, `approval:${String(payload.approval_id ?? "")}`, eventMs);
+      const key = `approval:${String(payload.approval_id ?? "")}`;
+      const entry = state.pending.get(key);
+      settleStreamRow(root, key, eventMs, { title: entry?.titleBase.replace(/^等待确认/, "已处理") });
       return;
     }
     case "artifact.published": {
@@ -1613,10 +1653,12 @@ function ingestStreamEvent(
       const name = String(payload.name ?? payload.kind ?? "文件");
       streamRow(root, {
         icon: "file-arrow-down",
-        title: `写入 ${name}`,
-        detail: [`名称：${name}`, payload.kind ? `类型：${String(payload.kind)}` : "", payload.uri ? `位置：${String(payload.uri)}` : ""].filter(Boolean).join("\n"),
-        mono: true,
-        group: { key: "artifacts", title: "写入产物文件", icon: "files" },
+        title: payload.supplement ? `已补充 ${name}` : name,
+        activity: payload.supplement ? "查证" : "产出",
+        artifactId: typeof payload.artifact_id === "string" ? payload.artifact_id : undefined,
+        group: payload.supplement
+          ? { key: "supplements", title: "补充附件", icon: "paperclip" }
+          : { key: "artifacts", title: "产出文件", icon: "files" },
       });
       return;
     }
@@ -1693,17 +1735,56 @@ function renderApprovalOptions(
       ? previous
       : null;
     if (!show || approval === null) {
+      if (existing?.previousElementSibling?.hasAttribute("data-approval-evidence")) existing.previousElementSibling.remove();
       existing?.remove();
       return;
     }
     const host = existing ?? document.createElement("div");
     host.className = "approval-options";
+    const signature = JSON.stringify([approval.id, approval.title, approval.options, currentLocale()]);
+    const reuse = existing?.dataset.optionsSignature === signature;
+    if (!reuse && host.previousElementSibling?.hasAttribute("data-approval-evidence")) host.previousElementSibling.remove();
+    host.dataset.optionsSignature = signature;
     host.dataset.approvalOptions = approval.id;
     host.hidden = hidden;
+    const heading = decisionHeading(approval);
+    if (heading) {
+      if (!reuse) {
+        const label = document.createElement("label");
+        label.className = "approval-picker";
+        label.hidden = approval.options.length === 1;
+        label.append(t("处理方式"));
+        const select = document.createElement("select");
+        select.dataset.approvalPicker = approval.id;
+        const placeholder = new Option(t("请选择处理方式"), "");
+        placeholder.disabled = true;
+        select.add(placeholder);
+        for (const option of approval.options) {
+          select.add(new Option(option.label + (option.recommended ? ` · ${t("建议")}` : ""), option.id));
+        }
+        label.append(select);
+        const hint = document.createElement("p");
+        hint.className = "approval-picker-hint";
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = t("审批说明");
+        details.append(summary, approval.title);
+        host.replaceChildren(label, hint, details);
+        host.removeAttribute("role");
+        host.removeAttribute("aria-label");
+      }
+      const select = host.querySelector("select")!;
+      select.value = selectedId ?? "";
+      const hint = host.querySelector<HTMLElement>(".approval-picker-hint")!;
+      hint.textContent = approval.options.find(option => option.id === selectedId)?.description ?? "";
+      hint.hidden = !hint.textContent;
+      if (!existing) cta.insertAdjacentElement("beforebegin", host);
+      revealApprovalOptions(root, host, approval.id, hidden);
+      return;
+    }
     // 同一道门重复渲染（SSE 每来一帧都会走到这里）时只更新选中态，不重建 DOM——
     // 重建会打断用户正在用键盘走的焦点。
-    if (existing && existing.dataset.approvalOptions === approval.id
-      && existing.childElementCount === approval.options.length + 1) {
+    if (existing && reuse) {
       existing.querySelectorAll<HTMLButtonElement>("[data-approval-option]").forEach(button => {
         const active = button.dataset.approvalOption === selectedId;
         button.classList.toggle("is-selected", active);
@@ -1822,8 +1903,9 @@ function renderAgent(root: HTMLElement, screen: ScreenId, view: ModelingWorkspac
       paragraph.dataset.agentText = "true";
       host.replaceChildren(title, paragraph);
     }
-    title.textContent = view.agent.title;
-    setStreamingText(paragraph, agentSummaryForScreen(screen, view));
+    const heading = decisionHeading(view.pending_approval);
+    title.textContent = heading ? t(heading) : view.agent.title;
+    setStreamingText(paragraph, heading ? t("等待人工确认") : agentSummaryForScreen(screen, view));
     host.dataset.agentState = view.agent.state;
   };
   renderCopy(root.querySelector<HTMLElement>(".focused-agent-copy"));
@@ -1840,7 +1922,9 @@ function renderAgent(root: HTMLElement, screen: ScreenId, view: ModelingWorkspac
   root.querySelectorAll<HTMLButtonElement>("[data-agent-cta]").forEach(cta => {
     cta.removeAttribute("data-go");
     cta.dataset.agentAction = action.kind;
-    cta.textContent = action.label;
+    const choice = action.kind === "approve" && decisionHeading(view.pending_approval)
+      ? view.pending_approval?.options.find(option => option.id === action.option_id) : null;
+    cta.textContent = choice?.label ?? action.label;
     // 多选项审批门没选中任何一项时按钮点了也是 no-op（服务端要求显式 option_id），
     // 与其让用户点空，不如禁用它、由上方选项列表引导先选一项。
     cta.disabled = action.kind === "none"
@@ -1983,7 +2067,7 @@ function renderWorkspace(root: HTMLElement, screen: ScreenId, view: ModelingWork
     root.querySelectorAll<HTMLButtonElement>('[data-action="continue-paper"]').forEach(button => {
       const ready = view.run_status === "COMPLETED";
       button.disabled = !ready;
-      button.textContent = ready ? "完成交付" : "Agent 正在撰写";
+      button.textContent = t(ready ? "查看成果" : "Agent 正在撰写");
       button.dataset.workspaceControlled = "true";
     });
   }
@@ -2136,6 +2220,9 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       if (disposed) return;
       // 首屏快照没有“上一个状态”，此时不提醒：用户刚打开页面，不该被历史状态打扰。
       const previousStatus = currentView?.run_status;
+      const showDelivery = currentScreen === "editor" && previousStatus !== undefined
+        && previousStatus !== "COMPLETED" && view.run_status === "COMPLETED" && !revisionWithdrawn
+        && !document.activeElement?.closest('[contenteditable="true"], textarea, input');
       notifyRunStatusChange({
         runId: view.run_id,
         projectId: view.project_id,
@@ -2178,7 +2265,8 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       // 并发的刷新（SSE 事件触发）同样等对话拉齐，不抢在恢复之前渲染
       await conversationReady;
       if (disposed) return;
-      renderWorkspace(root, currentScreen, view);
+      if (showDelivery) switchStage("complete");
+      else renderWorkspace(root, currentScreen, view);
       // 五类页面正文（数据画像/方案/实验/论文/交付）：拉取失败或阶段未产出
       // 时保留演示模板，绝不阻断主视图刷新；渲染器内部按 updated_at 幂等。
       void modelingWorkspaceApi.getStageOutputs(runId, abortController.signal)
@@ -2217,7 +2305,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       for (;;) {
         const { items } = await modelingWorkspaceApi.listRunEvents(runId, after, abortController.signal);
         if (disposed || items.length === 0) return;
-        for (const item of items) ingestStreamEvent(root, item, true);
+        for (const item of items) ingestStreamEvent(root, item, true, runId, abortController.signal);
         const tail = items[items.length - 1]?.sequence ?? 0;
         if (tail <= after) return;
         after = tail;
@@ -2248,7 +2336,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       // SSE 帧携带完整事件体：喂给活动流（内部按 sequence 去重，重连不重复）
       try {
         const frame = JSON.parse(String(message.data));
-        ingestStreamEvent(root, frame, Number(frame?.sequence) <= (replayThrough ?? 0));
+        ingestStreamEvent(root, frame, Number(frame?.sequence) <= (replayThrough ?? 0), runId, abortController.signal);
       } catch {
         // 单帧事件体异常只影响一行过程展示，不阻断视图刷新
       }
@@ -2467,6 +2555,14 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     }
   };
 
+  const onApprovalChange = (event: Event): void => {
+    const select = event.target;
+    if (!(select instanceof HTMLSelectElement) || !currentView?.pending_approval
+      || select.dataset.approvalPicker !== currentView.pending_approval.id) return;
+    chosenApprovalOption = { approvalId: currentView.pending_approval.id, optionId: select.value };
+    renderAgent(root, currentScreen, currentView);
+  };
+  root.addEventListener("change", onApprovalChange);
   root.addEventListener("click", onClick, true);
   root.addEventListener("keydown", onKeyDown, true);
 
@@ -2502,6 +2598,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     document.removeEventListener("omm:opening-analysis-done", onOpeningDone);
     document.removeEventListener("omm:run-reopened", onRunReopened);
     root.removeEventListener("click", onClick, true);
+    root.removeEventListener("change", onApprovalChange);
     root.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("pagehide", cleanup);
   };

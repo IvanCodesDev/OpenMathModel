@@ -111,6 +111,7 @@ function withRetryState(next: TaskDraft, from: TaskDraft): TaskDraft {
     ...(from.project_id ? { project_id: from.project_id } : {}),
     ...(from.run_request_token ? { run_request_token: from.run_request_token } : {}),
     ...(from.task_goal ? { task_goal: from.task_goal } : {}),
+    ...(from.web_research_request ? { web_research_request: from.web_research_request } : {}),
     ...(from.conversation_context ? { conversation_context: from.conversation_context } : {}),
   };
 }
@@ -200,12 +201,13 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
         characters: attachment.parse?.characters ?? 0,
       }));
     }
+    const intakeContext = options.intakeContext?.();
     const intake = await modelingWorkspaceApi.runTaskIntake(
       {
         goal: draft.description,
         has_attachments: draft.attachments.length > 0 || hasProblemReference,
         ...(intakeAttachments ? { attachments: intakeAttachments } : {}),
-        ...(options.intakeContext?.() ?? {}),
+        ...(intakeContext ?? {}),
         ...(options.confirmed ? { confirmed: true } : {}),
       },
       options.signal,
@@ -219,8 +221,11 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
     // 交给问题分析节点。两者写进草稿：后续步骤失败重试时不再过判定，靠它们保住题面。
     goal = normalizeTaskDescription(intake.task_goal ?? "").slice(0, MAX_GOAL_LENGTH) || draft.description;
     const context = (intake.context_excerpt ?? "").trim().slice(0, MAX_CONVERSATION_CONTEXT);
+    const previousRequest = intakeContext?.pending_task && intake.understanding?.speech_act === "confirm"
+      ? [...intakeContext.history].reverse().find(turn => turn.role === "user")?.text : "";
+    const researchRequest = previousRequest ? `${previousRequest}\n${draft.description}` : draft.description;
     persist(
-      { ...draft, task_goal: goal, ...(context ? { conversation_context: context } : {}) },
+      { ...draft, task_goal: goal, web_research_request: researchRequest, ...(context ? { conversation_context: context } : {}) },
       "任务草稿保存失败，请允许当前站点使用会话存储后重试",
     );
   }
@@ -277,6 +282,9 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
     auto_start: true,
     params: {
       task_type: draft.task_type,
+      // 网页请求只从用户输入识别。接待模型整理的 goal 可能包含附件里的文本。
+      web_research_request: draft.web_research_request ?? draft.description,
+      web_search: draft.web_search === true,
       selected_model: draft.selected_model,
       attachment_metadata: draft.attachments,
       // 首页对话摘录（ADR-0024）：任务由对话里的提议确认而来时，题意的补充说明散在对话里
@@ -327,7 +335,7 @@ interface TaskSubmitterOptions {
   setBusy: (busy: boolean) => void;
   isDisposed: () => boolean;
   /** 接待判定没有路由到 start 时的处理；缺省把模板回应显示在状态行（确认页）。首页转对话。 */
-  onGuidance?: (intake: TaskIntakeResult, sentText: string) => void;
+  onGuidance?: (intake: TaskIntakeResult, sentText: string, webSearch: boolean) => void;
   /**
    * 首页的对话优先体感：点发送的瞬间先把消息落到对话区（`begin`），接待判定在后台
    * 静默进行；判定不放行时回复写进同一个占位，放行则过场遮罩接管；需要登录或出错
@@ -360,6 +368,7 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
     root.dataset.taskStartState = "loading";
     clearStatus(root);
     const sentText = draft.description;
+    const webSearch = draft.web_search === true;
     options.optimistic?.begin(sentText);
     // 过场遮罩：接待判定放行、第一个阶段真实开始时才出现（闲聊/缺题面转
     // 首页对话的路径永远看不到它）；每次提交一个实例，失败即淡出。
@@ -398,7 +407,7 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
         root.dataset.taskStartState = "guidance";
         if (options.onGuidance) {
           clearStatus(root);
-          options.onGuidance(outcome.intake, sentText);
+          options.onGuidance(outcome.intake, sentText, webSearch);
         } else {
           renderStatus(root, outcome.intake.reply);
         }
@@ -439,6 +448,7 @@ function sameSubmission(persisted: TaskDraft | null, next: TaskDraft): persisted
     && persisted.description === next.description
     && persisted.task_type === next.task_type
     && persisted.selected_model === next.selected_model
+    && !!persisted.web_search === !!next.web_search
     && JSON.stringify(persisted.attachments) === JSON.stringify(next.attachments);
 }
 
@@ -462,6 +472,8 @@ function mountNewTask(root: HTMLElement): () => void {
   const abortController = new AbortController();
   let disposed = false;
   const stored = readDraft();
+  const webOption = root.querySelector<HTMLInputElement>("[data-web-search]");
+  if (webOption) webOption.checked = !!stored?.description && stored.web_search === true;
   let draft: TaskDraft = stored ?? {
     version: 1,
     description: "",
@@ -519,7 +531,7 @@ function mountNewTask(root: HTMLElement): () => void {
     // @ 引用的资料与托盘里还没注入过的附件正文随本轮消息送给模型（与执行页同语义：发送
     // 成功后清空引用，失败保留以便重试；附件留在托盘作后续任务材料）。提议之后的下一句
     // 「开始」由接待判定直接启动任务。
-    onGuidance: (intake, sentText) => {
+    onGuidance: (intake, sentText, webSearch) => {
       // 输入框在发送瞬间就腾出来了，这里不再碰它——用户可能已经在敲下一句；
       // 只把草稿按输入框现状重写（这句已是对话消息，不再是待办题面）。
       persistCurrent();
@@ -533,6 +545,7 @@ function mountNewTask(root: HTMLElement): () => void {
       const pending = pendingTurn;
       pendingTurn = null;
       void runHomeChatTurn(root, sentText, {
+        webSearch,
         pending,
         referenceContext: composerReferenceBlock(),
         referenceTitles: references.map(reference => reference.title),
@@ -550,6 +563,7 @@ function mountNewTask(root: HTMLElement): () => void {
     const next: TaskDraft = {
       version: 1,
       description: textarea?.value ?? draft.description,
+      web_search: webOption?.checked === true,
       task_type: currentTaskType(root, draft.task_type),
       selected_model: selectedModel(),
       attachments: attachmentsFor(attachments, draft.attachments),
@@ -606,6 +620,7 @@ function mountNewTask(root: HTMLElement): () => void {
       version: 1,
       description,
       task_type: currentTaskType(root, draft.task_type),
+      web_search: webOption?.checked === true,
       selected_model: selectedModel(),
       attachments: attachmentsFor(attachments, draft.attachments),
     };
@@ -627,12 +642,14 @@ function mountNewTask(root: HTMLElement): () => void {
   };
 
   textarea?.addEventListener("input", onInput);
+  webOption?.addEventListener("change", onInput);
   root.addEventListener("click", onClick);
   return () => {
     disposed = true;
     abortController.abort();
     unsubscribe?.();
     textarea?.removeEventListener("input", onInput);
+    webOption?.removeEventListener("change", onInput);
     root.removeEventListener("click", onClick);
   };
 }

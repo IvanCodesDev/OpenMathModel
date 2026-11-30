@@ -11,6 +11,12 @@ import type { ModelingWorkspaceView } from "@openmathmodel/contracts";
 type AgentAction = ModelingWorkspaceView["agent"]["action"];
 type ApprovalProjection = NonNullable<ModelingWorkspaceView["pending_approval"]>;
 
+export function decisionHeading(approval: ApprovalProjection | null): string | null {
+  if (approval?.options.some(option => option.id === "confirm_delivery")) return "论文交付";
+  if (approval?.options.some(option => option.id === "accept_with_limitations")) return "实验结果确认";
+  return null;
+}
+
 /** 审批门里「否决/撤回」那一项的固定 id（与服务端 engine_glue.REJECT_OPTION_ID 一致）。 */
 export const REJECT_OPTION_ID = "reject";
 
@@ -33,7 +39,7 @@ export function shouldOfferOptions(
   action: AgentAction,
 ): boolean {
   if (approval === null || action.kind !== "approve") return false;
-  return approval.options.filter(option => option.id !== REJECT_OPTION_ID).length > 1;
+  return decisionHeading(approval) !== null || approval.options.filter(option => option.id !== REJECT_OPTION_ID).length > 1;
 }
 
 /**

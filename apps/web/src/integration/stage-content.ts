@@ -471,9 +471,7 @@ function renderDataPanel(root: HTMLElement, profile: DatasetProfile): void {
 
 // ── 表格产物预览（数据页「原始数据」分页 + 「清洗数据」分页的清洗后预览，H4 切片 s27） ──
 //
-// 预览走 GET /api/v1/artifacts/{id}/preview（服务端只做分隔符文本、前 N 行、单元格截断），页面先放占位、
-// 请求回来再填表；同一面板重渲染时取消上一轮请求（AbortController 挂在面板上），失败只在该文件下写一行原因，
-// 不阻塞数据页其余内容。只有可下载且是分隔符文本的产物才请求，其余如实写「不支持预览」。
+// 每个文件独立翻页，面板重渲染时取消旧请求。
 
 const PREVIEW_ROWS = 20;
 const previewControllers = new WeakMap<HTMLElement, AbortController>();
@@ -499,37 +497,87 @@ function previewTableElement(table: ReturnType<typeof previewTable>): HTMLElemen
   return wrap;
 }
 
-function previewCountText(table: ReturnType<typeof previewTable>): string {
-  const shown = `${t("前")} ${table.shown} ${t("行")}`;
+function previewCountText(table: ReturnType<typeof previewTable>, offset: number): string {
+  const range = table.shown ? `${offset + 1}–${offset + table.shown}` : "0";
+  const shown = `${range} ${t("行")}`;
   if (table.rowCount === null) return `${shown} · ${t("总行数未计")}`;
   return `${shown} · ${t("共")} ${table.rowCount} ${t("行")}`;
 }
 
-/** 给一个容器挂上「加载中 → 表格 / 原因」的异步预览。 */
 function loadPreviewInto(host: HTMLElement, artifactId: string, signal: AbortSignal): void {
-  const status = el("p", "table-preview-status", t("正在读取前 20 行…"));
-  host.replaceChildren(status);
-  modelingWorkspaceApi.getArtifactPreview(artifactId, PREVIEW_ROWS, signal)
-    .then(payload => {
+  const toolbar = el("div", "table-preview-toolbar");
+  const sheetLabel = el("label", "table-preview-sheet", t("工作表"));
+  const select = el("select");
+  sheetLabel.append(select);
+  const meta = el("span", "table-preview-meta");
+  meta.setAttribute("aria-live", "polite");
+  const pager = el("div", "table-preview-pager");
+  const previous = el("button", "", t("上一页"));
+  const next = el("button", "", t("下一页"));
+  const retry = el("button", "table-preview-retry", t("重试"));
+  for (const button of [previous, next, retry]) button.type = "button";
+  pager.append(previous, next);
+  toolbar.append(sheetLabel, meta, pager);
+  const status = el("p", "table-preview-status");
+  status.setAttribute("role", "status");
+  const body = el("div", "table-preview-body");
+  toolbar.hidden = retry.hidden = true;
+  host.replaceChildren(toolbar, status, retry, body);
+
+  let offset = 0;
+  let sheet: string | undefined;
+  let more = false;
+  let busy = false;
+  async function load(start: number, selected?: string): Promise<void> {
+    if (signal.aborted || busy) return;
+    busy = true;
+    host.setAttribute("aria-busy", "true");
+    select.disabled = previous.disabled = next.disabled = true;
+    retry.hidden = true;
+    status.classList.remove("is-error");
+    status.hidden = false;
+    status.textContent = t("正在读取表格…");
+    try {
+      const payload = await modelingWorkspaceApi.getArtifactPreview(artifactId, PREVIEW_ROWS, signal, start, selected);
       if (signal.aborted) return;
       const table = previewTable(payload);
-      const meta = el("div", "table-preview-meta");
-      meta.append(
-        el("span", "", previewCountText(table)),
-        el("span", "", `${t("分隔符")}：${t(delimiterLabel(table.delimiter))}`),
-        el("span", "", `${t("编码")}：${table.encoding}`),
-      );
-      if (!table.columns.length && !table.rows.length) {
-        host.replaceChildren(el("p", "table-preview-status", t("文件为空，没有可预览的行")));
-        return;
+      offset = payload.offset ?? 0;
+      sheet = payload.sheet ?? undefined;
+      more = payload.offset !== undefined && table.truncated;
+      if (sheet !== undefined) {
+        if (!select.options.length) select.replaceChildren(...payload.sheets.map(name => new Option(name, name)));
+        select.value = sheet;
       }
-      host.replaceChildren(meta, previewTableElement(table));
-    })
-    .catch(error => {
-      if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
-      const reason = error instanceof Error ? error.message : String(error);
-      host.replaceChildren(el("p", "table-preview-status is-error", `${t("预览不可用")}：${reason}`));
-    });
+      sheetLabel.hidden = sheet === undefined;
+      pager.hidden = offset === 0 && !more;
+      const facts = [previewCountText(table, offset)];
+      if (table.delimiter) facts.push(`${t("分隔符")}：${t(delimiterLabel(table.delimiter))}`);
+      if (table.encoding) facts.push(table.encoding);
+      meta.textContent = facts.join(" · ");
+      toolbar.hidden = false;
+      body.replaceChildren();
+      if (table.columns.length || table.rows.length) body.append(previewTableElement(table));
+      status.textContent = table.shown ? "" : t("没有可预览的行");
+      status.hidden = table.shown > 0;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (sheet !== undefined) select.value = sheet;
+      status.textContent = `${t("预览不可用")}：${error instanceof Error ? error.message : String(error)}`;
+      status.classList.add("is-error");
+      retry.hidden = false;
+      retry.onclick = () => void load(start, selected);
+    } finally {
+      busy = false;
+      host.setAttribute("aria-busy", "false");
+      select.disabled = false;
+      previous.disabled = offset === 0;
+      next.disabled = !more;
+    }
+  }
+  select.onchange = () => void load(0, select.value);
+  previous.onclick = () => void load(Math.max(0, offset - PREVIEW_ROWS), sheet);
+  next.onclick = () => void load(offset + PREVIEW_ROWS, sheet);
+  void load(0);
 }
 
 function renderRawDataPanel(root: HTMLElement, profile: DatasetProfile): void {
@@ -585,7 +633,7 @@ function renderRawDataPanel(root: HTMLElement, profile: DatasetProfile): void {
     if (row.previewable) {
       loadPreviewInto(host, row.artifactId, controller.signal);
     } else {
-      host.append(el("p", "table-preview-status", t(row.downloadUrl ? "该格式不支持预览（只预览 csv / tsv）" : "产物不可下载，无法预览")));
+      host.append(el("p", "table-preview-status", t(row.downloadUrl ? "该格式不支持表格预览" : "产物不可下载，无法预览")));
     }
     template.append(section);
   }
@@ -692,25 +740,28 @@ function renderCleanDataPanel(root: HTMLElement, profile: DatasetProfile): void 
     outputsSection.append(el("p", "clean-data-empty-outputs", t("没有登记到清洗产物（cleaned/ 目录为空或产物未采集）。")));
   }
 
-  // 清洗后预览（s27）：每个可下载的清洗后数据表拉前 20 行；请求随面板重渲染取消
+  // 老版本沙盒登记的 JSON / XLSX 可能没有清洗后数据的角色，按原角色显示。
   previewControllers.get(panel)?.abort();
   const previewController = new AbortController();
   previewControllers.set(panel, previewController);
   const previewSections: HTMLElement[] = [];
-  for (const row of view.dataOutputs) {
+  for (const row of view.outputs) {
     if (!row.downloadUrl) continue;
+    const cleaned = row.role === "cleaned_data";
+    if (!cleaned && !(row.role === "other" && /\.(json|xlsx)$/i.test(row.name))) continue;
     const section = el("section", "focused-template-section clean-data-preview");
     const title = el("div", "focused-template-section-title");
     const heading2 = el("h2");
-    heading2.append(document.createTextNode(`${t("清洗后预览")} · `), el("strong", "", row.name));
-    title.append(heading2, el("span", "", `cleaned/${row.name}`));
+    heading2.append(document.createTextNode(`${t(cleaned ? "清洗后预览" : "文件预览")} · `), el("strong", "", row.name));
+    title.append(heading2);
+    if (cleaned) title.append(el("span", "", `cleaned/${row.name}`));
     section.append(title);
     const host = el("div", "table-preview-host");
     section.append(host);
     if (isPreviewableName(row.name, null)) {
       loadPreviewInto(host, row.artifactId, previewController.signal);
     } else {
-      host.append(el("p", "table-preview-status", t("该格式不支持预览（只预览 csv / tsv）")));
+      host.append(el("p", "table-preview-status", t("该格式不支持表格预览")));
     }
     previewSections.push(section);
   }
@@ -1528,7 +1579,15 @@ function renderApprovalEvidence(root: HTMLElement, outputs: StageOutputsPayload)
     block.setAttribute(APPROVAL_EVIDENCE_ATTR, evidence.approvalId);
     block.dataset.approvalEvidenceStamp = stamp;
     block.hidden = host.hidden;
-    const children: HTMLElement[] = [el("p", "approval-evidence-title", t("定稿前的事实核对"))];
+    const details = el("details");
+    details.open = block.querySelector("details")?.open ?? false;
+    const summary = el("summary", "approval-evidence-title", t("定稿前的事实核对"));
+    if (evidence.audit) {
+      summary.append(el("span", evidence.audit.total ? "approval-evidence-warn" : "approval-evidence-ok",
+        evidence.audit.total ? `${evidence.audit.total} ${t("处")}` : t("通过")));
+    }
+    details.append(summary);
+    const children: HTMLElement[] = [];
 
     if (evidence.audit) {
       const body = el("div");
@@ -1541,7 +1600,7 @@ function renderApprovalEvidence(root: HTMLElement, outputs: StageOutputsPayload)
           const item = el("li");
           item.append(el("span", "approval-evidence-scope", finding.scope));
           finding.numbers.forEach(token => item.append(el("code", "approval-evidence-token", token)));
-          item.append(el("span", "approval-evidence-reason", t(finding.reason)));
+          item.append(el("span", "approval-evidence-reason", finding.detail || t(finding.reason)));
           list.append(item);
         }
         if (evidence.audit.more > 0) {
@@ -1612,7 +1671,8 @@ function renderApprovalEvidence(root: HTMLElement, outputs: StageOutputsPayload)
       children.push(evidenceSection("checks", t("一致性检查"), body));
     }
 
-    block.replaceChildren(...children);
+    details.append(...children);
+    block.replaceChildren(details);
     if (!existing) host.insertAdjacentElement("beforebegin", block);
   }
 }
@@ -1621,8 +1681,8 @@ function renderApprovalEvidence(root: HTMLElement, outputs: StageOutputsPayload)
 
 /** 只有用户亲手编辑过的现场才算本机草稿（落盘时带 user_edited 标记）；
  *  旧记录或 Agent/模板快照没有该标记，不阻止真实论文正文的渲染。 */
-function hasUserPaperDraft(): boolean {
-  return readUserPaperDraft() !== null;
+function hasUserPaperDraft(editor: HTMLElement): boolean {
+  return editor.dataset.userEdited === "true" || (!editor.dataset.projectDraft && readUserPaperDraft() !== null);
 }
 
 /** 论文阶段还没产出，编辑器里却恢复出一篇串台存进来的别的任务的论文：记录降级，
@@ -1933,6 +1993,10 @@ function refreshPaperWordCount(editor: HTMLElement): void {
 // 上屏；多章排队按顺序播；节奏按积压量自适应；用户一开始编辑立即整段放行。
 
 const activePaperStreams = new WeakMap<HTMLElement, PaperTypewriter>();
+
+export function stopPaperStream(editor: HTMLElement): void {
+  activePaperStreams.get(editor)?.cancel();
+}
 /** 每个（运行, 版本）只播一次流式动画：阶段间软切换来回不重播。 */
 const streamedDraftKeys = new Set<string>();
 /** 只对新鲜产出（论文刚写完）做流式呈现，重开历史任务时直接完整渲染。 */
@@ -2186,7 +2250,7 @@ function liveEditor(root: HTMLElement): HTMLElement | null {
   if (!editor) return null;
   // 终稿已渲染（重看历史任务时事件重放）或用户已有草稿：直播一律不动编辑器
   if (editor.dataset.stageDraftVersion !== undefined) return null;
-  if (hasUserPaperDraft()) return null;
+  if (hasUserPaperDraft(editor)) return null;
   return editor;
 }
 
@@ -2276,12 +2340,21 @@ export function appendPaperSection(
   settle();
 }
 
+const latestManuscript = new WeakMap<HTMLElement, DocumentDraft>();
+
+export function restoreStageManuscript(editor: HTMLElement): void {
+  const root = editor.closest<HTMLElement>("[data-modeling-shell]");
+  const draft = root && latestManuscript.get(root);
+  if (root && draft) renderEditorPanel(root, draft);
+}
+
 function renderEditorPanel(root: HTMLElement, draft: DocumentDraft): void {
+  latestManuscript.set(root, draft);
   const editor = root.querySelector<HTMLElement>('.editor-page[contenteditable="true"]');
   if (!editor) return;
   // 用户主权：用户编辑过的本机草稿绝不覆盖；同一版本正文只填充一次。
   if (editor.dataset.stageDraftVersion === String(draft.version)) return;
-  if (hasUserPaperDraft()) {
+  if (hasUserPaperDraft(editor)) {
     // 正文不动，但大纲要按编辑器里实际的章标题给：恢复的草稿就是用户看到的论文，
     // 目录不能停在模板空态（2026-09-17 报障：正文一万六千字、大纲「将在论文生成后显示」）
     syncPaperOutlineFromEditor(root);

@@ -31,6 +31,11 @@ const FINDING_KIND_COUNT_LABELS: Record<string, string> = {
   phantom_figure: "处图表引用不实",
   phantom_table: "处图表引用不实",
   unverified_citation: "处引用未经验证",
+  semantic_inconsistency: "处结论与依据不一致",
+  semantic_review_incomplete: "处事实核对未完成",
+  evidence_gap: "处待补证据",
+  page_length: "处篇幅偏差",
+  page_review_incomplete: "处页数待核验",
 };
 const FINDING_KIND_OTHER_LABEL = "处其他发现";
 

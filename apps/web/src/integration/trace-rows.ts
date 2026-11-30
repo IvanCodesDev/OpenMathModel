@@ -434,5 +434,8 @@ export function processGroupTitle(promptIds: readonly string[], steps: readonly 
     const label = activityLabel(promptId) || thinkingStage(promptId);
     if (label) return label;
   }
-  return steps.every(step => READ_ONLY_STEPS.has(step)) ? "查看工作区" : "执行步骤";
+  if (steps.every(step => READ_ONLY_STEPS.has(step))) return "查看工作区";
+  if (steps.includes("run")) return "运行并检验代码";
+  if (steps.includes("write")) return "更新工作区文件";
+  return "分析任务";
 }

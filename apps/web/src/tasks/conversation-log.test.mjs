@@ -24,7 +24,26 @@ const {
   loadConversationLog,
   parseConversationLog,
   sanitizeTrace,
+  visibleReplyTrace,
 } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(outputText)}`);
+
+test("old routing rows stay hidden beside real work in a restored reply", () => {
+  const titles = ["接待判定", "已判定问题难度 · 3/5", "分析请求", "选择对话工具", "选择回答方式", "计算", "读取知识卡片"];
+  const rows = titles.map(title => ({ title, icon: "list-checks" }));
+  assert.deepEqual(visibleReplyTrace(rows).map(row => row.title), ["查阅知识库"]);
+});
+
+test("one attachment check retains both source excerpts, without a separate arithmetic row", () => {
+  const read = { icon: "files", title: "核对附件", detail: "甲.txt · 摘录开头 · 甲方报价\n乙.txt · 摘录开头 · 乙方报价" };
+  const lookup = { icon: "magnifying-glass", title: "查找对话记录", suffix: "含税" };
+  assert.deepEqual(visibleReplyTrace([read, lookup]), [read]);
+  const rows = visibleReplyTrace([read, { ...lookup, detail: "甲.txt · 摘录第 2 行 · 含税 28\n乙.txt · 摘录第 2 行 · 含税 32" },
+    { icon: "calculator", title: "计算", suffix: "32-28" }]);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].detail, /含税 28[\s\S]*含税 32/);
+  assert.ok(!rows[0].detail.includes("摘录开头"));
+  assert.deepEqual(visibleReplyTrace(rows), rows);
+});
 
 const wrap = entries => JSON.stringify({ entries, saved_at: 1 });
 const RUN = "run_0123456789abcdef0123456789abcdef";

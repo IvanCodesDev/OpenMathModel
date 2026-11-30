@@ -1178,6 +1178,27 @@
 }
 
 /* Composer responsiveness: preserve the original visual styling, only constrain layout. */
+.composer .web-search-option {
+  position: relative;
+  cursor: pointer;
+}
+.composer .web-search-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.web-search-option > .ph {
+  pointer-events: none;
+}
+.composer .web-search-option:has(input:focus-visible) {
+  outline: 2px solid #376fbb;
+  outline-offset: -2px;
+}
+
 .modeling-chat-pane .composer-tools {
   grid-template-columns: minmax(0, 1fr) minmax(132px, 190px) 38px;
   gap: 6px;
@@ -1289,8 +1310,7 @@
 .focused-agent-head .assistant-id { display: flex; align-items: center; gap: 12px; color: #383835; font-size: 26px; font-weight: 680; }
 .focused-agent-head .assistant-logo { width: 29px; height: 29px; }
 .focused-agent-scroll { min-height: 0; padding: 5px 28px 13px; flex: 1 1 auto; overflow: auto; scrollbar-width: thin; }
-.focused-agent-scroll { scrollbar-width: none; }
-.focused-agent-scroll::-webkit-scrollbar { display: none; }
+.focused-agent-scroll { scrollbar-color: #bdc5cd transparent; scrollbar-gutter: stable; overscroll-behavior-y: contain; }
 .focused-activity-list { position: relative; margin-bottom: 18px; }
 .focused-activity-list.collapsed { display: none; }
 .focused-activity-list::before { content: ""; position: absolute; top: 23px; bottom: 23px; left: 12px; width: 1px; background: #e1e6e2; }
@@ -4225,6 +4245,12 @@ html[data-reduce-motion="on"] .assistant-block-reveal { animation: none; }
    盒子里自己滚。盒高约 10 行（同日用户复验后从 380px 再压矮），比生成中的实时
    矮窗（220px，见下）只高一点，展开后前后过程行仍在同一屏里。滚动条用细版、
    贴容器底色，保持低权重容器的观感。 */
+.stream-detail a.stream-source-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
 .stream-detail pre {
   margin: 0;
   max-height: min(260px, 40vh);
@@ -4380,6 +4406,18 @@ html[data-reduce-motion="on"] .assistant-block-reveal { animation: none; }
   color: #4c4c48;
 }
 .approval-evidence-title { margin: 0 0 6px; font-weight: 650; color: #3a3a36; }
+.approval-evidence, .approval-options { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.approval-evidence summary, .approval-options summary { cursor: pointer; }
+.approval-evidence summary { margin: 0; }
+.approval-evidence summary span { margin-inline-start: .75em; font-size: 12px; font-weight: 500; }
+.approval-evidence details[open] > summary { padding-bottom: 6px; border-bottom: 1px solid #e4e4e1; }
+.approval-evidence-section > *, .approval-evidence-findings li > * { min-width: 0; max-width: 100%; white-space: normal; }
+.approval-picker { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; font-weight: 600; }
+.approval-picker[hidden] { display: none; }
+.approval-picker select { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #cdd3d9; border-radius: 8px; background: #fff; color: #252c32; font: inherit; }
+.approval-options:has(.approval-picker) { padding: 12px; border: 1px solid #dce1e6; border-radius: 10px; background: #fff; font-size: 13px; }
+.approval-picker-hint, .approval-options details { margin: 0; color: #59636d; line-height: 1.5; }
+.approval-options details { font-size: 12px; }
 .approval-evidence-section { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 4px 10px; margin: 4px 0; }
 .approval-evidence-label { color: #6d6d67; font-weight: 500; }
 .approval-evidence-ok { color: #2f7d4f; }
@@ -4820,7 +4858,7 @@ html[data-reduce-motion="on"] .focused-step[data-stage-status="RUNNING"] .focuse
    （0,2,0）会压过单类名写法，单写 .editor-toolbar / .editor-page 是不生效的。
    .outline 是例外：那些前缀规则都没碰 display，单类名隐藏仍然有效。 */
 @media (max-width: 820px) {
-  .paper-only-editor .editor-layout,
+  .focused-stage-pane .paper-only-editor .editor-layout,
   .workflow-editor .editor-layout { grid-template-columns: minmax(0, 1fr); }
   .outline { display: none; }
   .paper-only-editor .editor-toolbar { height: 52px; flex-basis: 52px; padding: 0 12px; gap: 10px; }
@@ -4994,64 +5032,54 @@ html[data-reduce-motion="on"] .focused-step[data-stage-status="RUNNING"] .focuse
   .focused-report-card > h1 { font-size: 16px; }
 }
 
-/* ─────────────────────────────────────────────────────────────
-   revision 33 — 2026-08-13 建模工作台的手机形态：单栏 + 分段切换。
-
-   上一版把左右两栏按 44%/56% 上下堆叠，是把桌面布局压扁而不是设计移动端：
-   Agent 栏扣掉 62px 标题和 118px 输入框后几乎不剩内容区。改成一次只显示一侧，
-   由顶部分段控件切换，两边都能占满整屏。桌面端完全不受影响（控件 display:none）。
-   ───────────────────────────────────────────────────────────── */
-
-.modeling-pane-switch { display: none; }
-
+/* On phones the stage document and its conversation share one reading surface. */
 @media (max-width: 820px) {
-  .focused-modeling-split,
-  .modeling-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 8px;
-    padding: 8px 10px 10px;
-  }
-  .focused-modeling-split > .modeling-resizer,
-  .modeling-split > .modeling-resizer { display: none; }
-
-  /* 聚焦版工作台的顶栏是绝对定位的透明覆盖层（50px），高度也由两类名规则
-     锁成 100vh；这里按同等特异性改成动态视口高，并把内容整体压到顶栏之下。 */
   .modeling-clone-shell .focused-modeling-split {
+    display: block;
     height: 100dvh;
-    padding: 56px 10px 10px;
-  }
-  .modeling-clone-shell .focused-agent-pane,
-  .modeling-clone-shell .focused-modeling-resizer { margin-top: 0; }
-
-  .modeling-pane-switch {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 3px;
-    padding: 3px;
-    border-radius: 10px;
-    background: #ececea;
-  }
-  .modeling-pane-switch button {
-    height: 34px;
     padding: 0;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: #5f5f5a;
-    font-size: 13px;
-  }
-  .modeling-pane-switch button.active {
-    background: #fff;
-    color: #1b1b19;
-    font-weight: 600;
-    box-shadow: 0 1px 2px rgba(20, 20, 18, .08);
   }
 
-  [data-modeling-split][data-mobile-pane="stage"] > .focused-agent-pane,
-  [data-modeling-split][data-mobile-pane="stage"] > .modeling-agent-pane,
-  [data-modeling-split][data-mobile-pane="agent"] > .focused-stage-pane,
-  [data-modeling-split][data-mobile-pane="agent"] > .modeling-stage-pane { display: none; }
+  .modeling-clone-shell .focused-agent-pane {
+    height: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .focused-modeling-split > .modeling-resizer,
+  .focused-agent-chat > .focused-agent-head { display: none; }
+
+  .focused-agent-chat > .focused-agent-scroll {
+    padding: 0;
+    scrollbar-gutter: auto;
+    overflow-x: hidden;
+  }
+
+  .focused-agent-scroll > :not(.focused-stage-pane) { margin-inline: 16px; }
+
+  .focused-agent-scroll > .focused-stage-pane {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+  }
+
+  .focused-stage-pane > .focused-modeling-topbar {
+    position: static;
+    height: 44px;
+    padding-inline: 12px;
+  }
+
+  .focused-modeling-topbar .focused-task-name { display: inline-flex; }
+
+  .focused-agent-scroll .focused-stage-pane .focused-workspace,
+  .focused-agent-scroll .focused-stage-pane .focused-workspace-panel.active {
+    min-height: 0;
+    height: auto;
+    overflow: visible;
+  }
 
   /* 文档区页签在桌面上是绝对定位压在面板顶部、由更大的面板留白避让；
      手机档面板留白收紧后会被盖住一截，改回文档流由 flex 正常分配高度。 */
@@ -6462,15 +6490,10 @@ html[data-reduce-motion="on"] .editor-page .editor-stream-caret {
    用户得自己往下滑才找得到输入框）。滚动收进消息线程内部，输入框常驻视口底部
    ——与执行页 chat-scroll + composer 的布局语义一致。模型菜单等浮层是
    position:fixed，不受这里 overflow 裁剪。
-   横向内边距同时清零：线程要全宽铺开让滚动条贴住主区右缘（挂在 865px
-   版心右侧会浮在页面中间）；只动左右，顶/底内边距原样保留（手机档
-   56px 顶距是给抽屉按钮让位的）。
    position: relative 给线程做绝对定位的包含块（见下）。 */
 .new-screen[data-home-chat="on"] {
   position: relative;
   height: 100%;
-  padding-left: 0;
-  padding-right: 0;
   overflow: hidden;
 }
 /* 线程（home-chat.ts 动态插入）作为唯一滚动容器铺满整个主区（inset: 0），
@@ -6511,6 +6534,57 @@ html[data-reduce-motion="on"] .editor-page .editor-stream-caret {
 /* 手机档：抽屉按钮悬浮在左上角（fixed），线程铺满后首屏内容要从它下面让开 */
 @media (max-width: 820px) {
   .new-screen[data-home-chat="on"] .home-chat-thread { padding-top: 72px; }
+}
+
+/* Only an empty composer waiting for the current reply uses the single row. */
+.composer[data-awaiting-reply]:not(:has(.composer-attachments:not([hidden]), .composer-context-chips:not([hidden]))) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "tools field model send";
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  height: auto;
+  min-height: 0;
+  flex: 0 0 auto;
+  border-radius: 26px;
+
+  & .composer-tools { display: contents; }
+  & .composer-tool-group {
+    grid-area: tools;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    overflow: visible;
+  }
+  & .composer-tool-group .tool-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 32px;
+    min-width: 32px;
+    max-width: none;
+    height: 32px;
+    padding: 0;
+  }
+  & .composer-tool-group :is(.tool-label, .ph-caret-down) { display: none; }
+  & .composer-input-row { grid-area: field; min-width: 0; }
+  & textarea {
+    height: 24px;
+    min-height: 24px;
+    line-height: 24px;
+    padding: 0;
+  }
+  & .composer-model-picker { grid-area: model; width: auto; min-width: 0; max-width: 120px; }
+  & .composer-model { width: auto; min-width: 0; max-width: 100%; }
+  & .send-button { grid-area: send; width: 36px; min-width: 36px; height: 36px; }
+
+  @container (max-width: 540px) {
+    & .composer-model { max-width: 18cqi; height: 34px; padding: 0 3px; justify-content: center; }
+    & .composer-model :is(.composer-model-icon, .ph-caret-down) { display: none; }
+    & .composer-model [data-model-picker-label] { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
 }
 .home-chat-thread .user-message { justify-content: flex-end; display: flex; }
 .home-chat-thread .assistant-block { margin: 0 0 30px; }
@@ -6772,7 +6846,18 @@ html[data-reduce-motion="on"] .editor-page .editor-stream-caret {
 .raw-data-template .raw-data-staged.is-no { color: #a8711c; }
 .raw-data-empty span { line-height: 1.6; }
 .table-preview-host { margin-top: 8px; }
-.table-preview-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 6px; font-size: 12px; color: #6a6a65; }
+.table-preview-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+.table-preview-meta, .table-preview-sheet { font-size: 12px; color: #6a6a65; }
+.table-preview-sheet, .table-preview-pager { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.table-preview-sheet select, .table-preview-pager button, .table-preview-retry {
+  max-width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid #dededb;
+  border-radius: 6px; background: #fff; color: #343432; font: inherit; font-size: 12px;
+}
+.table-preview-sheet select { max-width: min(22ch, 65vw); }
+.table-preview-pager { margin-inline-start: auto; }
+.table-preview-pager button:disabled { color: #858581; background: #f5f5f3; }
+.table-preview-body { min-width: 0; overflow-x: auto; }
+.table-preview-host [hidden] { display: none; }
 .table-preview-status { margin: 6px 0 0; font-size: 13px; color: #6a6a65; }
 .table-preview-status.is-error { color: #b3382c; }
 .focused-workspace .table-preview th,
@@ -7136,3 +7221,7 @@ body[data-auth-gate] .main { visibility: hidden; }
 .follow-up-reply > .agent-stream + .focused-stage-cta { margin-top: 2px; }
 .follow-up-reply > .approval-options + .running-live-cta,
 .follow-up-reply > .approval-options + .focused-stage-cta { margin-top: 0; }
+[data-run-status="COMPLETED"] .material-supplement,
+[data-run-status="CANCELLED"] .material-supplement {
+  display: none;
+}

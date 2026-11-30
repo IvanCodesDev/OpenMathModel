@@ -103,8 +103,10 @@ export async function collectConversationAttachments(
     if (parse?.images) meta.push(`${parse.images} 张图`);
     const capped = text.slice(0, Math.max(0, Math.min(PER_ATTACHMENT_CAP, budget)));
     budget -= capped.length;
-    const body = capped || `（未能提取文本${parse?.notice ? `：${parse.notice}` : ""}）`;
-    sections.push(`【附件：${item.file.name}】（${meta.join("，")}）\n${body}`);
+    // 一份已读附件占一条 JSON 记录。正文里的换行、文件名或用户追问不会串入另一份证据。
+    sections.push(capped
+      ? `【附件摘录】${JSON.stringify({ name: item.file.name, text: capped })}`
+      : `【附件：${item.file.name}】（${meta.join("，")}）\n（未能提取文本${parse?.notice ? `：${parse.notice}` : ""}）`);
   }
   return {
     block: `用户随本条消息提供了 ${items.length} 个附件，内容如下：\n\n${sections.join("\n\n")}`,

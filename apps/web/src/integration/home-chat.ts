@@ -19,6 +19,7 @@
  */
 
 import { collectConversationAttachments } from "../attachments/conversation-context";
+import { renderWebSources } from "./stream-item";
 import type { AttachmentStore } from "../attachments/store";
 import { fetchMe } from "../auth/api";
 import { openAuthDialog } from "../auth/auth-dialog";
@@ -30,7 +31,7 @@ import {
   newChatSessionId,
   touchChatSession,
 } from "../tasks/chat-sessions";
-import { loadConversationLog, type ConversationLogEntry } from "../tasks/conversation-log";
+import { loadConversationLog, visibleReplyTrace, type ConversationLogEntry, type ConversationTraceRow } from "../tasks/conversation-log";
 import { decorateCodeBlocks } from "../text/code-blocks";
 import { renderMarkdown } from "../text/markdown";
 import { typesetMath } from "../text/math-typeset";
@@ -55,6 +56,7 @@ import {
 import type { TaskIntakePendingTask, TaskIntakeResult, TaskIntakeTurn } from "./modeling-workspace-api";
 import { hydrateRecentTasks } from "./recent-tasks";
 import { mountReplyActions } from "./reply-actions";
+import { attachRowDetail, createStreamItem, formatElapsed } from "./stream-item";
 
 const AGENT_ID_HTML =
   '<img class="project-logo assistant-logo" src="/assets/OpenMathModel_IP_Crop.png" alt="" aria-hidden="true"><span>Agent</span>';
@@ -143,6 +145,50 @@ function appendAssistantBlock(thread: HTMLElement): HTMLElement {
     <div class="analysis-copy"><p class="thinking-plain"><span class="thinking-label thinking-shimmer">${t("思考中…")}</span></p></div>`;
   thread.append(block);
   return block;
+}
+
+/** 同一执行行从开始到落定就地更新；刷新时从服务端的同一份快照还原。 */
+function showTrace(block: HTMLElement, rows: ConversationTraceRow[] | undefined): void {
+  if (!rows) return;
+  const visible = visibleReplyTrace(rows);
+  let trace = block.querySelector<HTMLElement>(".reply-trace");
+  if (!visible.length) {
+    trace?.remove();
+    return;
+  }
+  if (!trace) {
+    trace = document.createElement("div");
+    trace.className = "agent-stream reply-trace";
+    block.querySelector(".assistant-id")?.after(trace);
+  }
+  while (trace.children.length > visible.length) trace.lastElementChild!.remove();
+  visible.forEach((row, index) => {
+    const title = [t(row.title), row.suffix].filter(Boolean).join(" · ");
+    let item = trace.querySelector<HTMLElement>(`:scope > :nth-child(${index + 1})`);
+    if (!item || item.dataset.sourceTitle !== row.title) {
+      const next = createStreamItem(row.icon, title, row.title.endsWith("失败") ? "待处理" : row.icon === "calculator" ? "执行" : "查证");
+      next.dataset.sourceTitle = row.title;
+      if (item) item.replaceWith(next);
+      else trace.append(next);
+      item = next;
+    }
+    const label = item.querySelector<HTMLElement>(".stream-title")!;
+    if (label.textContent !== title) label.textContent = title;
+    const elapsed = item.querySelector("time")!;
+    elapsed.textContent = typeof row.elapsed_ms === "number" ? formatElapsed(row.elapsed_ms) : (row.elapsed ?? "");
+    if (row.detail) {
+      const pre = item.querySelector("pre") ?? attachRowDetail(item);
+      if (pre.textContent !== row.detail) pre.textContent = row.detail;
+    }
+    renderWebSources(item, row.web_sources);
+    const existingNote = item.querySelector<HTMLElement>(".stream-narration");
+    if (row.narration && row.narration !== row.detail) {
+      const paragraph = existingNote ?? document.createElement("p");
+      paragraph.className = "stream-narration";
+      paragraph.textContent = t(row.narration);
+      if (!existingNote) item.append(paragraph);
+    } else existingNote?.remove();
+  });
 }
 
 /**
@@ -308,6 +354,7 @@ export function resetHomeChat(): void {
 /** 重建一条已定格的回复（本机旧记录与服务端已结束的轮同一形态）。 */
 function appendSettledReply(thread: HTMLElement, entry: ConversationLogEntry): void {
   const block = appendAssistantBlock(thread);
+  showTrace(block, entry.trace);
   const copy = block.querySelector<HTMLElement>(".analysis-copy")!;
   // 思考过程随记录一起回来：正文上方重建折叠的「已思考」回看盒
   if (entry.reasoning) block.insertBefore(createRestoredThinkingBlock(entry.reasoning), copy);
@@ -397,6 +444,7 @@ function setSendButtonGenerating(root: HTMLElement, on: boolean): void {
       button.title = t("暂停生成");
       button.setAttribute("aria-label", t("暂停生成"));
     } else {
+      button.closest(".composer")?.removeAttribute("data-awaiting-reply");
       delete button.dataset.mode;
       button.innerHTML = '<i class="ph ph-arrow-up" aria-hidden="true"></i>';
       button.title = t("发送（Enter）");
@@ -424,6 +472,8 @@ export function beginHomeChatTurn(
   const thread = ensureThread(root);
   if (!thread) return null;
   const wasChatting = root.dataset.homeChat === "on";
+  const composer = root.querySelector(".composer");
+  composer?.setAttribute("data-awaiting-reply", "");
   root.dataset.homeChat = "on";
   const message = appendUserBubble(thread, text, referenceTitles);
   const block = appendAssistantBlock(thread);
@@ -432,6 +482,7 @@ export function beginHomeChatTurn(
     thread,
     block,
     discard() {
+      composer?.removeAttribute("data-awaiting-reply");
       message.remove();
       block.remove();
       // 这一对是欢迎态下的第一条：撤回后线程空了，把 hero 也还回来
@@ -444,6 +495,7 @@ export function beginHomeChatTurn(
 }
 
 export interface HomeChatTurnOptions {
+  webSearch?: boolean;
   /** @ 引用资料的上下文块（composerReferenceBlock）：只进请求正文，不进气泡。 */
   referenceContext?: string;
   /** 引用标题：气泡下方的 @ 徽标如实标注。 */
@@ -486,6 +538,13 @@ async function presentReply(
   try {
     const { text: reply, turnId } = await run(
       {
+        onTurnStarted: turn => {
+          if (!root.isConnected || turn.scope_id !== activeChatId || !turn.persisted) return;
+          const url = new URL(window.location.href);
+          url.searchParams.set("chat", turn.scope_id);
+          window.history.replaceState(window.history.state, "", url);
+        },
+        onMeta: meta => showTrace(block, meta.agent_trace),
         onReasoning: (_delta, full) => {
           // 思考流入场也跟随滚动（与执行页同节奏）：用户已在底部才吸底，翻上去回看不打扰
           const stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 140;
@@ -582,6 +641,7 @@ export async function runHomeChatTurn(
   const { thread, block } = pending;
   rememberTurn("user", text);
   if (options.localReply !== undefined) {
+    root.querySelector(".composer")?.removeAttribute("data-awaiting-reply");
     settleLocalReply(block, options.localReply);
     rememberTurn("assistant", options.localReply);
     return true;
@@ -600,6 +660,7 @@ export async function runHomeChatTurn(
       ...(attachmentContext ? { attachmentContext } : {}),
       ...(attachmentNames.length ? { attachmentNames } : {}),
       ...(options.intake ? { intake: options.intake } : {}),
+      webSearch: options.webSearch,
       signal,
     },
   ));

@@ -7,7 +7,9 @@
 
 import type { Artifact } from "@openmathmodel/contracts";
 import { WorkspaceApiError } from "../integration/modeling-workspace-api";
-import type { Attachment, AttachmentStore } from "./store";
+import { describeFormat, type FormatDescriptor } from "./formats";
+import { parseAttachment } from "./parse";
+import type { AttachmentStore } from "./store";
 
 const ARTIFACT_ID_PATTERN = /^art_[0-9a-f]{32}$/;
 
@@ -18,13 +20,20 @@ export interface UploadReport {
 }
 
 async function uploadOne(
-  attachment: Attachment,
+  file: File,
+  kind: FormatDescriptor["artifactKind"],
   projectId: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
+  supplement?: { runId: string; excerpt: string },
 ): Promise<string> {
   const body = new FormData();
-  body.append("file", attachment.file, attachment.file.name);
-  body.append("kind", attachment.descriptor.artifactKind);
+  body.append("file", file, file.name);
+  body.append("kind", kind);
+  if (supplement) {
+    body.append("run_id", supplement.runId);
+    body.append("supplement", "true");
+    body.append("excerpt", supplement.excerpt);
+  }
 
   const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/artifacts`, {
     method: "POST",
@@ -40,6 +49,12 @@ async function uploadOne(
   const artifact = payload as Artifact;
   if (!ARTIFACT_ID_PATTERN.test(artifact?.id ?? "")) throw new Error("产物接口返回了无效的 artifact_id");
   return artifact.id;
+}
+
+export async function uploadSupplement(file: File, projectId: string, runId: string): Promise<string> {
+  const parsed = await parseAttachment(file);
+  return uploadOne(file, describeFormat(file.name, file.type).artifactKind, projectId, undefined,
+    { runId, excerpt: parsed.text.slice(0, 4000) });
 }
 
 /**
@@ -61,7 +76,7 @@ export async function uploadAttachments(
     if (signal.aborted) break;
     store.update(attachment.id, { phase: "uploading", uploadError: undefined });
     try {
-      const artifactId = await uploadOne(attachment, projectId, signal);
+      const artifactId = await uploadOne(attachment.file, attachment.descriptor.artifactKind, projectId, signal);
       uploaded += 1;
       store.update(attachment.id, { phase: "uploaded", artifactId });
     } catch (error) {

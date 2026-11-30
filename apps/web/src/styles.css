@@ -947,6 +947,8 @@ i[class^="ph"], i[class*=" ph"] { font-size: 19px; line-height: 1; }
 .modal label { display: block; margin: 14px 0 7px; color: #666; }
 .modal input, .modal textarea { width: 100%; border: 1px solid #ddd; border-radius: 7px; padding: 11px; }
 .modal textarea { height: 90px; resize: none; }
+.modal input[name="draft-choice"] { width: auto; padding: 0; margin: 0 8px 0 0; vertical-align: middle; }
+.modal [data-draft-excerpt] { display: block; margin-left: 22px; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
 .modal-actions button { height: 39px; padding: 0 20px; }
 .toast {

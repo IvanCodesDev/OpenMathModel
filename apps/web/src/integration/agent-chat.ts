@@ -16,7 +16,7 @@
 
 import type { ChatImagePayload } from "../attachments/image-passthrough";
 import { collectTaskAttachmentContext, resetTaskAttachmentContext } from "../attachments/task-attachment-context";
-import { loadConversationLog, type ConversationLogEntry } from "../tasks/conversation-log";
+import { loadConversationLog, visibleReplyTrace, type ConversationLogEntry } from "../tasks/conversation-log";
 import { currentChatMode } from "./chat-mode";
 import {
   ChatError,
@@ -193,7 +193,10 @@ export function entryFromTurn(turn: ChatTurnView): ConversationLogEntry {
   // 运行控制回执（ADR-0018）随轮落在 meta.actions；页面侧补写的 trace 已含这些行
   // （发起 / 续接的那一页在收到事件时同步记入轨迹），只有轨迹没来得及补写
   // （回复未完成就离开）的轮才由回执重建，避免重复。
-  const trace = turn.trace?.length ? turn.trace : (turn.meta?.actions ?? []).map(actionTraceRow);
+  const stored = visibleReplyTrace(turn.trace ?? turn.meta?.agent_trace ?? []);
+  const actions = (turn.meta?.actions ?? []).map(actionTraceRow);
+  const trace = [...stored, ...actions.filter(action => !stored.some(row =>
+    row.title === action.title && (row.suffix ?? "") === (action.suffix ?? "")))];
   return {
     role: "assistant",
     text: turn.reply || "",
@@ -271,6 +274,7 @@ function routeExtras(routing: { route?: string }, text: string): Record<string, 
 }
 
 export interface ChatTurnOptions {
+  webSearch?: boolean;
   /** 随消息发送的附件上下文块（ADR-0010 批次三）；只进请求内容，不进气泡展示。 */
   attachmentContext?: string;
   /** 本轮是系统自动发起的开场分析：记录只保留回复，不留用户气泡。 */
@@ -339,6 +343,9 @@ export async function sendConversationTurn(
     : routeSelection();
   const body = {
     messages: [...history],
+    web_search: options.webSearch === true && !options.openingAnalysis,
+    route_question: text.slice(0, 8000),
+    ...(options.attachmentNames?.length ? { attachments: options.attachmentNames } : {}),
     ...routing,
     ...routeExtras(routing, text),
     ...(images ? { images } : {}),
@@ -510,6 +517,7 @@ function applyTerminalView(view: ChatTurnView, state: FollowState, handlers: Cha
     handlers.onDelta?.(missing, state.full);
   }
   Object.assign(state.meta, view.meta);
+  handlers.onMeta?.(state.meta);
   applyEvent(terminalEventFor(view), state, handlers);
 }
 

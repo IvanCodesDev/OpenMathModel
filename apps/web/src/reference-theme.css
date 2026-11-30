@@ -38,7 +38,7 @@ html:root {
 }
 
 /* 建模流程右侧正文与资源目录页使用同一贴边轮廓：正文铺到视口右侧与底部，
-   左侧 Agent 仍保留原有底部留白。手机端继续沿用双面板切换所需的安全边距。 */
+   左侧 Agent 仍保留原有底部留白。手机端正文铺满视口。 */
 @media (min-width: 821px) {
   .modeling-clone-shell .focused-modeling-split {
     padding-right: 0;
@@ -164,6 +164,11 @@ html:root :is(.composer-shortcuts button:hover, .composer-shortcuts button.activ
   color: var(--ink);
 }
 
+html:root .composer .web-search-option:has(input:checked) {
+  background: #ccd3dc;
+  color: var(--ink);
+}
+
 html:root :is(.primary, .primary-small, .send-button, .focused-stage-cta) {
   border-color: var(--ink);
   background: var(--ink);
@@ -205,23 +210,23 @@ html:root body[data-screen="projects"] {
   --project-secondary: var(--muted);
 }
 
-/* Keep the mobile toolbar clearance required by the existing drawer layout. */
+/* The mobile document surface extends to the viewport edges. */
 @media (max-width: 820px) {
   :root {
-    --shell-radius: 24px;
-    --shell-top-inset: 10px;
+    --shell-radius: 0px;
+    --shell-top-inset: 0px;
   }
 
-  .modeling-clone-shell .focused-modeling-split { padding-top: 56px; }
+  .modeling-clone-shell .focused-modeling-split { padding-top: 0; }
 
   .focused-stage-pane {
     border-radius: var(--shell-radius) 0 var(--shell-radius) var(--shell-radius);
     background: var(--ax-surface);
   }
 
-  .focused-stage-pane .focused-workspace:has(.focused-workspace-tabs) > .focused-workspace-panel.active {
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
+  .focused-stage-pane .focused-workspace .focused-workspace-tabs,
+  .focused-stage-pane .focused-workspace .focused-workspace-panel.active {
+    border-radius: 0;
   }
 }
 
@@ -348,6 +353,11 @@ html:root .method-tree .tree-child.active { background: #eaf0f6; color: var(--in
 }
 
 @media (max-width: 820px) {
+  html:root :is(body, .app-shell, .sidebar, .modeling-clone-shell, .omm-login,
+                .settings-sidebar, .settings-content, .settings-scroll, .method-tree) {
+    background-color: #fff;
+  }
+
   .resource-library { padding: 62px 20px 28px; }
   .resource-library .resource-tools .search-box,
   .paper-library-controls .search-box { max-width: none; flex-basis: 100%; }

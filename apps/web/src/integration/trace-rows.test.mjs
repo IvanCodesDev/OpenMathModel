@@ -197,7 +197,7 @@ test("process groups say what the agent was doing", () => {
   assert.equal(processGroupTitle(["", "experiment_code.sandbox"], ["probe", "think", "run"]), "编写并调试实验代码");
   assert.equal(processGroupTitle(["experiment_code.sandbox.r"], ["think"]), "编写并调试实验代码", "多语言模板后缀同口径");
   assert.equal(processGroupTitle([], ["list", "read", "probe"]), "查看工作区");
-  assert.equal(processGroupTitle([], ["run", "list"]), "执行步骤");
+  assert.equal(processGroupTitle([], ["run", "list"]), "运行并检验代码");
   assert.equal(thinkingStage("validating.sandbox"), "稳健性检验");
   assert.equal(thinkingStage("unknown.prompt"), "");
   assert.equal(activityLabel("model_planning.proposer"), "提出候选方案");
