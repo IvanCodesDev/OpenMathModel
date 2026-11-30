@@ -13,20 +13,22 @@ def draft_fingerprint(previous):
     ).hexdigest()
 
 
+def latest_review_command(requirements):
+    command = None
+    for text in requirements:
+        if isinstance(text, str) and text.strip().startswith(PREFIX):
+            command = text.strip()
+    return command
+
+
 def existing_draft(feedback, requirements, evidence, figures, references):
-    commands = [
-        text.strip()
-        for text in requirements
-        if isinstance(text, str) and text.strip().startswith(PREFIX)
-    ]
-    if not commands:
-        return None
-    if commands[-1] == PREFIX + "off":
+    command = latest_review_command(requirements)
+    if command is None or command == PREFIX + "off":
         return None
     if not feedback or feedback.get("target_state") != "PAPER_WRITING":
         return None
     previous = (feedback.get("superseded") or {}).get("PAPER_WRITING")
-    if not isinstance(previous, dict) or commands[-1] != PREFIX + draft_fingerprint(previous):
+    if not isinstance(previous, dict) or command != PREFIX + draft_fingerprint(previous):
         raise ValueError("原稿复核请求与当前草稿版本不一致，请重新绑定当前版本")
     sections = previous.get("sections")
     if (

@@ -315,7 +315,7 @@ def _on_review_resolved(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
                 resume,
                 reason=payload.get("reason") or review.reason,
                 from_state=(WORK_SEQUENCE[-1] if review.revision_round > 0 else review.resume_state).value,
-                auto=False,
+                auto=str(payload.get("reason") or "").startswith("harness:redo:"),
                 via_edge=payload.get("via_edge"),
                 iteration=payload.get("iteration"),
             )

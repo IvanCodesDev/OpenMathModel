@@ -17,11 +17,12 @@ from sqlalchemy.exc import IntegrityError, PendingRollbackError
 
 from omm_contracts import TaskRunStatus
 
+from .actions import settle_legacy_paper_gate
 from .config import Settings
 from .db import Database
 from .engine_glue import advance_run
 from .events import lock_run
-from .orm import TaskRunRow
+from .orm import ApprovalRequestRow, TaskRunRow
 
 logger = logging.getLogger("omm.runner")
 
@@ -116,7 +117,10 @@ class WorkflowAdvancer:
             run = lock_run(session, run_id)
             if run is None:
                 return None
-            advance_run(session, run)
+            if run.status == TaskRunStatus.WAITING_APPROVAL.value:
+                settle_legacy_paper_gate(session, run)
+            else:
+                advance_run(session, run)
             session.commit()
             return run.status
         except (IntegrityError, PendingRollbackError) as error:
@@ -150,6 +154,15 @@ class WorkflowAdvancer:
                             TaskRunRow.auto_start.is_(True),
                         ),
                         TaskRunRow.status == TaskRunStatus.RUNNING.value,
+                        and_(
+                            TaskRunRow.status == TaskRunStatus.WAITING_APPROVAL.value,
+                            TaskRunRow.current_node == "PAPER_WRITING",
+                            select(ApprovalRequestRow.id).where(
+                                ApprovalRequestRow.run_id == TaskRunRow.id,
+                                ApprovalRequestRow.status == "PENDING",
+                                ApprovalRequestRow.evidence["gate"].as_string() == "G4",
+                            ).exists(),
+                        ),
                     )
                 )
             ).scalars()

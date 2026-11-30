@@ -106,9 +106,7 @@ def build_real_nodes(
 ) -> dict[TaskState, StepNode]:
     """六阶段真实节点注册表。
 
-    ``unattended=True`` 关闭两个必停的人工审批门（方案确认 G1、定稿交付 G4，
-    require_confirmation=False），供无人值守评测整链直跑；默认保持产品语义：
-    方案产出后停在 REVIEW_REQUESTED 等待确认，论文发布后再停一次等确认交付。
+    方案确认 G1 可由 unattended 关闭。论文核验与交付在两种运行模式下均由 Harness 收尾。
 
     ``knowledge`` 缺省时装配进程内缓存的卡片知识库（``omm_agent_tools.
     load_knowledge_library``：环境变量 / 仓内快照；找不到就是空库，方案阶段的
@@ -140,9 +138,7 @@ def build_real_nodes(
         # 实验审稿人（§8.4）与方案提议人共用同一知识库的两个只读工具
         TaskState.EXPERIMENTING: ExperimentExecutionNode(registry, knowledge=library),
         TaskState.VALIDATING: ValidationNode(registry),
-        TaskState.PAPER_WRITING: PaperWritingNode(
-            registry, require_confirmation=not unattended
-        ),
+        TaskState.PAPER_WRITING: PaperWritingNode(registry, require_confirmation=False),
     }
 
 

@@ -103,7 +103,7 @@ from .paper_audit import (
     table_data_rows,
 )
 from .prompt_registry import PromptRegistry, PromptTemplate
-from .paper_evidence import paper_evidence_note, source_repair_note, paper_repair_plan, section_requests, retain_requests, request_findings, paper_requests
+from .paper_evidence import delivery_repair_target, paper_evidence_note, source_repair_note, source_repair_plan, paper_repair_plan, section_requests, retain_requests, request_findings, paper_requests
 from .paper_table_review import PaperTableReview
 from .paper_chapter_review import CHAPTER_REVIEW_PROMPT, ChapterTableReview, chapter_catalog, uncovered_group_claims
 from .paper_audit_report import paper_audit_report
@@ -5932,9 +5932,9 @@ def _figures_rendered_check(
 class PaperWritingNode(LlmSkillNode):
     """论文撰写：分章多轮生成，总编失败自动回退单次调用（不比旧链路差）。
 
-    H5 切片 1 加了两道纪律：**数字冻结**——上游结构化产出里的数值确定性抽成清单
-    进每章材料，章级审计对不上账的数值先有界重写、仍对不上记审计发现；**G4 定稿
-    闸门**——草稿发布后必停，审计发现进卡片，由人「确认交付 / 退回修改」。
+    **数字冻结**——上游结构化产出里的数值确定性抽成清单
+    进每章材料，章级审计对不上账的数值先有界重写、仍对不上记审计发现。终稿核验
+    和修复后自动发布，保留完整审计记录。
     """
 
     prompt_id = "paper_writing.default"
@@ -5947,8 +5947,7 @@ class PaperWritingNode(LlmSkillNode):
         available_packages: str = DEFAULT_AVAILABLE_PACKAGES,
     ) -> None:
         super().__init__(registry)
-        # G4 定稿闸门是产品的人工门（§11.1 必停）；与 G1 同一把开关：评测 /
-        # 无人值守自动化可显式关掉，审计照做、只是不停。
+        # 保留独立节点调用方与历史闸门剧本的兼容性。API 和 worker 均显式关闭此门。
         self._require_confirmation = require_confirmation
         # 论文阶段补图与实验脚本共用同一沙箱解释器：包白名单由装配方给（同源）。
         self._available_packages = available_packages
@@ -7858,7 +7857,7 @@ class PaperWritingNode(LlmSkillNode):
         digests: Sequence[str] = (),
         page_plan: Mapping[str, Any] | None = None,
     ) -> NodeResult:
-        """终稿审计（数值 → 图表 → 引用 → 有原文依据的事实核对）→ 发布草稿 → G4 必停。
+        """终稿审计（数值 → 图表 → 引用 → 有原文依据的事实核对）→ 发布草稿及其审计记录。
 
         审计在这里对**终稿**做（数值：分章路径已按章重写过一次，这里是最终对账；
         回退单次生成的路径没有章级重写，全靠这一道。图表 / 引用：定义可能在别的章，
@@ -8001,6 +8000,9 @@ class PaperWritingNode(LlmSkillNode):
             outputs["page_review"] = page_report
         artifacts = (ref, *extra_artifacts, *page_artifacts)
         if not self._require_confirmation:
+            verified_repair = source_repair_plan(outputs.get("source_evidence"))
+            if verified_repair:
+                outputs["source_repair_target"] = verified_repair["target_state"]
             return NodeResult.succeeded(outputs=outputs, metrics=metrics, artifacts=artifacts)
         reason, meta = self._g4_review(
             len(sections), chars, len(frozen), findings,
@@ -8059,31 +8061,29 @@ class PaperWritingNode(LlmSkillNode):
             )
             reason = (
                 f"论文草稿已生成（{chapters} 章，约 {chars} 字）；终稿审计发现 {len(findings)} 处"
-                f"（{summarize_kinds(findings)}）{more}：{named}。请确认是否交付，或写明修改要求后退回修改"
+                f"（{summarize_kinds(findings)}）{more}：{named}。请核对后确认处理方式"
             )
-            recommended = G4_REDO_OPTION_ID
         else:
             reason = (
                 f"论文草稿已生成（{chapters} 章，约 {chars} 字，冻结数字 {frozen_total} 项"
                 "全部对账通过，图表与引用审计 0 违规）。请确认是否交付"
             )
-            recommended = G4_CONFIRM_OPTION_ID
-        available_options = list(G4_OPTIONS)
-        if evidence_repair:
-            target = evidence_repair["target_state"]
-            producer_option = f"redo:{target}"
-            rebuild = evidence_repair.get("requires_producer_rebuild", True)
-            recommended = producer_option if rebuild else G4_REDO_OPTION_ID
+        target = delivery_repair_target(len(findings), evidence_repair)
+        available_options = [G4_OPTIONS[0]]
+        recommended = G4_CONFIRM_OPTION_ID
+        if target == TaskState.PAPER_WRITING.value:
+            available_options.append(G4_OPTIONS[1])
+            recommended = G4_REDO_OPTION_ID
+            if evidence_repair:
+                reason += " 写作阶段的补充建议须先在论文中核实必要性与现有依据。"
+        elif target:
             label = "实验" if target == TaskState.EXPERIMENTING.value else "检验"
+            recommended = f"redo:{target}"
             available_options.append({
-                "id": producer_option, "label": f"补齐{label}证据后重写",
+                "id": recommended, "label": f"补齐{label}证据后重写",
                 "description": f"从{label}阶段重新执行，补齐可核验的原始记录后继续后续阶段和论文",
             })
-            if rebuild:
-                reason += f" 存在待补齐的{label}证据，建议从{label}阶段处理后继续。"
-            else:
-                reason += (f" 写作阶段提出了补充{label}建议，尚不等同于已核实的原始产物缺陷。"
-                           "建议先在论文阶段核实必要性、现有依据和结论范围；确认确需补做后可选择对应阶段。")
+            reason += f" 已核实{label}原始证据存在缺陷，建议从{label}阶段修复。"
         options = []
         for option in available_options:
             entry = dict(option)

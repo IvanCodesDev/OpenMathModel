@@ -5317,7 +5317,7 @@
         "type": "object"
       },
       "Status1": {
-        "description": "交付状态（按产出当前论文那一趟的 G4 审批回放）：pending_confirmation = G4 挂起待人确认；confirmed = 用户「确认交付」；returned_for_revision = 用户「退回修改」（新一版论文到来前保持）；unattended = 论文已发布但该运行没有挂 G4（无人值守 / 评测）；not_ready = 审批过期 / 取消等未成交付的状态。",
+        "description": "交付状态（按产出当前论文那一趟的 G4 审批回放）：pending_confirmation = G4 挂起待人确认；confirmed = 用户「确认交付」；returned_for_revision = 用户「退回修改」（新一版论文到来前保持）；unattended = Harness 自动交付，保留终稿审计发现；not_ready = 审批过期 / 取消等未成交付的状态。",
         "enum": [
           "not_ready",
           "pending_confirmation",

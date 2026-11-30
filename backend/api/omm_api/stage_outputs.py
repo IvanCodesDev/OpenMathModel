@@ -1250,6 +1250,8 @@ def _delivery_status(approval: Optional[ApprovalRequestRow]) -> tuple[str, Optio
     if approval.status == ApprovalStatus.RESOLVED.value:
         option_id = str(resolution.get("option_id") or "")
         if option_id == _G4_CONFIRM_OPTION_ID:
+            if resolution.get("actor") == "harness":
+                return _DELIVERY_UNATTENDED, None, None
             resolved_at = str(resolution.get("resolved_at") or "") or iso_z(as_utc(approval.requested_at))
             return _DELIVERY_CONFIRMED, resolved_at, comment_text
         if option_id.startswith(_G4_REDO_OPTION_PREFIX):

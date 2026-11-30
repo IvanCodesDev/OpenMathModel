@@ -1983,7 +1983,7 @@ function renderWorkspace(root: HTMLElement, screen: ScreenId, view: ModelingWork
     root.querySelectorAll<HTMLButtonElement>('[data-action="continue-paper"]').forEach(button => {
       const ready = view.run_status === "COMPLETED";
       button.disabled = !ready;
-      button.textContent = ready ? "完成交付" : "Agent 正在撰写";
+      button.textContent = t(ready ? "查看成果" : "Agent 正在撰写");
       button.dataset.workspaceControlled = "true";
     });
   }
@@ -2136,6 +2136,9 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       if (disposed) return;
       // 首屏快照没有“上一个状态”，此时不提醒：用户刚打开页面，不该被历史状态打扰。
       const previousStatus = currentView?.run_status;
+      const showDelivery = currentScreen === "editor" && previousStatus !== undefined
+        && previousStatus !== "COMPLETED" && view.run_status === "COMPLETED" && !revisionWithdrawn
+        && !document.activeElement?.closest('[contenteditable="true"], textarea, input');
       notifyRunStatusChange({
         runId: view.run_id,
         projectId: view.project_id,
@@ -2178,7 +2181,8 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       // 并发的刷新（SSE 事件触发）同样等对话拉齐，不抢在恢复之前渲染
       await conversationReady;
       if (disposed) return;
-      renderWorkspace(root, currentScreen, view);
+      if (showDelivery) switchStage("complete");
+      else renderWorkspace(root, currentScreen, view);
       // 五类页面正文（数据画像/方案/实验/论文/交付）：拉取失败或阶段未产出
       // 时保留演示模板，绝不阻断主视图刷新；渲染器内部按 updated_at 幂等。
       void modelingWorkspaceApi.getStageOutputs(runId, abortController.signal)

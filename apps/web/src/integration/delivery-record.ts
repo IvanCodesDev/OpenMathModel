@@ -19,7 +19,7 @@ export const DELIVERY_STATUS_LABELS: Record<string, string> = {
   pending_confirmation: "等待确认交付",
   confirmed: "已确认交付",
   returned_for_revision: "已退回修改",
-  unattended: "已发布，未挂定稿闸门",
+  unattended: "已自动交付",
 };
 
 /** 状态 → 视觉语气（页面只用三档，不给每个状态单独配色）。 */

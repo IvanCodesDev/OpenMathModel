@@ -22,6 +22,7 @@ from typing import Any
 
 from omm_agent_core import WORK_SEQUENCE
 from omm_agent_skills import summarize_kinds
+from omm_agent_skills.paper_evidence import delivery_repair_target
 
 from .orm import ApprovalRequestRow
 from .workflow import STAGE_LABELS
@@ -61,22 +62,32 @@ def pending_gate_choices(row: ApprovalRequestRow) -> tuple[str, list[dict[str, A
     evidence = _mapping(row.evidence)
     exhausted = _mapping(evidence.get("iteration"))
     options = list(row.options or [])
-    repair = _mapping(_mapping(evidence.get("impact")).get("evidence_repair"))
-    problems = repair.get("problems")
-    if (row.status == "PENDING" and evidence.get("gate") == "G4"
-            and "requires_producer_rebuild" not in repair
-            and isinstance(problems, list) and problems
-            and all(isinstance(p, Mapping) and p.get("code") == "evidence_request" for p in problems)
-            and any(option.get("id") == "redo:PAPER_WRITING" for option in options)):
-        # Old pending G4 cards treated every writer suggestion as a broken
-        # experiment. Keep all choices and evidence; update only the guidance.
-        choices = [dict(option) for option in options]
+    if row.status == "PENDING" and evidence.get("gate") in ("G3", "G4"):
+        budget = _mapping(evidence.get("iteration_budget"))
+        blocked = {stage for stage, entry in budget.items() if _mapping(entry).get("code") == "E430"}
+        if exhausted.get("code") == "E430" and exhausted.get("to"):
+            blocked.add(exhausted["to"])
+        blocked_ids = {f"redo:{stage}" for stage in blocked}
+        options = [option for option in options if option.get("id") not in blocked_ids]
+    if row.status == "PENDING" and evidence.get("gate") == "G4":
+        impact = _mapping(evidence.get("impact"))
+        repair = _mapping(impact.get("evidence_repair"))
+        target = delivery_repair_target(impact.get("audit_findings_total"), repair)
+        redo_id = f"redo:{target}" if target else None
+        choices = [dict(option) for option in options if option.get("id") in ("confirm_delivery", redo_id)]
         for option in choices:
             option.pop("recommended", None)
-            if option.get("id") == "redo:PAPER_WRITING":
+            if target and option.get("id") == "confirm_delivery":
+                option.update(label="接受现有局限并交付", description="保留审计记录，按当前稿件完成交付。")
+            if option["id"] == redo_id or (target is None and option["id"] == "confirm_delivery"):
                 option["recommended"] = True
-        title = row.title.split(" 存在待补齐的", 1)[0]
-        return (title + " 写作阶段的补充建议须先核实必要性与现有依据，不据此默认重做实验或检验。", choices)
+        total = impact.get("audit_findings_total")
+        title = f"终稿审计发现 {total} 处。" if isinstance(total, int) else "请核对当前论文。"
+        if redo_id and any(option["id"] == redo_id for option in choices):
+            title += f"可从{_label(target)}阶段处理。"
+        elif redo_id:
+            title += "本轮已无可用的修订机会，请核对审计详情后决定是否交付。"
+        return title, choices
     if (row.status != "PENDING" or evidence.get("gate") != "G3"
             or exhausted.get("code") != "E430"):
         return row.title, options
