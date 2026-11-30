@@ -2,7 +2,7 @@
 
 FastAPI + SQLAlchemy 2 + Alembic。契约见 `packages/contracts`（事实来源 `schemas/v1`，本服务响应模型直接使用 `omm_contracts` 生成模型）。
 
-> 当前边界：API 负责鉴权、项目、TaskRun、审批、事件、Artifact 与工作台投影；本地默认还由 API 进程内 `RunnerThread` 推进 `agents/core` 状态机和 `SimStageNode`。`backend/worker` 是尚未接入 API 调度链的独立执行面原型。
+> 当前边界：API 负责鉴权、项目、TaskRun、审批、事件、Artifact 与工作台投影；本地默认还由 API 进程内 `RunnerThread` 推进 `agents/core` 状态机和 `SimStageNode`。独立部署可运行 `python -m omm_api.workflow_worker` 推进 API 已排队的工作流。
 
 ## 本地运行
 
@@ -124,7 +124,7 @@ $env:OMM_TEST_DATABASE_URL="postgresql+psycopg://openmathmodel:openmathmodel@127
 
 ## 设计要点
 
-- **当前推进器 = API 内嵌 RunnerThread + agents/core 引擎**：`run_domain_events` 表是执行事实来源（append-only 领域事件，重放即恢复），v1 行（task_runs/step_runs/artifacts/approvals/agent_events）是其投影，同一事务提交；胶水层见 `omm_api/engine_glue.py`。每个节拍给每个可推进的运行派一个工作线程推进一个阶段步骤（运行之间并行，同一运行同一时刻只有一个线程；跨进程由 PostgreSQL advisory lock 互斥）；完整真实 Skills 节点与独立 Worker 接线仍在后续阶段。
+- **工作流推进器（内嵌或独立进程）**：`run_domain_events` 表是执行事实来源（append-only 领域事件，重放即恢复），v1 行（task_runs/step_runs/artifacts/approvals/agent_events）是其投影，同一事务提交；胶水层见 `omm_api/engine_glue.py`。每个节拍给每个可推进的运行派一个工作线程推进一个阶段步骤（运行之间并行，同一运行同一时刻只有一个线程；跨进程由 PostgreSQL advisory lock 互斥）；独立部署时在 API 设置 `OMM_RUNNER_ENABLED=false`，在同一虚拟环境运行 `python -m omm_api.workflow_worker`。
 - 契约对齐 `schemas/v1`：status 是生命周期枚举（QUEUED/RUNNING/WAITING_APPROVAL/...），`current_node` 是领域阶段（PROBLEM_ANALYSIS/...），两轴分离（规划 §12.3）。
 - 统一错误信封 `{code, message, request_id, details}`；`X-Request-Id` 响应头贯穿日志。
 - `agent_events` 是 UI 时间线唯一事实来源；`(run_id, sequence)` 唯一、单调递增。
@@ -144,7 +144,7 @@ $env:OMM_TEST_DATABASE_URL="postgresql+psycopg://openmathmodel:openmathmodel@127
 | 维度 | 当前默认 | 目标演进 |
 |---|---|---|
 | 数据库 | PostgreSQL（已限定，开发与部署统一；SQLite 仅测试夹具） | PostgreSQL |
-| 工作流推进 | API 进程内 `RunnerThread` | API 发布幂等任务，独立 Worker 消费 |
+| 工作流推进 | API 内嵌或独立 Worker 通过 PostgreSQL 领取任务 | 按运行分片的多机执行 |
 | 阶段节点 | `agents/core` + `SimStageNode` | 版本化真实 Skills 节点 |
 | 文件存储 | 本地内容寻址目录 | S3 兼容对象存储 |
 

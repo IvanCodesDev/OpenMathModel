@@ -3,7 +3,7 @@
 面向数学建模全流程的 Agent 工作台：从读题、数据处理和模型实验，一路推进到结果解释、论文写作与可复现交付。
 
 > [!IMPORTANT]
-> 项目仍在持续开发中。当前 14 个 Web 页面及其视觉、布局和交互是产品界面基线；后续开发只在现有页面中接入真实数据，不另建替代页面。登录与账号安全已有 API 对接；项目、任务、步骤、审批（含 G1 方案门、G2 数据闸门与完成后修订回合）、SSE 事件、Artifact、附件解析（扫描件走远程 OCR）、五类阶段正文投影和论文导出 API 均已实现并接入现有页面；论文编辑保存与独立 Worker 执行面尚未接入。
+> 项目仍在持续开发中。当前 14 个 Web 页面及其视觉、布局和交互是产品界面基线；后续开发只在现有页面中接入真实数据，不另建替代页面。登录与账号安全已有 API 对接；项目、任务、步骤、审批（含 G1 方案门、G2 数据闸门与完成后修订回合）、SSE 事件、Artifact、附件解析（扫描件走远程 OCR）、五类阶段正文投影和论文导出 API 均已实现并接入现有页面；工作流可使用独立 Worker 推进；论文编辑保存待接入。
 
 ## 产品预览
 
@@ -24,7 +24,7 @@
 | Web | 可运行 | React + TypeScript + Vite，使用现有路由表、页面模板和 DOM 适配器承载 14 个产品页面；首页发送已真实创建 Project/TaskRun 并传播 `run_id`（`/confirm` 为直接访问的草稿复核入口），工作台状态、审批（含修订门）、SSE、Artifact 与五类阶段正文投影已原位接通；论文编辑保存（乐观锁）仍待接入 |
 | API | 可运行 | FastAPI、SQLAlchemy 2、Alembic、会话鉴权、项目与任务、动作幂等、SSE 事件、Artifact 校验与下载 |
 | Agent | 六阶段真实节点已接线 | 显式状态机、领域事件、回放恢复；配置自定义 API 后题意解析、数据准备、建模方案、实验（python 沙箱执行生成代码）、检验、论文六阶段全部走真实 LLM 节点，未配置时回落模拟链路 |
-| Worker / Tools | 独立原型已验证 | 文件队列、租约、事件日志、隔离工作区、工具允许列表和 Python 子进程执行；当前尚未由 API 调度 |
+| Worker / Tools | 已接入 API 调度 | 独立 Worker 从 PostgreSQL 领取任务，复用工作流执行器；工具层提供隔离工作区、工具允许列表和 Python 子进程执行 |
 | Contracts | 可校验与生成 | OpenAPI + JSON Schema，生成 Python 模型与 TypeScript 类型，提供兼容性检查 |
 | Data | 管线已建立 | 来源注册、采集、校验、内容寻址、结构化题面与前端知识库快照 |
 | Desktop | 设计与骨架阶段 | 规划复用 Web UI，补充本地文件、密钥库、Python sidecar、离线模式和桌面通知 |
@@ -167,7 +167,7 @@ PostgreSQL 已随[快速开始](#快速开始)成为必需依赖（免安装路�
 
 _架构图同时呈现当前模块和演进方向；当前实际调用链以文字说明与[系统架构](./docs/architecture/system-overview.md)为准。_
 
-当前 API 使用进程内 `RunnerThread`、PostgreSQL（限定数据库；SQLite 仅测试夹具，schema 一致性由同一测试套件守护）和本地 Artifact Store。独立 Worker、队列与 S3 兼容存储是目标部署方向；Agent 内核保持框架无关，跨模块协议由 Contracts 统一约束。
+工作流可由 API 进程内的 `RunnerThread` 或独立 Worker 推进。两种方式共用 PostgreSQL 和本地产物存储，跨模块协议由 Contracts 统一约束。部署参数见[自托管运行说明](./docs/deployment/self-hosting.md)。
 
 ## 仓库导航
 
@@ -176,7 +176,7 @@ _架构图同时呈现当前模块和演进方向；当前实际调用链以文�
 | [`apps/web`](./apps/web) | React Web 产品与 14 个页面 |
 | [`apps/desktop`](./apps/desktop) | Tauri 桌面端入口与原生能力边界 |
 | [`backend/api`](./backend/api) | HTTP、鉴权、任务控制、事件与 Artifact API |
-| [`backend/worker`](./backend/worker) | 队列、租约、事件日志与隔离执行原型；尚未接入 API 调度 |
+| [`backend/worker`](./backend/worker) | 队列、租约、事件日志与隔离执行；独立工作流进程由 API 包提供入口 |
 | [`agents`](./agents) | Agent 内核、技能、工具、Prompt 与评测 |
 | [`packages/contracts`](./packages/contracts) | OpenAPI、JSON Schema 和跨语言生成类型 |
 | [`datasets`](./datasets) | 数据集目录规范、采集 Recipe、Schema 与样例 |

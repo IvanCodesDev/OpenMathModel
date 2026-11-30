@@ -6,7 +6,7 @@
 
 | 目的 | 首选文档 | 说明 |
 |---|---|---|
-| 了解现在实际运行什么 | [系统架构](./architecture/system-overview.md) | 明确区分当前 API 内嵌 Runner、独立 Worker 原型和目标部署架构 |
+| 了解现在实际运行什么 | [系统架构](./architecture/system-overview.md) | 明确区分内嵌执行器、PostgreSQL 独立 Worker 和目标部署架构 |
 | 了解目录与依赖 | [项目结构](../PROJECT_STRUCTURE.md) | npm/Python workspace、包布局与当前依赖方向 |
 | 启动完整本地联调 | [根 README](../README.md#快速开始) | 推荐 `npm run dev` 同时管理 API 与 Web |
 | 配置 API 环境与数据库 | [`backend/api/README.md`](../backend/api/README.md) | `OMM_*` 环境变量、PostgreSQL 配置与测试方式 |
@@ -27,7 +27,7 @@
 | `ModelingWorkspaceView` | 首切片已接通 | 驱动项目名、Agent 时间线/摘要/动作、阶段状态、Artifact 元数据与下载 |
 | 右侧阶段详细正文 | 模板为主 | 数据指标、角色化方案、实验图表、论文正文与成果摘要等待五类版本化契约 |
 | 当前执行链 | 可运行的模拟闭环 | API 进程内 `RunnerThread` + `agents/core` + `SimStageNode` |
-| 独立 Worker | 原型已验证、尚未接线 | 文件队列、租约、恢复、沙箱和产物能力未进入 API 请求链 |
+| 独立 Worker | 已接入 API 调度 | Worker 轮询 PostgreSQL，推进步骤后由 API 投影事件、审批和产物 |
 | 目标数据面 | 数据库已限定 PostgreSQL，其余待迁移 | PostgreSQL 为唯一开发与部署数据库（`pg-dev.ps1`/Docker + Alembic，SQLite 仅测试夹具）；队列与 S3 兼容存储仍为目标 |
 
 ## 事实来源优先级
@@ -55,7 +55,7 @@
 | `ModelingWorkspaceView` | 聚合 TaskRun、Step、Approval、Event 水位和 Artifact 的只读页面语义投影 |
 | 阶段输出契约 | `DatasetProfile`、`PlanProposal`、`ExperimentSummary`、`DocumentDraft`、`DeliveryManifest` 等后续正文数据合同 |
 | 当前 Runner | API 进程内的 `RunnerThread`，当前调用 `agents/core` 与模拟阶段节点 |
-| 独立 Worker | `backend/worker` 中已验证但尚未由 API 调度的执行面原型 |
+| 独立 Worker | 自托管工作流进程 `python -m omm_api.workflow_worker`，与 API 共享数据库和内容存储 |
 | 目标架构 | PostgreSQL、队列、独立 Worker 池和 S3 兼容存储组成的演进方向，不表示当前默认运行链 |
 | UI 基线 | 已确认的 14 页面、布局、路由、DOM 槽位与交互顺序 |
 

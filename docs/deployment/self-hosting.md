@@ -14,3 +14,13 @@
 API 从 `backend/api/.env` 或进程环境读取配置。使用独立 Worker 执行建模时，在 Worker 进程中设置相同环境变量，重启相应进程后生效。`OMM_WEB_RESEARCH_ENABLED=false` 可在整个服务关闭联网。旧 API 客户端省略 `web_search` 字段时沿用文本判定，主动关键词搜索仍需 Brave Key。[Brave Search API](https://brave.com/search/api/)
 
 普通对话和建模追问在「查阅公开来源」中展示本轮资料。建模任务的题意解析会保存有来源的 `web-research.json`，模型规划将已读原文纳入后续论文可引用的资料库。每个来源最多读取 4 MiB，文本 PDF 最多取前 12 页；扫描件、登录页面和需要 JavaScript 才能生成的正文可能无法读取。来源是否支持某项结论仍需对照摘录和原文判断。
+
+## 独立工作流进程
+
+`real` 档位要求用户配置可用模型接口，缺失时任务显式失败；开发体验可使用默认 `mixed` 档位。默认由 API 内嵌执行器推进。独立部署时，先运行数据库迁移，在所有 API 实例上设置 `OMM_RUNNER_ENABLED=false`，再在相同版本、相同虚拟环境中启动以下常驻进程。
+
+```sh
+OMM_AGENT_NODES=real python -m omm_api.workflow_worker
+```
+
+Worker 与 API 使用同一个 PostgreSQL 数据库、产物目录和沙盒工作目录。API 提交任务或确认审批后，Worker 在下一次轮询时领取工作，写回同一份事件日志和阶段产物。多个进程共用 PostgreSQL 推进锁，可部署备用进程。退出信号会停止接收任务并等待当前步骤写完，进程管理器的停止超时应覆盖最长步骤耗时。论文文件导出由 API 的导出线程处理。

@@ -29,7 +29,7 @@ flowchart LR
   subgraph API["backend/api"]
     FastAPI["FastAPI"]
     Workspace["ModelingWorkspaceView 投影"]
-    Runner["内嵌 RunnerThread"]
+    Runner["工作流执行器（内嵌或独立进程）"]
     Engine["agents/core 状态机 + 真实/模拟节点"]
   end
 
@@ -47,7 +47,8 @@ flowchart LR
   Account -->|"/api/auth /api/account"| FastAPI
   FastAPI --> Workspace
   Workspace --> PG
-  FastAPI --> Runner
+  FastAPI -->|提交 / 审批| PG
+  PG -->|可推进运行| Runner
   Runner --> Engine
   Engine --> PG
   Engine --> Blob
@@ -60,7 +61,7 @@ flowchart LR
 3. 六个建模流程页面都会挂载 `modeling-workspace-controller.ts`，仅在 URL 或同标签页 sessionStorage 提供合法运行身份时请求 workspace API。
 4. `GET /api/v1/task-runs/{run_id}/workspace` 聚合运行、步骤、待审批项和产物，作为 Agent 左栏与阶段页面状态的共同语义来源；它当前不提供右侧详细正文。
 5. Web 首屏取快照，随后订阅 SSE；阶段或产物事件触发快照刷新。
-6. API 使用 PostgreSQL（限定数据库，默认连 `tools/pg-dev.ps1` 的本地 5433 实例，schema 以 Alembic 为准）、本地 Artifact Store 和进程内 `RunnerThread`；SQLite 仅测试夹具作临时隔离库使用。
+6. API 使用 PostgreSQL（限定数据库，默认连 `tools/pg-dev.ps1` 的本地 5433 实例，schema 以 Alembic 为准）、本地 Artifact Store 和数据库驱动的工作流执行器；SQLite 仅测试夹具作临时隔离库使用。
 7. 配置了自定义 API 的用户，六个建模阶段全部由 `agents/skills` 真实节点执行（实验阶段经 `agents/tools` 的 python 沙箱运行生成代码）；未配置或提示词缺失时整链回落 `SimStageNode` 模拟节点。
 
 完整的前后端与 Agent 映射见[前后端与 Agent 工作台对接规范](../development/frontend-backend-agent-integration.md)。
@@ -80,7 +81,7 @@ flowchart LR
 
 `/confirm` 不在首页发送链路上：直接访问时恢复草稿复核，“开始任务”执行同一套提交流程；无草稿时进入显式 `demo=1`，不创建后端资源，也不复用旧 `activeRunId`。API 或身份错误停留在当前页（首页或确认页）并原位显示状态；重新发送未修改的草稿沿用已写回的 `project_id` 与幂等 token，不重复创建。
 
-工作台恢复切片随后以**后端返回的 `run_id`** 为起点，覆盖工作台快照、Agent 时间线与摘要、模型方案审批、SSE 刷新，以及实验/完成页的真实 Artifact 文件清单。五类页面正文投影（`GET /task-runs/{run_id}/stage-outputs`）、附件上传/解析、G2 数据闸门确认、论文导出与完成后修订回合（ADR-0013）也已接入；仍不包含论文编辑保存（乐观锁）、可见的暂停入口和独立 Worker 的生产接线。
+工作台恢复切片随后以**后端返回的 `run_id`** 为起点，覆盖工作台快照、Agent 时间线与摘要、模型方案审批、SSE 刷新，以及实验/完成页的真实 Artifact 文件清单。五类页面正文投影（`GET /task-runs/{run_id}/stage-outputs`）、附件上传/解析、G2 数据闸门确认、论文导出与完成后修订回合（ADR-0013）也已接入；项目编辑草稿可通过版本校验接口保存；工作流可在独立进程中运行。
 
 ```text
 URL run_id
@@ -113,9 +114,9 @@ MODEL_PLANNING
 
 事件是增量通知，快照是页面恢复依据。Web 不从 `run.log` 自然语言拼装表格或论文。
 
-## 4. 独立执行面原型
+## 4. 独立执行进程与文件队列
 
-`backend/worker` 已具备文件队列、租约、JSONL 事件恢复、沙箱和工作区产物能力，但当前 API 未导入或调度 `omm_worker`。它是下一阶段执行面原型，不是当前 API 请求链的一部分。
+自托管的 `omm_api.workflow_worker` 从 PostgreSQL 获取可推进的任务，复用控制面的阶段事件与产物投影。API 和 Worker 可分别启动与停止。`backend/worker` 的文件队列与 JSONL 日志用于离线运行和恢复验证。
 
 配置了自定义 API 的用户，六个建模阶段已全部由 `agents/skills` 真实节点执行（实验阶段经 `agents/tools` 的 python 沙箱运行生成代码）；未配置或提示词缺失时整链回落 `SimStageNode`。文档和 UI 仍须把模拟阶段产物标识为模拟，不把它描述为完整生产智能体。
 

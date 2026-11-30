@@ -194,9 +194,12 @@ class RunnerThread:
     def start(self) -> None:
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, *, drain: bool = False) -> None:
         self._stop.set()
-        self._thread.join(timeout=5)
+        self._thread.join(timeout=None if drain else 5)
+        if drain:
+            self.wait_idle()
+            self._lock.release()
 
     def in_flight(self) -> list[str]:
         with self._idle:
@@ -212,8 +215,8 @@ class RunnerThread:
             # 状态未变化时不刷屏：从「被挡」到「重新拿到」各提示一次
             if not self._lock_blocked_logged:
                 logger.warning(
-                    "另一个进程正持有推进锁（advisory %#x）：本进程只服务 HTTP、"
-                    "不推进任务，避免双跑互相把在途步骤判死重跑",
+                    "另一个进程正持有推进锁（advisory %#x）：本执行器等待接手，"
+                    "在途步骤继续由持锁进程推进",
                     RUNNER_TICK_LOCK_KEY,
                 )
                 self._lock_blocked_logged = True
