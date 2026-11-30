@@ -12,8 +12,10 @@ from typing import Any, Optional
 
 from omm_contracts import (
     AgentEvent,
+    AgentEventType,
     ApprovalRequest,
     Artifact,
+    ArtifactKind,
     PaperExport,
     Project,
     StepRun,
@@ -104,13 +106,26 @@ def step_run_to_contract(row: orm.StepRunRow) -> StepRun:
     )
 
 
+_ARTIFACT_KINDS = frozenset(kind.value for kind in ArtifactKind)
+
+
+def contract_artifact_kind(kind: str, name: str) -> str:
+    """Map internal and legacy labels to v1 without modifying the stored record."""
+    if kind == "data":
+        return "table" if name.lower().endswith((".csv", ".tsv")) else "dataset"
+    return kind if kind in _ARTIFACT_KINDS else "other"
+
+
 def agent_event_to_contract(row: orm.AgentEventRow) -> AgentEvent:
+    payload = row.payload or {}
+    if row.type == AgentEventType.artifact_published.value and isinstance(payload.get("kind"), str):
+        payload = {**payload, "kind": contract_artifact_kind(payload["kind"], str(payload.get("name") or ""))}
     return AgentEvent(
         id=row.id,
         run_id=row.run_id,
         sequence=row.sequence,
         type=row.type,
-        payload=row.payload or {},
+        payload=payload,
         created_at=iso_z(row.created_at),
     )
 
@@ -120,7 +135,7 @@ def artifact_to_contract(row: orm.ArtifactRow) -> Artifact:
         id=row.id,
         project_id=row.project_id,
         run_id=row.run_id,
-        kind=row.kind,
+        kind=contract_artifact_kind(row.kind, row.name),
         uri=row.uri,
         sha256=row.sha256,
         size_bytes=row.size_bytes,

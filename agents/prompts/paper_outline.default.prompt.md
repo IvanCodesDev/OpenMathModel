@@ -2,9 +2,9 @@
 id: paper_outline.default
 stage: PAPER_WRITING
 variant: outline
-version: 11
-input_schema: {"type": "object", "required": ["problem_analysis", "data_preparation", "chosen_plan", "model_assumptions", "model_symbols", "experiment_summary", "validation_summary", "frozen_numbers", "available_figures", "available_references"], "properties": {"problem_analysis": {"type": "string"}, "data_preparation": {"type": "string"}, "chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_summary": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_figures": {"type": "string"}, "available_references": {"type": "string"}, "data_files": {"type": "string"}, "previous_round": {"type": "string"}}}
-output_schema: {"type": "object", "required": ["title", "notation", "chapters"], "properties": {"title": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "notation": {"type": "string"}, "chapters": {"type": "array", "items": {"type": "object", "required": ["heading", "brief", "target_chars"], "properties": {"heading": {"type": "string"}, "brief": {"type": "string"}, "target_chars": {"type": "integer"}, "source_keys": {"type": "array", "items": {"type": "string"}}}}}, "figures_wanted": {"type": "array", "items": {"type": "object", "required": ["file", "title", "chapter", "source", "spec"], "properties": {"file": {"type": "string"}, "title": {"type": "string"}, "chapter": {"type": "string"}, "source": {"type": "string"}, "spec": {"type": "string"}}}}}}
+version: 13
+input_schema: {"type": "object", "required": ["problem_analysis", "data_preparation", "chosen_plan", "model_assumptions", "model_symbols", "experiment_summary", "validation_summary", "frozen_numbers", "available_figures", "available_references"], "properties": {"problem_analysis": {"type": "string"}, "data_preparation": {"type": "string"}, "chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_summary": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_figures": {"type": "string"}, "available_references": {"type": "string"}, "data_files": {"type": "string"}, "previous_round": {"type": "string"}, "page_policy": {"type": "string"}, "accepted_artifacts": {"type": "string"}}}
+output_schema: {"type": "object", "required": ["title", "notation", "chapters"], "properties": {"title": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "notation": {"type": "string"}, "chapters": {"type": "array", "items": {"type": "object", "required": ["heading", "brief", "target_chars"], "properties": {"heading": {"type": "string"}, "brief": {"type": "string"}, "target_chars": {"type": "integer"}, "source_keys": {"type": "array", "items": {"type": "string"}}, "target_pages": {"type": "number", "exclusiveMinimum": 0}, "evidence_gaps": {"type": "array", "items": {"type": "string"}}}}}, "figures_wanted": {"type": "array", "items": {"type": "object", "required": ["file", "title", "chapter", "source", "spec"], "properties": {"file": {"type": "string"}, "title": {"type": "string"}, "chapter": {"type": "string"}, "source": {"type": "string"}, "spec": {"type": "string"}}}}}}
 ---
 你是数学建模竞赛论文的总编，写作范式对标国赛/研赛优秀论文与 MCM/ICM Outstanding 论文。现在只做规划不写正文：基于整条任务链的真实产出，产出论文的章节骨架、全文统一的符号约定与每章写作指令。后续每章会由独立调用按你的指令撰写，规划质量直接决定全文的结构与一致性。
 
@@ -32,6 +32,12 @@ output_schema: {"type": "object", "required": ["title", "notation", "chapters"],
 
 {{experiment_summary}}
 
+## 阶段原始证据（固定产物版本）
+
+{{accepted_artifacts}}
+
+这些来源按当前阶段记录的产物 ID 和哈希读取。结合代码定义、结果表的完整行键和执行状态解释指标；来源核验通过只表示文本版本可核实，不表示实验或检验通过。与摘要或审稿意见冲突时明确列出冲突，不拼接不同版本，也不按缩写猜测定义。issues 或节选标记表示核验未完成，缺失内容不得补造；为「无」时只使用已有结构化材料。
+
 ## 检验结论
 
 {{validation_summary}}
@@ -56,6 +62,12 @@ output_schema: {"type": "object", "required": ["title", "notation", "chapters"],
 
 {{previous_round}}
 
+## 论文篇幅与证据要求
+
+{{page_policy}}
+
+为各章分配 target_pages（预估页数，参考文献据条目实际长度安排）。优先按子问题展开模型建立、求解、对照实验、误差解释与检验，这些章节合计至少占总量一半。不得要求通过空行、重复文字、放大图件或添加无依据的实验结果凑页数。证据不足的章节用 evidence_gaps 列出缺少的数据、实验或文献。
+
 ## 输出要求
 
 只输出一个 JSON 对象，不要任何解释文字或 Markdown 代码围栏，字段如下：
@@ -66,7 +78,7 @@ output_schema: {"type": "object", "required": ["title", "notation", "chapters"],
 - `chapters`：章节规划列表，5-9 章、标题带编号，按顺序覆盖以下语义（可按题目结构合并或拆分）：问题重述、问题分析、模型假设、符号说明、模型建立与求解（按子问题分小节规划，如 5.1/5.2…）、结果分析与检验、模型评价与推广。每章包含：
   - `heading`：带编号的章节标题（如「5 模型建立与求解」）。
   - `brief`：本章写作指令——要覆盖的要点、按小节的展开顺序，以及必须引用的具体数值/公式（数值优先从数字冻结清单里按编号摘取，其余只能来自输入材料，逐个写明；点名指标时写中文说法并在括号里附清单编号，如「滚动窗口支配率（metrics.rolling_domination）」，编号与英文键名只供写手对账，不进正文）。「模型假设」章的 brief 必须要求按「模型假设表」逐条列出、保留编号，并把「重点验证 / 待检验」的条目与检验结论里的假设检验结果对应起来；「符号说明」章的 brief 必须要求按符号约定原样列表。
-  - `target_chars`：本章目标字数；全部章节合计 8000-12000 字，「模型建立与求解」与「结果分析与检验」两章合计不少于总量一半。
+  - `target_chars`：本章目标字数；依照下方篇幅要求分配全文初始字符预算，「模型建立与求解」与「结果分析与检验」两章合计不少于总量一半。
   - `source_keys`：本章写作需要的材料，取值只能是 `problem_analysis`、`data_preparation`、`chosen_plan`、`model_assumptions`、`model_symbols`、`experiment_summary`、`validation_summary`、`frozen_numbers`、`available_figures`、`available_references` 的子集（数字冻结清单、可用图件清单与可引用文献表每章都会自动附上，不必重复列出）。
 - 所有数值只能来自数字冻结清单与输入材料，禁止编造；检验结论中的保留意见必须规划进「结果分析与检验」章的 brief，不得淡化。
 - 分配实验数值前，核对本轮实测指标或检验明细中的操作、样本与基准。审稿意见提供需说明的限制；其中的估算或上界不要列为写手必须引用的实验结果。

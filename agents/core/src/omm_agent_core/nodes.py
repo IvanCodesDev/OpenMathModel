@@ -33,7 +33,13 @@ def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict
         if not baseline:  # Earlier event versions stored just the check rows.
             rows = (outputs.get("metrics") or outputs).get("checks") or []
             baseline = {
-                f"check:{row['id']}": {k: row[k] for k in ("threshold", "operator", "direction") if k in row}
+                f"check:{row['id']}": {
+                    k: row[k] for k in (
+                        ("value_metric", "threshold_metric", "operator", "direction")
+                        if "value_metric" in row or "threshold_metric" in row
+                        else ("threshold", "operator", "direction")
+                    ) if k in row
+                }
                 for row in rows if isinstance(row, Mapping) and row.get("id") and "threshold" in row
             }
         for key, record in baseline.items():
@@ -43,6 +49,28 @@ def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState) -> dict
             if all(record.get(k) == v for k, v in first.items()):
                 first.update(record)
     return initial
+
+
+def _criterion_sources(snapshot: TaskRunSnapshot, state: TaskState) -> dict[str, dict[str, Any]]:
+    """Keep the original script identities even after several same-plan retries."""
+    if state not in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+        return {}
+    result = {}
+    for step in reversed(snapshot.steps):
+        if step.state in (TaskState.PROBLEM_ANALYSIS, TaskState.DATA_PREPARATION, TaskState.MODEL_PLANNING):
+            break
+        if step.status is not StepStatus.SUCCEEDED:
+            continue
+        report_key = {TaskState.EXPERIMENTING: "sandbox_report", TaskState.VALIDATING: "robustness"}.get(step.state)
+        if report_key is None:
+            continue
+        report = step.outputs.get(report_key) or {}
+        ident = report.get("final_code_artifact") if isinstance(report, Mapping) else None
+        # Overwrite while walking backwards: the first published version wins.
+        # Missing original evidence must not silently become a newer version.
+        result[step.state.value] = {"artifact_id": ident if isinstance(ident, str) else "",
+                                    "step_id": step.step_id, "attempt": step.attempt}
+    return result
 
 
 @dataclass(frozen=True)
@@ -65,6 +93,7 @@ class NodeContext:
     #: 本节点的重做反馈；没有回退过为 None。
     iteration_feedback: Mapping[str, Any] | None = None
     initial_check_criteria: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    criterion_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     @staticmethod
     def for_step(
@@ -80,6 +109,7 @@ class NodeContext:
             prior_outputs={key: dict(value) for key, value in snapshot.outputs.items()},
             review_decisions=dict(snapshot.review_decisions),
             initial_check_criteria=_initial_check_criteria(snapshot, state),
+            criterion_sources=_criterion_sources(snapshot, state),
             iteration_feedback=(
                 dict(snapshot.iteration_feedback) if snapshot.iteration_feedback else None
             ),

@@ -2,8 +2,8 @@
 id: experiment_review.default
 stage: EXPERIMENTING
 variant: default
-version: 6
-input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "model_symbols", "experiment_code", "metrics", "rerun_report", "approach_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "rerun_report": {"type": "string"}, "approach_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
+version: 7
+input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "model_symbols", "experiment_code", "metrics", "rerun_report", "approach_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "rerun_report": {"type": "string"}, "approach_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}, "registered_criteria": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
 你是数学建模竞赛团队的实验审稿人，与写代码的实验工程师**不是同一个人**：你没有参与实现，只根据下面的材料独立核查这份实验代码及其结果能否作为后续检验与论文的依据。生成者不得自审，你的结论就是这一关的裁定。
@@ -51,6 +51,15 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 ## 工作区文件
 
 {{workspace_files}}
+
+## 系统登记的检查定义（不含本轮测量结果）
+
+{{registered_criteria}}
+
+- 固定数字 threshold 是历史门槛，必须保留原 id、门槛及方向；不得要求工程师把同一旧 id 改成本轮基线值。历史门槛如被误称为本轮基线，要求明确其历史含义，并用新 id 补做本轮基线比较；不要要求删除原项。
+- 显式 value_metric/threshold_metric 是实测指标绑定，系统固定两个指标名与 operator；value/threshold 应取本次运行的指标值，重算后数值变化本身不属于放宽阈值。须独立核查两个指标真由代码计算、同口径、同切分，不能只信字段匹配。
+- 旧固定检查与新增本轮比较可同时存在；旧项失败必须保留，不能用新项的成功覆盖。不得把固定容忍度任意改成实测指标绑定；不得把历史阈值当成当前实测基线或据此宣称模型获胜。
+- 核对 evaluation_protocol 中的切分种子、折分配索引或哈希与实际代码；跨轮指标变化须能解释。新增候选必须与当前基线使用同一划分，不得通过更换种子挑选有利结果。
 
 ## 上一轮反馈（回退重做时非「无」：上一轮同一环节已作废的审稿结论与事实，用于核查本轮是否真的改了）
 

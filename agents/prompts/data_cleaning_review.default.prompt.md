@@ -2,7 +2,7 @@
 id: data_cleaning_review.default
 stage: DATA_PREPARATION
 variant: default
-version: 5
+version: 6
 input_schema: {"type": "object", "required": ["preparation_plan", "data_files", "cleaning_code", "impact", "rerun_report", "cleaning_summary"], "properties": {"preparation_plan": {"type": "string"}, "data_files": {"type": "string"}, "cleaning_code": {"type": "string"}, "impact": {"type": "string"}, "rerun_report": {"type": "string"}, "cleaning_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -11,6 +11,8 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 ## 数据准备方案（JSON；清洗必须忠实于它）
 
 {{preparation_plan}}
+
+清洗执行范围与执行工程师一致：缺失/异常处理、去重、类型修正、字段对齐、采样属性和划分记录。归一化、标准化、CLR/对数比、特征构造及模型拟合属于后续实验阶段；若准备方案或上一轮审稿误把这些变换列为清洗必交项，应指出阶段安排不当并交给实验阶段，不得仅因清洗没有执行它们判 blocker/major。采样点标签错误、数据丢失、统计造假等实际数据问题仍须阻断。
 
 ## 原始数据文件（工作区 data/ 下，只读）
 

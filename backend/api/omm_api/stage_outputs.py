@@ -36,6 +36,7 @@ from omm_contracts import (
 
 from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
+from .evidence_recovery import validation_snapshot
 from .orm import (
     ApprovalRequestRow,
     ArtifactRow,
@@ -44,7 +45,7 @@ from .orm import (
     StepRunRow,
     TaskRunRow,
 )
-from .serialize import as_utc, iso_z
+from .serialize import as_utc, contract_artifact_kind, iso_z
 
 
 def superseded_step_ids(steps: Iterable[StepRunRow]) -> set[str]:
@@ -260,7 +261,7 @@ def _cleaning_output_role(row: ArtifactRow) -> str:
     name = _artifact_file_name(row)
     if row.kind == "code" or name == _CLEANING_SCRIPT_NAME:
         return _CLEANING_ROLE_SCRIPT
-    if row.kind == "table":
+    if contract_artifact_kind(row.kind, row.name) == "table":
         return _CLEANING_ROLE_DATA
     if row.kind == "figure":
         return _CLEANING_ROLE_FIGURE
@@ -871,6 +872,10 @@ def _robustness_report(raw: Any) -> Optional[dict[str, Any]]:
                     "passed": entry["passed"],
                     "value": _number_or_none(entry.get("value")),
                     "threshold": _threshold(entry.get("threshold")),
+                    **({"operator": entry["operator"].strip()}
+                       if isinstance(entry.get("operator"), str) and entry["operator"].strip() else {}),
+                    **{field: entry[field] for field in ("value_metric", "threshold_metric")
+                       if isinstance(entry.get(field), str) and entry[field].strip()},
                     "detail": str(entry.get("detail") or ""),
                     # 该检查针对的模型假设（验证节点已按已知假设 id 归一化，
                     # 这里只挡住非字符串）；通用检查 / 旧运行 → null
@@ -991,7 +996,7 @@ _FROZEN_SOURCE_STAGES = frozenset(
 #: 审计发现类型（契约 enum）：数值 / 图表 / 引用 / 事实冲突或核对未完成。
 _AUDIT_FINDING_KINDS = frozenset(
     {"unsourced_number", "phantom_figure", "phantom_table", "unverified_citation",
-     "semantic_inconsistency", "semantic_review_incomplete"}
+     "semantic_inconsistency", "semantic_review_incomplete", "page_length", "page_review_incomplete", "evidence_gap"}
 )
 #: 真实图件的来源阶段（契约 enum）：实验 / 检验沙盒顺手画的图，与论文阶段按总编规划、
 #: 只用本次运行真实数据补画的图（figure_render 第二步）。
@@ -1190,7 +1195,7 @@ def _artifact_projection(
     )
     return {
         "id": row.id,
-        "kind": row.kind,
+        "kind": contract_artifact_kind(row.kind, row.name),
         "name": row.name,
         "media_type": row.media_type or "application/octet-stream",
         "size_bytes": row.size_bytes,
@@ -1376,6 +1381,68 @@ def _number_text(value: Any) -> str:
     return str(value)
 
 
+def _delivery_artifact_rows(
+    run: TaskRunRow,
+    stages: dict[str, StageState],
+    rows: Iterable[ArtifactRow],
+    approvals: Iterable[ApprovalRequestRow],
+    inputs: Iterable[ArtifactRow] = (),
+) -> list[ArtifactRow]:
+    """Package adopted outputs and explicit inputs, not every sandbox repair wave.
+
+    Historical records remain available through the data page and artifact API.
+    With G2 use_raw, only figures actually inserted in the paper are retained
+    from cleaning, as document dependencies rather than adopted model inputs.
+    """
+    selected: dict[str, set[str] | None] = {}
+    raw_steps: set[str] = set()
+    paper = stages.get(_PAPER_WRITING)
+    figures = paper.outputs.get("figures", []) if paper else []
+    inserted = {
+        item.get("artifact_id") for item in figures
+        if isinstance(item, Mapping) and item.get("inserted") is True
+    }
+    for node, key in ((_DATA_PREPARATION, "cleaning"),
+                      (_EXPERIMENTING, "sandbox_report"), (_VALIDATING, "robustness")):
+        state = stages.get(node)
+        if state is None or not state.step_id:
+            continue
+        report = state.outputs.get(key)
+        allowed = None  # Older outputs have no adoption manifest.
+        if isinstance(report, Mapping) and "adopted_artifacts" in report:
+            adopted, produced = report.get("adopted_artifacts"), report.get("produced_artifacts")
+            allowed = {
+                ident for ident in adopted if isinstance(ident, str) and ident in produced
+            } if isinstance(adopted, list) and isinstance(produced, list) else set()
+            code = report.get("final_code_artifact")
+            if isinstance(code, str) and code:
+                allowed.add(code)
+        if node == _DATA_PREPARATION:
+            decision = _cleaning_decision(state, approvals)
+            if decision and decision["option_id"] == "use_raw":
+                raw_steps.add(state.step_id)
+                allowed = inserted if allowed is None else allowed & inserted
+        selected[state.step_id] = allowed
+
+    result: dict[str, ArtifactRow] = {}
+    validation = stages.get(_VALIDATING)
+    recovered = validation_snapshot(run.id, run.project_id, validation.outputs) if validation else None
+    for row in rows:
+        if row.project_id != run.project_id or row.run_id != run.id:
+            continue
+        if row.producer_step in raw_steps and row.kind != "figure":
+            continue
+        allowed = selected.get(row.producer_step or "")
+        is_snapshot = (recovered is not None and row.id == recovered.artifact_id
+                       and row.producer_step == validation.step_id and row.sha256 == recovered.sha256)
+        if allowed is None or row.id in allowed or is_snapshot:
+            result[row.id] = row
+    for row in inputs:
+        if row.project_id == run.project_id:
+            result.setdefault(row.id, row)
+    return list(result.values())
+
+
 def _delivery_manifest(
     run: TaskRunRow,
     stages: dict[str, StageState],
@@ -1408,7 +1475,7 @@ def _delivery_manifest(
     for row in artifact_rows:
         producer_node = step_nodes.get(row.producer_step or "")
         artifacts.append(_artifact_projection(row, producer_node, blobs))
-        if row.kind == "paper":
+        if row.kind == "paper" and row.run_id == run.id:
             created_at = as_utc(row.created_at)
             if paper_artifact_at is None or (created_at is not None and created_at > paper_artifact_at):
                 paper_artifact_id = row.id
@@ -1516,5 +1583,9 @@ def build_stage_outputs(
             run.id, stages.get(_EXPERIMENTING), stages.get(_VALIDATING), stages.get(_DATA_PREPARATION)
         ),
         document_draft=_document_draft(run.id, stages.get(_PAPER_WRITING)),
-        delivery_manifest=_delivery_manifest(run, stages, step_nodes, artifact_rows, blobs, approvals),
+        delivery_manifest=_delivery_manifest(
+            run, stages, step_nodes,
+            _delivery_artifact_rows(run, stages, artifact_rows, approvals, attachment_rows.values()),
+            blobs, approvals,
+        ),
     )

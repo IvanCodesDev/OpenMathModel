@@ -10,6 +10,16 @@ from collections.abc import Mapping
 from copy import deepcopy
 import json
 import math
+import operator
+
+
+_METRIC_FIELDS = ("value_metric", "threshold_metric")
+_COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
+                ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
+
+
+def _finite_number(value) -> bool:
+    return type(value) in (int, float) and (type(value) is int or math.isfinite(value))
 
 
 def _same(left, right) -> bool:
@@ -33,14 +43,55 @@ def check_criteria(metrics: Mapping) -> dict:
             continue
         key = str(row.get("id") or "").strip()
         if key:
+            # A measured baseline is an operand, not a fixed acceptance limit.
+            # Only an explicit binding opts in; never guess from names/numbers.
+            fields = ((*_METRIC_FIELDS, "operator", "direction")
+                      if any(field in row for field in _METRIC_FIELDS)
+                      else ("threshold", "operator", "direction"))
             result["check:" + key] = {
-                name: row[name] for name in ("threshold", "operator", "direction") if name in row
+                name: row[name] for name in fields if name in row
             }
     return result
 
 
+def _metric_binding_problems(metrics: Mapping) -> dict[str, str]:
+    """Validate same-run operands and verdict, independently of the generator.
+
+    This checks the emitted evidence, not whether a metric was honestly computed;
+    execution, deterministic replay and independent code review still do that.
+    """
+    problems = {}
+    seen = set()
+    for row in metrics.get("checks") or []:
+        if not isinstance(row, Mapping):
+            continue
+        key = "check:" + str(row.get("id") or "").strip()
+        bound = any(field in row for field in _METRIC_FIELDS)
+        if key in seen:
+            problems[key] = f"{key}：检查 id 重复，不能用另一条记录覆盖原结果"
+        seen.add(key)
+        if not bound:
+            continue
+        names = [row.get(field) for field in _METRIC_FIELDS]
+        if (key == "check:" or any(not isinstance(name, str) or not name.strip() for name in names)
+                or names[0] == names[1]):
+            problems[key] = f"{key}：实测比较须声明两个不同的顶层指标名 value_metric 与 threshold_metric"
+            continue
+        for field, name in zip(("value", "threshold"), names):
+            value = metrics.get(name)
+            if not _finite_number(value) or not _finite_number(row.get(field)) or row[field] != value:
+                problems[key] = f"{key}：{field} 必须等于本次标记行顶层指标 {name} 的有限实测数值"
+        compare = _COMPARISONS.get(row.get("operator")) if isinstance(row.get("operator"), str) else None
+        if compare is None:
+            problems[key] = f"{key}：实测比较的 operator 必须为 <、<=、>、>=、== 或 !="
+        elif key not in problems and (type(row.get("passed")) is not bool
+                                      or row["passed"] != compare(row["value"], row["threshold"])):
+            problems[key] = f"{key}：passed 与本次 value operator threshold 的计算结果不一致"
+    return problems
+
+
 def python_criteria(code: str) -> dict:
-    """Extract direct comparisons in checks lists, including named constants.
+    """Extract checks-list comparisons and unconditional module assertions.
 
 The identity comes from the tested expression, not a freely editable label
 such as 'cond_scaled<30'. Dynamic thresholds and arbitrary helper functions
@@ -63,35 +114,51 @@ remain the independent reviewer's responsibility.
                 return -value if isinstance(node.op, ast.USub) else value
         return None
 
-    roots = []
+    comparisons = []
+
+    def remember_checks(root):
+        comparisons.extend((node, dict(constants)) for node in ast.walk(root)
+                           if isinstance(node, ast.Compare))
+
+    def remember_assertion(node):
+        # Only positive, mandatory conjuncts count. An OR, negation, conditional,
+        # nested function or caught assertion does not establish this criterion.
+        if isinstance(node, ast.Compare):
+            comparisons.append((node, dict(constants)))
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            for value in node.values:
+                remember_assertion(value)
+
     for statement in tree.body:
         if isinstance(statement, ast.Assign):
             for target in statement.targets:
                 if isinstance(target, ast.Name):
                     constants[target.id] = number(statement.value)
                     if target.id == "checks":
-                        roots.append((statement.value, dict(constants)))
+                        remember_checks(statement.value)
+        elif isinstance(statement, ast.Assert):
+            remember_assertion(statement.test)
         elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
             call = statement.value
             if (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
                     and call.func.value.id == "checks" and call.func.attr in ("append", "extend")):
-                roots.extend((arg, dict(constants)) for arg in call.args)
+                for arg in call.args:
+                    remember_checks(arg)
     result = {}
-    for root, constants in roots:
-        for node in ast.walk(root):
-            if not isinstance(node, ast.Compare) or len(node.ops) != 1:
-                continue
-            value = number(node.comparators[0])
-            if value is None or (isinstance(value, float) and not math.isfinite(value)):
-                continue
-            if isinstance(node.left, ast.Constant):
-                continue
-            key = "python:" + ast.unparse(node.left)
-            criterion = {"operator": type(node.ops[0]).__name__, "threshold": value}
-            # Several bounds on one expression are tracked together.
-            result.setdefault(key, [])
-            if criterion not in result[key]:
-                result[key].append(criterion)
+    for node, constants in comparisons:
+        if len(node.ops) != 1:
+            continue
+        value = number(node.comparators[0])
+        if value is None or (isinstance(value, float) and not math.isfinite(value)):
+            continue
+        if isinstance(node.left, ast.Constant):
+            continue
+        key = "python:" + ast.unparse(node.left)
+        criterion = {"operator": type(node.ops[0]).__name__, "threshold": value}
+        # Several bounds on one expression are tracked together.
+        result.setdefault(key, [])
+        if criterion not in result[key]:
+            result[key].append(criterion)
     for values in result.values():
         values.sort(key=lambda item: (item["operator"], item["threshold"]))
     return result
@@ -117,14 +184,32 @@ class CriterionLedger:
     def repair_instructions(self) -> str:
         required = {key[6:]: value for key, value in self.baseline.items() if key.startswith("check:")}
         optional = {key[6:]: value for key, value in self.related.items() if key[6:] not in required}
-        if not required and not optional:
+        expressions = {key[7:]: value for key, value in self.baseline.items() if key.startswith("python:")}
+        if not required and not optional and not expressions:
             return ""
         return (
-            "\n已登记的检查定义（不含测量结果）。必复检的 id、阈值及比较方向："
+            "\n已登记的检查定义（不含测量结果）。必复检的 id、固定阈值或指标绑定及比较方向："
             + json.dumps(required, ensure_ascii=False, separators=(",", ":"))
             + "。按每个 id 的原含义实际计算 value，再按登记方向判断 passed。无法复检时在 not_rechecked 逐项给出 id 和原因。"
             + "\n其他阶段已定义的 id（仅在本阶段复用同一 id 时沿用）："
             + json.dumps(optional, ensure_ascii=False, separators=(",", ":"))
+            + "\n固定 threshold 保持原值；带 value_metric/threshold_metric 的定义固定两个指标名与 operator，"
+            "每次独立重算这两个顶层指标，value/threshold 分别取本轮实测值，passed 按 operator 计算。"
+            "旧检查若仅登记了数字阈值，不得原地改为指标绑定：保留它作为历史固定门槛，"
+            "另用新 id 增加本轮基线比较并声明两个指标绑定。历史门槛不能冒充本轮基线，"
+            "新增比较也不能覆盖原检查的失败或把未复检项写成通过。"
+            + "\n已登记的 Python 代码表达式："
+            + json.dumps(expressions, ensure_ascii=False, separators=(",", ":"))
+            + "。这些是代码中的表达式，不是 checks 的 id；仅添加同名 id 不能复检它们。"
+            "Eq/NotEq/Lt/LtE/Gt/GtE 分别为 ==/!=/</<=/>/>=。保留表达式本身、比较方向和阈值，"
+            "在模块顶层的 checks 列表或 checks.append/extend 中直接计算原比较并报告实际 passed；"
+            "不要把比较全部藏进辅助函数。变量改名时先用本轮真实对象恢复旧变量别名，不能写死测量值。"
+            "本次运行的 code 须包含完整计算与检查正文；只提交补丁或 runpy 启动器不能证明原表达式仍在。"
+            "若先修改了工作区脚本，用 ws_read 读回完整正文，再将正文交给 python_run/code_run。"
+            "例如原表达式 cond_scaled < 30，可写 "
+            "checks.append({'id':'original_cond', 'value':float(cond_scaled), 'threshold':30, "
+            "'operator':'<', 'passed':bool(cond_scaled < 30)})。"
+            "示例变量和阈值须替换成上表要求；真实失败保持 passed=false，不能用抛异常来掩盖。"
         )
 
     def _violations(self, current: Mapping, *, complete: bool, skipped=()) -> dict:
@@ -156,6 +241,8 @@ class CriterionLedger:
 
     def observe(self, code: str, metrics: Mapping, language: str) -> None:
         self.code_current = python_criteria(code) if language == "python" else {}
+        if _metric_binding_problems(metrics):
+            return
         valid_rows = []
         for row in metrics.get("checks") or []:
             if not isinstance(row, Mapping) or not isinstance(row.get("passed"), bool):
@@ -194,9 +281,13 @@ class CriterionLedger:
         if not metrics.get("checks"):
             return frozenset()
         current = {**self.code_current, **check_criteria(metrics)}
-        return frozenset(self._violations(current, complete=True, skipped=self._declared_skips(metrics)))
+        return frozenset({**self._violations(current, complete=True, skipped=self._declared_skips(metrics)),
+                          **_metric_binding_problems(metrics)})
 
     def check(self, evidence) -> tuple[bool, str]:
         metrics = evidence.metrics or {}
         problem = self.problem({**self.code_current, **check_criteria(metrics)}, complete=True, skipped=self._declared_skips(metrics))
+        bindings = _metric_binding_problems(metrics)
+        if bindings:
+            problem += "\n实测比较证据无效：" + "；".join(bindings.values())
         return (False, problem + self.repair_instructions()) if problem else (True, "已记录检查的阈值与比较方向保持一致")

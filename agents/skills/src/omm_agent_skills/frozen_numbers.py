@@ -24,8 +24,10 @@ from typing import Any
 
 from omm_agent_core import TaskState
 
+from .paper_protocol_numbers import protocol_numbers
+
 #: 正文 / 材料里的数值 token（无符号；负号与百分号不参与对账）。
-NUMBER_PATTERN = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+NUMBER_PATTERN = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+−]?\d+)?")
 #: 链接地址：参考文献条目里的提交哈希、编码过的路径不是数值——不去掉的话，几十个数字碎片
 #: （86、93、98…）会进允许集，替编造的百分比放行。
 _URL = re.compile(r"https?://[^\s)\]>]+")
@@ -42,15 +44,27 @@ ROUNDED_MIN_SIGNIFICANT = 3
 FINDING_UNSOURCED_NUMBER = "unsourced_number"
 
 
+def _decimal_token(token: str) -> Decimal:
+    return Decimal(token.replace("−", "-"))
+
+
 def normalize_number_token(token: str) -> str | None:
     """数值 token 的对账口径：``0.50`` ≡ ``0.5``、``1200.0`` ≡ ``1200``；不是数就 None。"""
     try:
-        value = Decimal(str(token).strip())
+        value = _decimal_token(str(token).strip())
     except InvalidOperation:
         return None
     if not value.is_finite():
         return None
-    text = format(abs(value.normalize()), "f")
+    if value.is_zero():
+        return "0"
+    value = value.copy_abs()
+    if abs(value.adjusted()) > 1000:
+        # Untrusted exponents must not allocate an exponentially longer decimal string.
+        digits = "".join(map(str, value.as_tuple().digits)).rstrip("0")
+        mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+        return f"{mantissa}e{value.adjusted()}"
+    text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text or "0"
@@ -174,6 +188,7 @@ def _cleaning_entries(preparation: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _token_value(token: str) -> int | float:
+    token = token.replace("−", "-")
     return float(token) if any(marker in token for marker in (".", "e", "E")) else int(token)
 
 
@@ -212,10 +227,15 @@ def _plan_entries(planning: Mapping[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def build_frozen_numbers(prior_outputs: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+def build_frozen_numbers(
+    prior_outputs: Mapping[str, Mapping[str, Any]], *, evidence: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """四类来源 → 冻结清单（顺序固定：指标、稳健性、清洗统计、方案参数）。"""
     entries: list[dict[str, Any]] = []
-    entries += _metric_entries(prior_outputs.get(TaskState.EXPERIMENTING.value) or {})
+    experiment = prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
+    entries += _metric_entries(experiment)
+    entries += [_entry(key, label, value, TaskState.EXPERIMENTING, path)
+                for key, label, value, path in protocol_numbers(experiment, evidence)]
     entries += _robustness_entries(prior_outputs.get(TaskState.VALIDATING.value) or {})
     entries += _cleaning_entries(prior_outputs.get(TaskState.DATA_PREPARATION.value) or {})
     entries += _plan_entries(prior_outputs.get(TaskState.MODEL_PLANNING.value) or {})
@@ -301,15 +321,43 @@ def _without_urls(text: str) -> str:
     return _URL.sub(" ", text or "")
 
 
+_SCIENTIFIC_NOTATION = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?|\.\d+)\s*(?:\\(?:times|cdot)(?![A-Za-z])|×|·)\s*10\s*\^\s*"
+    r"(?:\{\s*([+\-−]?\d+)\s*\}|([+\-−]?\d+)(?![A-Za-z0-9_]|\.\d))"
+)
+
+
+def _normalize_scientific_notation(text: str) -> str:
+    """将明确的十进制科学计数法作为一个数审计，不将尾数和指数拆开。"""
+    return _SCIENTIFIC_NOTATION.sub(
+        lambda match: f"{match[1]}e{(match[2] or match[3]).replace('−', '-')}", text
+    )
+
+
 def _numeric_content(text: str) -> str:
     """只移除明确的文档结构编号；同值出现在正文仍须审计。"""
-    text = _without_urls(text)
+    text = _normalize_scientific_notation(_without_urls(text))
     headings = set(re.findall(r"(?m)^ {0,3}#{1,6}[ \t]+(\d{1,3}(?:\.\d+)+)(?=[ \t])", text))
     # 隐式章节范围只认本段实际存在的标题编号及引用语境，不吞掉数值区间。
     def section_range(match: re.Match[str]) -> str:
         return match[1] if match[2] in headings and match[3] in headings else match[0]
 
     text = re.sub(r"((?:参见|参照|结合|将|见)[ \t]+)(\d+(?:\.\d+)+)[ \t]*[—–至][ \t]*(\d+(?:\.\d+)+)(?=[ \t]*的(?:检验|分析|讨论|结果|结论))", section_range, text)
+    # 正文常省略「节」写成「在7.5与7.6分别说明」。只去掉已定义的小节引用，
+    # 不把这些编号整体加入允许值，否则同值的真实指标会绕过审计。
+    section_number = r"\d{1,3}(?:\.\d+)+"
+    section_list = rf"{section_number}(?:[ \t]*[与和及、][ \t]*{section_number})*"
+    section_context = (
+        r"(?=[ \t]*(?:中的|中|(?:的)?(?:实验阶段|检验阶段|数据阶段|检验|分析|讨论|"
+        r"结果|结论|测试|说明|汇总|保留|还会|明确|撤回|按此|同时|分别)))"
+    )
+
+    def section_reference(match: re.Match[str]) -> str:
+        labels = re.findall(section_number, match[2])
+        return match[1] + " " if labels and all(label in headings for label in labels) else match[0]
+
+    text = re.sub(rf"((?:参见|参照|见|在|后面|影响)[ \t]*)({section_list}){section_context}", section_reference, text)
+    text = re.sub(rf"(^|[。；;：:\n])({section_list})(?=的(?:检验|分析|讨论|结果|结论|测试))", section_reference, text)
     # Markdown 标题的前置章节号；保留标题里的 RMSE 等真实数值。
     text = re.sub(r"(?m)^( {0,3}#{1,6}[ \t]+)\d{1,3}(?:\.\d+)*(?:[.、])?(?=[ \t])", r"\1", text)
     text = re.sub(r"(?m)^(\s*)\d+[.)、][ \t]+", r"\1", text)
@@ -348,6 +396,7 @@ _TABLE_READING = re.compile(
 
 def is_data_cell(cell: str) -> bool:
     """数字、带单位的实测值、区间或估计±误差；段落、假设编号与单个引文均非数据单元格。"""
+    cell = _normalize_scientific_notation(cell)
     if not NUMBER_PATTERN.search(cell) or re.fullmatch(r"\s*\[\d+\]\s*", cell):
         return False
     residue = _TABLE_READING.sub("", cell)
@@ -377,6 +426,7 @@ def section_measurements(text: str) -> set[str]:
 
 
 def matching_measurement(value: str, other: str, *, allow_implicit_unit: bool = False) -> bool:
+    value, other = value.replace("−", "-"), other.replace("−", "-")
     if value == other:
         return True
     left, right = NUMBER_PATTERN.match(value.lstrip("-")), NUMBER_PATTERN.match(other.lstrip("-"))
@@ -441,16 +491,16 @@ def rounds_to_allowed(token: str, allowed: Iterable[str]) -> bool:
     if significant_digits(token) < ROUNDED_MIN_SIGNIFICANT:
         return False
     try:
-        target = Decimal(token)
+        target = _decimal_token(token)
     except InvalidOperation:
         return False
     exponent = target.as_tuple().exponent
     if not isinstance(exponent, int):
         return False
-    quantum = Decimal(1).scaleb(exponent)
+    quantum = Decimal((0, (1,), exponent))
     for candidate in allowed:
         try:
-            value = Decimal(candidate)
+            value = _decimal_token(candidate)
             if any(value.quantize(quantum, rounding=mode) == target for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN)):
                 return True
         except InvalidOperation:

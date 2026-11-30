@@ -2,7 +2,7 @@
 id: validating.sandbox
 stage: VALIDATING
 variant: sandbox
-version: 10
+version: 15
 input_schema: {"type": "object", "required": ["chosen_plan", "experiment_summary", "metrics", "experiment_code", "risk_points", "model_assumptions"], "properties": {"chosen_plan": {"type": "string"}, "experiment_summary": {"type": "string"}, "metrics": {"type": "string"}, "experiment_code": {"type": "string"}, "risk_points": {"type": "string"}, "model_assumptions": {"type": "string"}, "data_files": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 ---
@@ -46,7 +46,7 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 ## 检验硬性要求
 
-1. 用 python_run 执行**检验脚本**：复用 experiment.py 的核心逻辑（可 import、exec 或复制关键函数），在受控扰动下重跑并比较指标。原始 experiment.py 与 data/、cleaned/ 下的数据文件不得改写。
+1. 用 python_run 执行**检验脚本**。优先从工作区的 `experiment.py` 导入已定义的函数，在受控扰动下重跑并比较指标。隔离解释器需要把工作区加入导入路径时，先 `import sys`、`from pathlib import Path`，再执行 `sys.path.insert(0, str(Path.cwd()))` 和 `import experiment`。如果实验脚本没有可复用的函数，就在检验脚本中写明所复用的计算与参数。禁止用 `exec`、`eval` 或 `compile` 执行脚本文本。原始 experiment.py 与 data/、cleaned/ 下的数据文件不得改写。
 2. 至少设计 3 项检查，须覆盖三类中的至少两类，并与上面的风险点一一对应：
    - 参数/输入扰动敏感性（关键参数 ±10%~20%、需求率/系数扰动等）；
    - 数据噪声或重采样稳定性（加噪、bootstrap 重采样、不同训练/验证切分）；
@@ -55,9 +55,9 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 4. 每项检查必须是确定性、可复现的判定：在代码里显式写出 `threshold`（含依据，如「指标相对退化不超过 20%」），计算出 `value`，`passed = value 满足阈值`。**禁止为了通过而事后放宽阈值**；不达标就如实 false。
 5. 显式使用给定的随机种子；先用小规模跑通再放大；只允许 import Python 标准库与「可用第三方库」明确列出的包；不要交互输入、不要联网、不要读取工作区以外的路径、不要使用多进程。
 6. 检查完成后必须原样打印一行检验结果（独占一行、不要拆行，数值为实际计算结果）：
-   `OMM_METRICS_JSON: {"checks": [{"id": "sensitivity_demand", "name": "需求率 ±20% 扰动", "passed": true, "value": 0.05, "threshold": 0.2, "detail": "rmse 相对退化 5%", "assumption_id": "A1"}, ...]}`
-   其中 `id` 为英文标识、`name` 为中文检查名、`value`/`threshold` 为数值、`detail` 一句话说明判定依据、`assumption_id` 为该检查针对的假设编号（通用检查省略）。
-7. 可选：把逐项结果另存为 `validation/checks.csv`（列：id,name,passed,value,threshold,assumption_id）供论文引用；可选再存 1-2 张检验图到 `figures/` 目录（灵敏度曲线、扰动前后指标对比；matplotlib 可用时 `.png`，否则手写 SVG 存 `.svg`）——它们会作为论文的真实图件被引用：文件名用能说明内容的英文短语、带标题与坐标轴标签、只画真实计算结果、样式按下方「出图规范」；画图代码包在 try/except 里且放在标记行打印之后，画图失败不得让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
+   `OMM_METRICS_JSON: {"checks": [{"id": "sensitivity_demand", "name": "需求率 ±20% 扰动", "passed": true, "value": 0.05, "threshold": 0.2, "operator": "<=", "detail": "rmse 相对退化 5%", "assumption_id": "A1"}, ...]}`
+   其中 `id` 为英文标识、`name` 为中文检查名、`value`/`threshold` 为数值、`operator` 明示 `value operator threshold` 的比较方向（如 `<=`、`>=`、`==`；与实际代码一致）、`detail` 一句话说明判定依据、`assumption_id` 为该检查针对的假设编号（通用检查省略）。
+7. 可选：把逐项结果另存为 `validation/checks.csv`（列：id,name,passed,value,threshold,operator,detail,assumption_id）供论文引用；CSV 的 operator、阈值、实测值、passed 与标记行必须一致，缺失方向不能根据名称猜测。可选再存 1-2 张检验图到 `figures/` 目录（灵敏度曲线、扰动前后指标对比；matplotlib 可用时 `.png`，否则手写 SVG 存 `.svg`）——它们会作为论文的真实图件被引用：文件名用能说明内容的英文短语、带标题与坐标轴标签、只画真实计算结果、样式按下方「出图规范」；画图代码包在 try/except 里且放在标记行打印之后，画图失败不得让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 
 ## 模型选择证据（硬性）
 
@@ -80,10 +80,13 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 出图规范（论文级图件，硬性）
 
+- 坐标轴标签和单位要完整落在最终导出的图内。若沙箱报告轴标签被裁切，按提示的方向调整边距、画布或保存范围，保留原标签和单位，再用交付时的尺寸和导出参数重绘。
+- 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 检验图只画一件事：扰动幅度 → 指标变化（灵敏度曲线）或扰动前后对比；把 `threshold` 画成参考线，让「过 / 不过」一眼可见；删掉不影响论证的图不要画。
 - 统一样式：`import matplotlib` 后先 `matplotlib.use("Agg")`（无头后端），再 `import matplotlib.pyplot as plt` 并立即
   `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
   `figsize=(6.5, 4)`（单栏 `(3.5, 2.6)`），最终尺寸下文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；画完 `plt.close(fig)`。
+  多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。
 - 配色：与实验图同一套——同一方法同一颜色，基线用灰；禁止 jet / rainbow / hsv，连续量用 viridis / cividis；不要只靠红绿区分。
 - 不确定性：bootstrap / 重采样 / 多种子的检查结果必须画出离散度（误差棒或误差带）并在图注写明定义；同类图用同一定义。
 - 坐标轴与图例：轴标签含单位，扰动幅度用百分比或原单位写明；相互比较的图共享坐标范围；优先直接标注，图例不重复。
@@ -94,4 +97,12 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 检查判据保留
 
-首次实际运行后，原检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转比较方向、改名或删除检查；实现错误可以修复，真实未通过应如实交给结果采用闸门。实验中若输出检查结论，应在 OMM_METRICS_JSON 的 checks 数组中同时输出 id、value、threshold、passed，并用 operator 明示比较方向。新增判据作为独立补充项，保留原项及原判据的实测结论，不能用补充项替换原失败结果。
+首次实际运行后，固定门槛检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转方向、改名或删除检查；真实未通过应如实报告。
+
+**实测基线比较**与固定容忍度不同：checks 项须同时声明 `value_metric` 与 `threshold_metric`，分别指向本次 OMM_METRICS_JSON 顶层的两个不同数值指标；同时输出本轮 `value`、`threshold`、`operator` 与实际计算的 `passed`。例如模型与均值基线的 CV RMSE 比较，先实际计算两个指标，再输出：
+`{"cv_rmse": 2.1, "cv_baseline_rmse": 42.2, "checks": [{"id": "cv_current_baseline", "value_metric": "cv_rmse", "threshold_metric": "cv_baseline_rmse", "value": 2.1, "threshold": 42.2, "operator": "<", "passed": true}]}`。
+示例数字不能照抄。系统固定的是两个指标名和比较方向；它们的数值须每次重算，不得冻结或引用上一轮数值。禁止比较同一指标自身、伪造 passed 或把容忍度改名成实测指标来放宽门槛。检验阶段也必须在自己的标记行输出独立重算的两个顶层指标。
+
+**旧运行兼容**：已登记为固定数字的旧检查不能原地改成指标绑定。原 id 和阈值照旧保留，名称与 detail 明确它是历史固定门槛；另用新 id 增加上述本轮实测基线比较。旧门槛不是本轮基线的实测证据，新增项不得覆盖原失败结果。确实无法复检的旧项在 not_rechecked 给出原因，不能改为通过。
+
+模型与基线必须采用同一数据、同一指标和同一评估划分。将切分种子、折分配索引或其哈希写入 metrics.json/标记行的 evaluation_protocol；回退重做优先沿用已有划分。需要改变协议时明确记录原因及与上一轮的区别，不能仅换随机种子取得通过。独立审稿会核对实际代码与协议。

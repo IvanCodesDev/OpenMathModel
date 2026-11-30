@@ -57,10 +57,26 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 def pending_gate_choices(row: ApprovalRequestRow) -> tuple[str, list[dict[str, Any]]]:
-    """Use the recorded automatic retry limit for new and already pending G3 decisions."""
+    """Project current recovery guidance without rewriting historical decisions."""
     evidence = _mapping(row.evidence)
     exhausted = _mapping(evidence.get("iteration"))
     options = list(row.options or [])
+    repair = _mapping(_mapping(evidence.get("impact")).get("evidence_repair"))
+    problems = repair.get("problems")
+    if (row.status == "PENDING" and evidence.get("gate") == "G4"
+            and "requires_producer_rebuild" not in repair
+            and isinstance(problems, list) and problems
+            and all(isinstance(p, Mapping) and p.get("code") == "evidence_request" for p in problems)
+            and any(option.get("id") == "redo:PAPER_WRITING" for option in options)):
+        # Old pending G4 cards treated every writer suggestion as a broken
+        # experiment. Keep all choices and evidence; update only the guidance.
+        choices = [dict(option) for option in options]
+        for option in choices:
+            option.pop("recommended", None)
+            if option.get("id") == "redo:PAPER_WRITING":
+                option["recommended"] = True
+        title = row.title.split(" 存在待补齐的", 1)[0]
+        return (title + " 写作阶段的补充建议须先核实必要性与现有依据，不据此默认重做实验或检验。", choices)
     if (row.status != "PENDING" or evidence.get("gate") != "G3"
             or exhausted.get("code") != "E430"):
         return row.title, options

@@ -74,7 +74,9 @@ def download_delivery_package(
     run = get_owned_run(session, ctx, run_id)
     outputs = build_stage_outputs(session, run, request.app.state.blobs)
     manifest = outputs.delivery_manifest
-    if manifest is None or manifest.delivery is None:
+    paper_id = manifest.paper_citation.artifact_id if manifest and manifest.paper_citation else None
+    if (manifest is None or manifest.delivery is None or paper_id is None
+            or not any(artifact.id == paper_id for artifact in manifest.artifacts)):
         raise DeliveryNotReadyError(
             "运行尚无可交付的论文成果，无法导出交付包",
             details={"run_id": run_id, "has_manifest": manifest is not None},
@@ -82,7 +84,10 @@ def download_delivery_package(
     rows = {
         row.id: row
         for row in session.execute(
-            select(ArtifactRow).where(ArtifactRow.run_id == run.id)
+            select(ArtifactRow).where(
+                ArtifactRow.id.in_([str(artifact.id) for artifact in manifest.artifacts]),
+                ArtifactRow.project_id == run.project_id,
+            )
         ).scalars()
     }
     # 包内文件名取内容 URI 尾部的真实文件名（登记 name 可能是「建模论文草稿」这样的展示名）

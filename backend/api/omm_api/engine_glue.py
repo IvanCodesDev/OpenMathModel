@@ -91,7 +91,6 @@ from omm_contracts import (
     AgentEventType,
     ApprovalDecisionType,
     ApprovalStatus,
-    ArtifactKind,
     ArtifactStatus,
     StepRunStatus,
     TaskRunStatus,
@@ -117,10 +116,12 @@ from .orm import (
     TaskRunRow,
 )
 from .reload_guard import RECOMMENDED_COMMAND, RECOMMENDED_FLAGS, current_reload_watch_hazard
-from .serialize import iso_z, utcnow
+from .serialize import contract_artifact_kind, iso_z, utcnow
 from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS
 from .usage import budget_exhausted, is_free_endpoint, record_usage
-from .workbook_input import stage_workbook
+from .workbook_input import stage_workbook, workbook_source_notes
+from .paper_pagination import PaperPaginator
+from .stage_evidence import StageEvidenceReader
 from .workflow import NODE_COMPLETED, STAGE_LABELS, STAGES
 
 logger = logging.getLogger("omm.engine")
@@ -284,9 +285,13 @@ SIM_NODES = {state: SimStageNode(state) for state in TaskState if state.name in 
 # ── 真实 LLM 节点（设置中心「自定义 API」已配置时启用） ────────────────────
 
 
-#: 附件摘要总量与单附件正文上限：控制进入提示词的 token 规模
-_ATTACHMENT_SUMMARY_LIMIT = 4000
-_ATTACHMENT_EXCERPT_LIMIT = 1200
+#: 题面常把最后的小问和数据口径放在末尾，不能与表格预览一样截到 1200 字。
+#: 总预算仍有界；题面/文档先于数据预览，所有截断均显式标注。
+_ATTACHMENT_SUMMARY_LIMIT = 24000
+_ATTACHMENT_EXCERPT_LIMIT = 12000
+_TABLE_EXCERPT_LIMIT = 1200
+_EXCERPT_NOTICE = "（正文节选，未展示完整材料；缺失内容不得自行补造）"
+_OMITTED_NOTICE = "（其余材料未展示）"
 #: 首页对话摘录（ADR-0024，params.conversation_context）在摘要段里占用的上限
 _CONVERSATION_CONTEXT_LIMIT = 1500
 
@@ -306,48 +311,68 @@ def _attachments_summary(params: dict[str, Any]) -> str:
     """
     parts: list[str] = []
     used = 0
+
+    def excerpt_text(value: str, limit: int) -> str:
+        if len(value) <= limit:
+            return value
+        return value[: max(0, limit - len(_EXCERPT_NOTICE))] + _EXCERPT_NOTICE
+
     conversation = str(params.get("conversation_context") or "").strip()
     if conversation:
-        piece = f"【发起任务前的首页对话摘录】\n{conversation[:_CONVERSATION_CONTEXT_LIMIT]}"
+        piece = f"【发起任务前的首页对话摘录】\n{excerpt_text(conversation, _CONVERSATION_CONTEXT_LIMIT)}"
         parts.append(piece)
         used += len(piece)
 
     def push(piece: str) -> bool:
         nonlocal used
-        if used + len(piece) > _ATTACHMENT_SUMMARY_LIMIT:
-            parts.append("（其余材料从略）")
+        # 为分隔符与末尾遗漏提示预留空间，超限时保留仍能容纳的正文。
+        remaining = _ATTACHMENT_SUMMARY_LIMIT - used - bool(parts) - len(_OMITTED_NOTICE) - 1
+        if len(piece) > remaining:
+            if remaining > len(_EXCERPT_NOTICE):
+                parts.append(excerpt_text(piece, remaining))
+            parts.append(_OMITTED_NOTICE)
             return False
         parts.append(piece)
-        used += len(piece)
+        used += len(piece) + (len(parts) > 1)
         return True
 
+    materials: list[tuple[int, str]] = []
     entries = params.get("attachment_metadata")
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        name = str(entry.get("name") or "").strip()
+        name = str(entry.get("name") or "").strip()[:300]
         if not name:
             continue
         excerpt = re.sub(r"\s+", " ", str(entry.get("excerpt") or "")).strip()
+        is_table = name.lower().endswith((".csv", ".tsv", ".xlsx", ".xls"))
+        limit = _TABLE_EXCERPT_LIMIT if is_table else _ATTACHMENT_EXCERPT_LIMIT
         piece = (
-            f"《{name}》：{excerpt[:_ATTACHMENT_EXCERPT_LIMIT]}"
+            f"《{name}》：{excerpt_text(excerpt, limit)}"
             if excerpt
             else f"《{name}》（正文尚未提取，仅有文件元数据）"
         )
-        if not push(piece):
-            return "\n".join(parts)
+        materials.append((3 if is_table else 1, piece))
 
     references = params.get("reference_metadata")
     for entry in references if isinstance(references, list) else []:
         if not isinstance(entry, dict):
             continue
-        title = str(entry.get("title") or "").strip()
+        title = str(entry.get("title") or "").strip()[:300]
         excerpt = re.sub(r"\s+", " ", str(entry.get("excerpt") or "")).strip()
         if not title or not excerpt:
             continue
         label = _REFERENCE_KIND_LABELS.get(str(entry.get("kind") or ""), "资料")
-        if not push(f"【引用{label}】《{title}》：{excerpt[:_ATTACHMENT_EXCERPT_LIMIT]}"):
-            return "\n".join(parts)
+        is_problem = entry.get("kind") == "problem"
+        limit = _ATTACHMENT_EXCERPT_LIMIT if is_problem else _TABLE_EXCERPT_LIMIT
+        materials.append((
+            0 if is_problem else 2,
+            f"【引用{label}】《{title}》：{excerpt_text(excerpt, limit)}",
+        ))
+
+    for _, piece in sorted(materials, key=lambda item: item[0]):
+        if not push(piece):
+            break
 
     return "\n".join(parts)
 
@@ -381,6 +406,20 @@ class _GoalProblemAnalysisNode(ProblemAnalysisNode):
                     })
                 except Exception:  # noqa: BLE001 - 过程展示绝不拖垮分析
                     logger.exception("材料读取留痕事件发送失败")
+        staging = (services.extras or {}).get("table_staging") or {}
+        paths = staging.get("paths") or []
+        if paths:
+            # 附件摘要只是预览；读取并校验后落到工作区的文件才是可用性证据。
+            # 否则模型会把表单 3 未出现在前 1200 字里误判成用户没有上传表单 3。
+            summary = self.build_variables(ctx)["attachments_summary"]
+            available = "\n".join(f"- {path}" for path in paths)
+            summary += (
+                "\n\n【已校验并下发的原始数据文件】\n" + available
+                + "\n这些文件可由后续数据准备阶段读取完整内容。"
+                "上方表格摘要仅为预览，未展示的行和工作表不等于原件缺失；"
+                "需要的数据应标记待读取或待核验，不能仅凭摘要截断要求用户补传。"
+            )
+            ctx = replace(ctx, inputs={**dict(ctx.inputs), "attachments_summary": summary})
         return super().run(ctx, services)
 
     def build_variables(self, ctx: Any) -> dict[str, Any]:
@@ -398,11 +437,11 @@ class _ParamsDataPreparationNode(DataPreparationNode):
     """数据准备节点的 API 侧变量适配：附件摘要从运行参数的附件元数据提取。"""
 
     def build_variables(self, ctx: Any) -> dict[str, Any]:
-        variables = super().build_variables(ctx)
-        if variables["attachments_summary"] in ("", "无"):
+        if ctx.inputs.get("attachments_summary") in (None, "", "无"):
             summary = _attachments_summary(dict(ctx.inputs.get("params") or {}))
-            variables["attachments_summary"] = summary or "无"
-        return variables
+            ctx = replace(ctx, inputs={**dict(ctx.inputs), "attachments_summary": summary or "无"})
+        # 基类会将确定性画像放在摘要前面；不能因已有画像而丢掉题面、来源说明。
+        return super().build_variables(ctx)
 
 
 #: 实验代码允许使用的第三方库候选：沙箱与 API 同一解释器（sys.executable），
@@ -496,6 +535,7 @@ _REQUIRED_PROMPTS = frozenset(
         "paper_outline.default",
         "paper_section.default",
         "paper_finalize.default",
+        "paper_chapter_review.default",
         "paper_semantics.default",
         "paper_writing.default",
     }
@@ -544,6 +584,7 @@ _PROMPT_NODE_IDS = {
     "paper_outline.default": TaskState.PAPER_WRITING.value,
     "paper_section.default": TaskState.PAPER_WRITING.value,
     "paper_finalize.default": TaskState.PAPER_WRITING.value,
+    "paper_chapter_review.default": TaskState.PAPER_WRITING.value,
     "paper_semantics.default": TaskState.PAPER_WRITING.value,
     "paper_writing.default": TaskState.PAPER_WRITING.value,
     "paper_figures.sandbox": TaskState.PAPER_WRITING.value,
@@ -576,6 +617,7 @@ _PROMPT_TASK_KINDS = {
     "paper_outline.default": "writing",
     "paper_section.default": "writing",
     "paper_finalize.default": "writing",
+    "paper_chapter_review.default": "writing",
     "paper_semantics.default": "writing",
     "paper_writing.default": "writing",
     # 论文阶段补图是沙盒里写码画图：按编程任务路由（审稿人读的也是代码）
@@ -1038,6 +1080,7 @@ def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional
             # 论文阶段补的图随骨架一起是检查点：续写时原样取回、不重画（渲染产物 id 每趟
             # 不同，不进输入指纹）
             "figures_rendered": outline_payload.get("figures_rendered") or [],
+            "figure_review_state": outline_payload.get("figure_review_state"),
             "sections": [sections[index] for index in sorted(sections)],
         }
 
@@ -1242,6 +1285,7 @@ def _llm_wiring_impl(
         }.items()
     }
     extras: dict[str, Any] = {
+        "paper_user_requirements": [text for scope, text in user_notes if scope in (None, "PAPER_WRITING", "global")],
         # 节点内进度事件（论文分章管线逐章上报）与模型过程事件同路落 run.log
         "progress": _process_event,
         # 论文断点续写：重试时从事件日志重建已完成章节，跳过总编与已写章节
@@ -1597,8 +1641,7 @@ def _project(
         )
         # v1 契约把 kind 约束为枚举；节点/工具产生的词不在表内时归入 other，
         # 一个新产物类型绝不允许把序列化层打成 500。
-        valid_kinds = {member.value for member in ArtifactKind}
-        artifact_kind = str(ref["kind"]) if str(ref["kind"]) in valid_kinds else "other"
+        artifact_kind = contract_artifact_kind(str(ref["kind"]), name)
         session.add(
             ArtifactRow(
                 id=str(ref["artifact_id"]),
@@ -1621,7 +1664,7 @@ def _project(
             AgentEventType.artifact_published.value,
             {
                 "artifact_id": ref["artifact_id"],
-                "kind": ref["kind"],
+                "kind": artifact_kind,
                 "name": name,
                 "uri": ref["uri"],
             },
@@ -2077,6 +2120,7 @@ def _stage_attachment_tables(
     staged: list[str] = []
     paths: list[str] = []
     issues: list[str] = []
+    source_notes: list[str] = []
     entries = (run.params or {}).get("attachment_metadata")
     blobs = get_blobstore()
     seen_ids: set[str] = set()
@@ -2110,7 +2154,9 @@ def _stage_attachment_tables(
             if len(content) > _TABLE_BYTES_LIMIT or hashlib.sha256(content).hexdigest() != digest:
                 raise ValueError("原文件大小或摘要与上传记录不符")
             if name.lower().endswith(".xlsx"):
-                paths.extend(stage_workbook(workspace, artifact_id, name, content, digest))
+                sheet_paths = stage_workbook(workspace, artifact_id, name, content, digest)
+                source_notes.extend(workbook_source_notes(content, name, artifact_id))
+                paths.extend(sheet_paths)
             else:
                 path = f"data/{name}" if name.casefold() not in csv_names else f"data/{artifact_id}/{name}"
                 if not workspace.exists(path) or workspace.read_bytes(path) != content:
@@ -2121,7 +2167,7 @@ def _stage_attachment_tables(
         except Exception as exc:  # one bad input must not hide another usable table
             logger.warning("附件 %s 下发失败：%s", artifact_id, exc)
             issues.append(f"{name}：{str(exc)[:180]}")
-    return {"staged_ids": staged, "paths": paths, "issues": issues}
+    return {"staged_ids": staged, "paths": paths, "issues": issues, "workbook_notes": source_notes}
 
 
 def _build_tool_invoker(
@@ -2224,6 +2270,12 @@ def open_engine(
     sink.follow(snapshot)
     if services.llm is not None:
         # 工具事件要挂在当前快照的事件序列上，因此在快照重放之后绑定。
+        services.extras["paper_paginator"] = PaperPaginator(
+            runtime_settings(), get_blobstore(), session.get_bind().engine, run.id, run.project_id
+        )
+        services.extras["stage_evidence_reader"] = StageEvidenceReader(
+            get_blobstore(), session.get_bind().engine, run.id, run.project_id
+        )
         invoker = _build_tool_invoker(
             session,
             engine,

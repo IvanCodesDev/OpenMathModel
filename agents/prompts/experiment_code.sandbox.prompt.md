@@ -2,7 +2,7 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 10
+version: 14
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -69,10 +69,13 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 出图规范（论文级图件，硬性）
 
+- 坐标轴标签和单位要完整落在最终导出的图内。若沙箱报告轴标签被裁切，按提示的方向调整边距、画布或保存范围，保留原标签和单位，再用交付时的尺寸和导出参数重绘。
+- 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 先定结论再画图：每张图只证明一件事（如「方案优于基线」「收敛」「参数敏感」），文件名与标题点明它；删掉不影响论证的图不要画。
 - 统一样式：`import matplotlib` 后先 `matplotlib.use("Agg")`（无头后端），再 `import matplotlib.pyplot as plt` 并立即
   `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
   图幅按论文栏宽 `figsize=(6.5, 4)`（单栏图 `(3.5, 2.6)`），最终尺寸下所有文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；每张图画完 `plt.close(fig)`。
+  多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。
 - 配色：一套中性色（灰）给基线 / 参考，一套信号色给方案主方法，最多再一套强调色；同一方法在所有图里用同一颜色；禁止 jet / rainbow / hsv 等彩虹色标，连续量用 viridis / cividis；不要只靠红绿区分。
 - 不确定性：来自随机种子 / bootstrap / 重采样的均值或中位数必须带误差棒或误差带（`yerr` / `fill_between`），并在图注写明定义（如「均值 ± 1 SD，5 个种子」）；同类图用同一定义；数字标注不与误差带重叠。
 - 坐标轴与图例：轴标签含单位，对数刻度写明；相互比较的图共享坐标范围；优先直接标注（`annotate`），图例不重复、不遮数据。
@@ -83,4 +86,12 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 检查判据保留
 
-首次实际运行后，原检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转比较方向、改名或删除检查；实现错误可以修复，真实未通过应如实交给结果采用闸门。实验中若输出检查结论，应在 OMM_METRICS_JSON 的 checks 数组中同时输出 id、value、threshold、passed，并用 operator 明示比较方向。新增判据作为独立补充项，保留原项及原判据的实测结论，不能用补充项替换原失败结果。
+首次实际运行后，固定门槛检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转方向、改名或删除检查；真实未通过应如实报告。
+
+**实测基线比较**与固定容忍度不同：checks 项须同时声明 `value_metric` 与 `threshold_metric`，分别指向本次 OMM_METRICS_JSON 顶层的两个不同数值指标；同时输出本轮 `value`、`threshold`、`operator` 与实际计算的 `passed`。例如模型与均值基线的 CV RMSE 比较，先实际计算两个指标，再输出：
+`{"cv_rmse": 2.1, "cv_baseline_rmse": 42.2, "checks": [{"id": "cv_current_baseline", "value_metric": "cv_rmse", "threshold_metric": "cv_baseline_rmse", "value": 2.1, "threshold": 42.2, "operator": "<", "passed": true}]}`。
+示例数字不能照抄。系统固定的是两个指标名和比较方向；它们的数值须每次重算，不得冻结或引用上一轮数值。禁止比较同一指标自身、伪造 passed 或把容忍度改名成实测指标来放宽门槛。检验阶段也必须在自己的标记行输出独立重算的两个顶层指标。
+
+**旧运行兼容**：已登记为固定数字的旧检查不能原地改成指标绑定。原 id 和阈值照旧保留，名称与 detail 明确它是历史固定门槛；另用新 id 增加上述本轮实测基线比较。旧门槛不是本轮基线的实测证据，新增项不得覆盖原失败结果。确实无法复检的旧项在 not_rechecked 给出原因，不能改为通过。
+
+模型与基线必须采用同一数据、同一指标和同一评估划分。将切分种子、折分配索引或其哈希写入 metrics.json/标记行的 evaluation_protocol；回退重做优先沿用已有划分。需要改变协议时明确记录原因及与上一轮的区别，不能仅换随机种子取得通过。独立审稿会核对实际代码与协议。

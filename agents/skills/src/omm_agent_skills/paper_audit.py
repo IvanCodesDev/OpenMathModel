@@ -25,7 +25,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from html import unescape
+from html.entities import html5
 from typing import Any
+from urllib.parse import unquote
 
 from .frozen_numbers import AUDIT_SAMPLE_LIMIT, audit_document, is_data_cell
 
@@ -39,6 +42,8 @@ _FIGURE_REF = re.compile(
     rf"(?<![地附插图])(?:图|Figure|Fig\.)\s*{_LABEL_NUMBER}(?![\d.])"
 )
 _TABLE_REF = re.compile(rf"(?<![附图])(?:表|Table)\s*{_LABEL_NUMBER}(?![\d.])")
+# Compact descriptions of workbook sizes are not numbered table references.
+_TABLE_ROW_COUNTS = re.compile(r"[二三四五六七八九十两]表\s*\d+(?:\s*[/／、]\s*\d+)+\s*行")
 #: 表题 / 图题所在行：行首可带加粗、标题井号、HTML 标签等标记。
 _CAPTION_PREFIX = r"^\s*(?:[*_#>\-]+\s*|<[^>]+>\s*)*"
 _TABLE_CAPTION = re.compile(rf"{_CAPTION_PREFIX}(?:表|Table)\s*{_LABEL_NUMBER}(?![\d.])")
@@ -46,9 +51,17 @@ _FIGURE_CAPTION = re.compile(rf"{_CAPTION_PREFIX}(?:图|Figure|Fig\.)\s*{_LABEL_
 #: Markdown 表格行 / 分隔行。
 _TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 _TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
-#: 插图：Markdown 图片与 HTML <img>。
-_MARKDOWN_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
-_HTML_IMAGE = re.compile(r"<img\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"'][^>]*>", re.IGNORECASE)
+# Only standalone figures become blocks in the paper editor and print layout.
+_MARKDOWN_IMAGE = re.compile(
+    r'''!\[([^\]\n]*)\]\([ \t]*(?:<([^<>\n]+)>|((?:[^\s<>()]|\([^\s<>()]*\))+))'''
+    r'''(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)'''
+)
+_IMAGE_ATTRIBUTE = r'''([a-zA-Z_:][\w:.-]*)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')'''
+_HTML_IMAGE = re.compile(rf'''<img((?:[ \t]+{_IMAGE_ATTRIBUTE})+)[ \t]*/?>''', re.I)
+_HTML_ENTITY = re.compile(r"&(#(?:[xX][\da-fA-F]+|\d+)|[A-Za-z][A-Za-z\d]*);", re.ASCII)
+_FENCED_CODE = re.compile(r"```[\s\S]*?(?:```|\Z)")
+_DISPLAY_MATH = re.compile(r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]")
+_INLINE_CODE = re.compile(r"`[^`\n]+`")
 #: 表题与表格之间允许隔的行数（空行、说明一句）。
 _CAPTION_WINDOW = 2
 
@@ -108,13 +121,21 @@ def _basename(url: str) -> str:
 
 def figure_link_name(url: str, available: set[str]) -> str | None:
     """文件名和相对路径可以指向同一产物；外部链接不能靠同名文件冒充该产物。"""
-    if url in available:
-        return url
-    path = url.replace("\\", "/")
+    path = url.strip().replace("\\", "/")
     if re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", path, re.IGNORECASE):
         return None
-    name = _basename(path.split("#", 1)[0].split("?", 1)[0])
-    return name if name in available else None
+    if path in available:
+        return path
+    name = _basename(re.split(r"[?#]", path, maxsplit=1)[0])
+    if name in available:
+        return name
+    if re.search(r"%(?![0-9a-fA-F]{2})", name):
+        return None
+    try:
+        decoded = unquote(name, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    return decoded if "/" not in decoded and "\\" not in decoded and decoded in available else None
 
 
 def _is_table_line(line: str) -> bool:
@@ -207,30 +228,64 @@ def table_data_rows(text: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def _images(text: str) -> list[tuple[str, str, int]]:
-    """插图 (alt, url, 行号)。"""
+def _without_figure_examples(text: str) -> str:
+    """Mask literal blocks without changing the line numbers needed to associate captions."""
+    def mask(match: re.Match[str]) -> str:
+        return "\ufffc" + "\n" * match[0].count("\n") + "\ufffc"
+
+    text = _FENCED_CODE.sub(mask, text.replace("\r\n", "\n").replace("\r", "\n"))
+    return _DISPLAY_MATH.sub(lambda m: mask(m) if "\n" in m[0] else m[0], text)
+
+
+def _figure_prose(text: str) -> str:
+    return _INLINE_CODE.sub("\ufffc", _without_figure_examples(text))
+
+
+def _image_entity(match: re.Match[str]) -> str:
+    entity = match[1]
+    if not entity.startswith("#"):
+        return html5.get(entity + ";", match[0])
+    hexadecimal = entity[1:2].lower() == "x"
+    digits = (entity[2:] if hexadecimal else entity[1:]).lstrip("0") or "0"
+    # A Unicode scalar has at most seven decimal digits. Model text may contain
+    # arbitrarily long references; never pass those directly to int/unescape.
+    code = int(digits, 16 if hexadecimal else 10) if len(digits) <= 7 else 0
+    if code == 0 or 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
+        return "\ufffd"
+    return unescape(f"&#{code};") if 0x80 <= code <= 0x9F else chr(code)
+
+
+def figure_links(text: str) -> list[tuple[str, str, int]]:
+    """插图 (alt, url, 行号)，按正文出现顺序保留每次引用。"""
     found: list[tuple[str, str, int]] = []
-    for index, line in enumerate(text.splitlines()):
-        for match in _MARKDOWN_IMAGE.finditer(line):
-            found.append((match.group(1), match.group(2), index))
-        for match in _HTML_IMAGE.finditer(line):
-            found.append(("", match.group(1), index))
+    for index, line in enumerate(_without_figure_examples(text).splitlines()):
+        line = line.strip()
+        if match := _MARKDOWN_IMAGE.fullmatch(line):
+            found.append((match[1], match[2] or match[3], index))
+        elif match := _HTML_IMAGE.fullmatch(line):
+            attrs = {
+                key.lower(): _HTML_ENTITY.sub(_image_entity, double or single)
+                for key, double, single in re.findall(_IMAGE_ATTRIBUTE, match[1])
+                if key.lower() in {"src", "alt"}
+            }
+            if attrs.get("src"):
+                found.append((attrs.get("alt", ""), attrs["src"], index))
     return found
 
 
 def image_urls(text: str) -> list[str]:
     """正文里插图的 url（Markdown 图片与 ``<img>``），去重保序——图件清单据此标「已插入」。"""
-    return _unique(url for _alt, url, _index in _images(text))
+    return _unique(url for _alt, url, _index in figure_links(text))
 
 
 def _real_figure_labels(
     text: str, available_figures: set[str],
 ) -> tuple[set[str], dict[tuple[str, str], str]]:
     """图号可取自 alt 或邻近的图题；独立图题另外按文件和图号登记，供改稿核对。"""
-    lines = text.splitlines()
+    lines = _figure_prose(text).splitlines()
     defined: set[str] = set()
     captions: dict[tuple[str, str], str] = {}
-    for alt, url, index in _images(text):
+    for alt, url, index in figure_links(text):
         name = figure_link_name(url, available_figures)
         if name is None:
             continue
@@ -252,6 +307,8 @@ def _references(text: str, pattern: re.Pattern[str], caption: re.Pattern[str]) -
     for line in text.splitlines():
         if caption.match(line):
             continue
+        if pattern is _TABLE_REF:
+            line = _TABLE_ROW_COUNTS.sub("", line)
         labels.extend(match.group(1) for match in pattern.finditer(line))
     return _unique(labels)
 
@@ -260,7 +317,10 @@ def chapter_figure_evidence(
     text: str, available_figures: set[str],
 ) -> tuple[set[str], dict[tuple[str, str], str]]:
     """分别返回正文里对真实图件的引用及其独立图题；alt 不能替代两者。"""
-    prose = _HTML_IMAGE.sub("", _MARKDOWN_IMAGE.sub("", text))
+    lines = _figure_prose(text).splitlines()
+    for _, _, index in figure_links(text):
+        lines[index] = ""
+    prose = "\n".join(lines)
     labels, captions = _real_figure_labels(text, available_figures)
     return labels & set(_references(prose, _FIGURE_REF, _FIGURE_CAPTION)), captions
 
@@ -279,22 +339,27 @@ def audit_figures_and_tables(
     scopes = _scopes(sections, abstract)
     whole = "\n".join(text for _, text in scopes)
     tables = defined_table_numbers(whole)
-    figures, _ = _real_figure_labels(whole, available)
+    # The abstract is a plain-text field. Captions and figures must occur in
+    # the same rendered section, even when another chapter cites their number.
+    figures = set().union(*(_real_figure_labels(text, available)[0] for _, text in scopes[:-1]))
 
     findings: list[dict[str, Any]] = []
     for scope, text in scopes:
-        phantom_figures = [f"图 {label}" for label in _references(text, _FIGURE_REF, _FIGURE_CAPTION) if label not in figures]
+        phantom_figures = [f"图 {label}" for label in _references(_figure_prose(text), _FIGURE_REF, _FIGURE_CAPTION) if label not in figures]
         fake_images = _unique(
             _basename(url) or url
-            for _alt, url, _index in _images(text)
-            if figure_link_name(url, available) is None
+            for _alt, url, _index in figure_links(text)
+            if scope == "摘要" or figure_link_name(url, available) is None
         )
         if phantom_figures or fake_images:
             parts: list[str] = []
             if phantom_figures:
                 parts.append(f"引用了 {len(phantom_figures)} 处不存在的图（{_join(phantom_figures)}）")
             if fake_images:
-                parts.append(f"插入了 {len(fake_images)} 张不是本次运行产出的图件（{_join(fake_images)}）")
+                if scope == "摘要":
+                    parts.append(f"摘要中的插图语法不会排入 PDF，请把图件移到正文章节（{_join(fake_images)}）")
+                else:
+                    parts.append(f"插入了 {len(fake_images)} 张不是本次运行产出的图件（{_join(fake_images)}）")
             tail = (
                 "本次运行没有可引用的真实图件"
                 if not available
@@ -549,6 +614,9 @@ _KIND_LABELS = {
     FINDING_UNVERIFIED_CITATION: "引用未经验证",
     "semantic_inconsistency": "结论与依据不一致",
     "semantic_review_incomplete": "事实核对未完成",
+    "evidence_gap": "待补证据",
+    "page_length": "PDF 篇幅偏离要求",
+    "page_review_incomplete": "PDF 页数核验未完成",
 }
 
 

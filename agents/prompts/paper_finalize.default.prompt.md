@@ -2,8 +2,8 @@
 id: paper_finalize.default
 stage: PAPER_WRITING
 variant: finalize
-version: 9
-input_schema: {"type": "object", "required": ["title", "digests", "metrics", "validation_summary", "frozen_numbers", "previous_round"], "properties": {"title": {"type": "string"}, "digests": {"type": "string"}, "metrics": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "previous_round": {"type": "string"}}}
+version: 11
+input_schema: {"type": "object", "required": ["title", "digests", "metrics", "validation_summary", "frozen_numbers", "previous_round"], "properties": {"title": {"type": "string"}, "digests": {"type": "string"}, "metrics": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "previous_round": {"type": "string"}, "accepted_artifacts": {"type": "string"}, "evidence_requests": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["abstract", "keywords"], "properties": {"abstract": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "progress_note": {"type": "string"}}}
 ---
 你是数学建模竞赛论文《{{title}}》的统稿人。全文各章已完成，下面是各章摘要与实验的核心指标。现在收口：写出终版摘要与关键词。
@@ -15,6 +15,12 @@ output_schema: {"type": "object", "required": ["abstract", "keywords"], "propert
 ## 实验核心指标（JSON）
 
 {{metrics}}
+
+## 阶段原始证据（固定产物版本）
+
+{{accepted_artifacts}}
+
+这些来源按当前阶段记录的产物 ID 和哈希读取。结合代码定义、结果表的完整行键和执行状态解释指标；来源核验通过只表示文本版本可核实，不表示实验或检验通过。与摘要或审稿意见冲突时明确列出冲突，不拼接不同版本，也不按缩写猜测定义。issues 或节选标记表示核验未完成，缺失内容不得补造；为「无」时只使用已有结构化材料。
 
 ## 检验结论
 
@@ -29,6 +35,12 @@ output_schema: {"type": "object", "required": ["abstract", "keywords"], "propert
 {{previous_round}}
 
 有修改意见时，逐项核对涉及摘要或全文结论的要求。用本轮实验、检验材料确定改写后的表述。反馈中摘录的旧稿和违规数字只用于定位错误，不作为事实或数值来源。
+
+## 各章报告的待补证据
+
+{{evidence_requests}}
+
+这是一份尚未完成的工作清单。摘要不得将待做实验、检验或未取得的资料写成已经完成，也不得用这些计划支持确定性结论；按现有材料保留适用范围与局限。
 
 ## 输出要求
 

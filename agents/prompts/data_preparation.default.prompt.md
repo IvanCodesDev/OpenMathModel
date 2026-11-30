@@ -2,7 +2,7 @@
 id: data_preparation.default
 stage: DATA_PREPARATION
 variant: default
-version: 5
+version: 6
 input_schema: {"type": "object", "required": ["problem_analysis"], "properties": {"problem_analysis": {"type": "string"}, "attachments_summary": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["profile_summary", "datasets", "preparation_steps"], "properties": {"profile_summary": {"type": "string"}, "datasets": {"type": "array", "items": {"type": "object", "required": ["name", "source", "fields"], "properties": {"name": {"type": "string"}, "source": {"type": "string"}, "fields": {"type": "array", "items": {"type": "string"}}, "quality_risks": {"type": "array", "items": {"type": "string"}}}}}, "preparation_steps": {"type": "array", "items": {"type": "string"}}, "missing_value_strategy": {"type": "string"}, "outlier_strategy": {"type": "string"}, "derived_features": {"type": "array", "items": {"type": "string"}}, "target_columns": {"type": "array", "items": {"type": "string"}}, "progress_note": {"type": "string"}}}
 ---
@@ -19,6 +19,10 @@ output_schema: {"type": "object", "required": ["profile_summary", "datasets", "p
 ## 输出要求
 
 题目附带数据时以附件摘要为准描述真实字段；没有附带数据时，按题意列出需要收集或构造的数据（source 注明「需构造」或「需收集」），不得虚构不存在的真实数据来源。
+
+确定性画像来自已读取的完整数据文件，字段、行数与可用性以它为准；附件摘要只是预览，不得因为摘要没有展示某张表或某些行而要求用户补传。题面中的数据含义、单位与采样说明必须保留。
+
+`preparation_steps` 只安排清洗阶段允许的动作：缺失/异常处理、去重、类型修正、字段对齐、采样属性保留和划分记录。归一化、标准化、CLR/对数比、特征构造和模型拟合交给实验阶段，不得列为清洗执行的必交步骤；可以在 `derived_features` 中写出后续建模建议。
 
 只输出一个 JSON 对象，不要任何解释文字或 Markdown 代码围栏，字段如下：
 

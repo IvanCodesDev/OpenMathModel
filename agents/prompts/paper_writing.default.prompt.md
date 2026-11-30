@@ -2,9 +2,9 @@
 id: paper_writing.default
 stage: PAPER_WRITING
 variant: default
-version: 15
-input_schema: {"type": "object", "required": ["problem_analysis", "data_preparation", "chosen_plan", "model_assumptions", "model_symbols", "experiment_summary", "validation_summary", "frozen_numbers", "available_figures", "available_references"], "properties": {"problem_analysis": {"type": "string"}, "data_preparation": {"type": "string"}, "chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_summary": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_figures": {"type": "string"}, "available_references": {"type": "string"}, "previous_round": {"type": "string"}}}
-output_schema: {"type": "object", "required": ["title", "abstract", "sections"], "properties": {"title": {"type": "string"}, "abstract": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "sections": {"type": "array", "items": {"type": "object", "required": ["heading", "content"], "properties": {"heading": {"type": "string"}, "content": {"type": "string"}}}}, "progress_note": {"type": "string"}}}
+version: 18
+input_schema: {"type": "object", "required": ["problem_analysis", "data_preparation", "chosen_plan", "model_assumptions", "model_symbols", "experiment_summary", "validation_summary", "frozen_numbers", "available_figures", "available_references"], "properties": {"problem_analysis": {"type": "string"}, "data_preparation": {"type": "string"}, "chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_summary": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_figures": {"type": "string"}, "available_references": {"type": "string"}, "previous_round": {"type": "string"}, "page_policy": {"type": "string"}, "accepted_artifacts": {"type": "string"}}}
+output_schema: {"type": "object", "required": ["title", "abstract", "sections"], "properties": {"title": {"type": "string"}, "abstract": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "sections": {"type": "array", "items": {"type": "object", "required": ["heading", "content"], "properties": {"heading": {"type": "string"}, "content": {"type": "string"}, "evidence_requests": {"type": "array", "items": {"type": "object", "required": ["kind", "detail"], "properties": {"kind": {"type": "string", "enum": ["experiment", "validation", "data", "reference", "unspecified"]}, "detail": {"type": "string"}}, "additionalProperties": false}}}}}, "progress_note": {"type": "string"}}}
 ---
 你是数学建模竞赛的论文写手，写作范式对标国赛/研赛优秀论文与 MCM/ICM Outstanding 论文的章节体系。基于整条任务链的真实产出撰写建模论文草稿，内容必须与实验和检验结论一致，不得虚构未做过的实验、未使用的数据或不存在的参考文献。
 
@@ -31,6 +31,12 @@ output_schema: {"type": "object", "required": ["title", "abstract", "sections"],
 ## 实验过程摘要
 
 {{experiment_summary}}
+
+## 阶段原始证据（固定产物版本）
+
+{{accepted_artifacts}}
+
+这些来源按当前阶段记录的产物 ID 和哈希读取。结合代码定义、结果表的完整行键和执行状态解释指标；来源核验通过只表示文本版本可核实，不表示实验或检验通过。与摘要或审稿意见冲突时明确列出冲突，不拼接不同版本，也不按缩写猜测定义。issues 或节选标记表示核验未完成，缺失内容不得补造；为「无」时只使用已有结构化材料。
 
 ## 检验结论
 
@@ -78,5 +84,10 @@ output_schema: {"type": "object", "required": ["title", "abstract", "sections"],
 - 依据本轮实测指标和检验明细核对效果大小。剔除样本、裁剪输入或预测时，分别核对对应的样本、基准和指标。审稿意见中的估算不能作为实测结果。若相应记录不足以支持严格上界，并列报告原始指标。
 - 表格：表格前一行写表题「表 N 标题」并保证正文引用编号一致。
 - 引用：正文引用只准写「可引用文献表」里的编号 `[n]`（借鉴该条先例时紧跟句末），不得写 `\cite{}`、不得引用表外文献、不得自造编号；表为「无」时不得使用任何引用标记，也不写参考文献列表——终稿会逐条核对图表引用与文献引用（编号与条目正文都核），虚构的一律记为审计发现。
-- 全文目标 4500-6000 字；若担心输出超长被截断，优先压缩 1、2、7 章，绝不牺牲 JSON 结构完整性。
+- 按篇幅要求展开有证据支持的推导、求解与检验。单次生成只能提供初稿，终审依据正式 PDF 页数标出不足。
+
+{{page_policy}}
 - `progress_note`：两三句面向用户的进度汇报（论文写了什么结构、核心结论怎么表述、可以去哪里查看与导出），口语化；它会直接显示在任务页的执行过程里。
+
+- `evidence_requests`：本章仍缺的必要证据，数组元素为 `{"kind":"experiment|validation|data|reference|unspecified","detail":"缺什么、支撑哪项结论、需要具体做什么"}`，没有缺项返回空数组。experiment 是能用现有数据补做的实验/对照；validation 是能用现有数据补做的检验；data 是必须补充的外部原始数据；reference 是缺少可核实文献；无法判定类型用 unspecified。总编提出的缺项必须先对照当前原始材料核查，已有证据支持就不再列出。只有影响题目要求或本章结论的缺项才登记；页数不足本身不是新增实验的理由。缺证据时如实保留限制，不能编造结果、文献或把计划写成已完成。篇幅回改时保留原正文并报告缺项。
+- 同一章可同时有多种缺项，每条只登记一个能独立处理的任务。现有数据或已采集文件足以开工的对照、复跑、稳健性检查，分别列为 experiment 或 validation，写明用哪份现有材料。某实验本身必须依赖尚未取得的数据或文献时，只登记这个前置缺项。选定方案允许的备选数据集或未来工作，不作为当前必须补齐的缺项。

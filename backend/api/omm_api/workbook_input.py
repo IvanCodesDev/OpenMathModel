@@ -9,27 +9,59 @@ import json
 import re
 import zipfile
 from contextlib import closing
-from itertools import chain, islice
+from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from omm_agent_tools import TaskWorkspace
 
 
-def _table_rows(sheet, source):
-    """Skip a short single-cell caption above a multi-column header in the CSV view."""
-    rows = zip(sheet.rows, source.rows, strict=True)
-    prefix = list(islice(rows, 64))
-    start = 0
-    for index, (row, _) in enumerate(prefix):
-        filled = [cell.value for cell in row if cell.value is not None]
-        if len(filled) >= 2:
-            if all(isinstance(value, str) for value in filled):
-                start = index
-            break
-        if filled and not isinstance(filled[0], str):
-            break
-    return chain(prefix[start:], rows)
+@lru_cache(maxsize=4)
+def _worksheet_headers(content: bytes) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """Locate headers and quote preceding caption cells from the registered workbook bytes."""
+    from openpyxl import load_workbook
+
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024:
+            raise ValueError("工作簿解压后超过 64 MB")
+    offsets = []
+    notes: list[str] = []
+    remaining = 4096
+    with closing(load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)) as book:
+        for sheet in book.worksheets:
+            sheet.reset_dimensions()
+            captions = []
+            start = 0
+            for index, row in enumerate(islice(sheet.rows, 64)):
+                filled = [cell for cell in row if cell.value is not None]
+                if len(filled) >= 2:
+                    if all(isinstance(cell.value, str) for cell in filled):
+                        start = index
+                    break
+                if filled:
+                    cell = filled[0]
+                    if not isinstance(cell.value, str):
+                        break
+                    if remaining >= 0:
+                        captions.append(f"{sheet.title}!{cell.coordinate} {cell.value.strip()}")
+            offsets.append(start)
+            if start:
+                for line in captions:
+                    if len(line) > remaining:
+                        notes.append(line[:remaining] + "…（说明节选，详见原表）")
+                        remaining = -1
+                        break
+                    notes.append(line)
+                    remaining -= len(line)
+    return tuple(offsets), tuple(notes)
+
+
+def workbook_source_notes(content: bytes, name: str, artifact_id: str) -> list[str]:
+    _, captions = _worksheet_headers(content)
+    if not captions:
+        return []
+    return [f"{name} [{artifact_id}] " + "\n".join(captions)]
 
 
 def _cached_views(workspace: TaskWorkspace, prefix: str, original: str, digest: str) -> list[str]:
@@ -66,9 +98,7 @@ def stage_workbook(
             return cached
     from openpyxl import load_workbook
 
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        if sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024:
-            raise ValueError("工作簿解压后超过 64 MB")
+    offsets, _ = _worksheet_headers(content)
     available = workspace.quota_bytes - workspace.used_bytes() - len(content)
     if directory.exists():
         available += workspace.resolve(f"{prefix}/{original}").stat().st_size
@@ -92,7 +122,8 @@ def stage_workbook(
                 has_values = False
                 with target.open("w", encoding="utf-8", newline="") as handle:
                     writer = csv.writer(handle)
-                    for row, expressions in _table_rows(sheet, source):
+                    rows = zip(sheet.rows, source.rows, strict=True)
+                    for row, expressions in islice(rows, offsets[index - 1], None):
                         cell_count += max(1, len(row))
                         if cell_count > 4_000_000:
                             raise ValueError("工作表超过可处理的 400 万个单元格")

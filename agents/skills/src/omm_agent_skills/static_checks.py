@@ -152,7 +152,7 @@ EXPERIMENT_STATIC_PROFILE = StaticCheckProfile(
     name="experiment",
     holdout_rules=True,
     allowed_read_prefixes=("data/", "cleaned/", "results", "metrics", "figures/", "outputs/"),
-    allowed_write_prefixes=("results", "metrics", "figures/", "outputs/"),
+    allowed_write_prefixes=("results", "metrics", "predictions.csv", "figures/", "outputs/"),
 )
 #: 检验：在实验的基础上可读实验脚本与结果，写 validation/ 与图件。
 VALIDATION_STATIC_PROFILE = StaticCheckProfile(
@@ -167,6 +167,7 @@ PAPER_FIGURE_STATIC_PROFILE = StaticCheckProfile(
     name="paper_figures",
     allowed_read_prefixes=("data/", "cleaned/", "results", "metrics", "validation/", "outputs/"),
     allowed_write_prefixes=("figures/",),
+    allowed_read_files=("predictions.csv",),
 )
 
 

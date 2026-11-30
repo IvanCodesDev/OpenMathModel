@@ -79,16 +79,24 @@ def parse_figure_notes(text: Any) -> dict[str, str]:
     return notes
 
 
-def figure_manifest(artifacts: Iterable[Any], figure_notes: Any = None) -> list[dict[str, Any]]:
+def figure_manifest(
+    artifacts: Iterable[Any], figure_notes: Any = None,
+    *, produced_artifacts: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
     """本步产物里的图件 → ``[{name, artifact_id, media_type, caption}]``（按出现顺序、文件名去重）。
 
     只认 ``kind == "figure"`` 的产物引用（沙盒按后缀归类）；caption 来自 figure_notes 与
     真实文件名求交，没说明的图件 caption 为空串，由论文写手按文件名与实验摘要自拟。
+    提供 ``produced_artifacts`` 时只收采用清单中的版本，历史修复波仍可下载但不进入图源。
     """
     notes = parse_figure_notes(figure_notes)
+    accepted = set(produced_artifacts) if produced_artifacts is not None else None
     seen: set[str] = set()
     figures: list[dict[str, Any]] = []
     for ref in artifacts:
+        # 必须先筛采用版本再按文件名去重，否则旧版同名图会遮住本轮图件。
+        if accepted is not None and getattr(ref, "artifact_id", "") not in accepted:
+            continue
         if str(getattr(ref, "kind", "") or "") != FIGURE_KIND:
             continue
         name = _basename(str(getattr(ref, "uri", "") or ""))
@@ -113,6 +121,30 @@ def _stage_figures(outputs: Mapping[str, Any], path: Sequence[str]) -> list[Mapp
     if not isinstance(node, list):
         return []
     return [item for item in node if isinstance(item, Mapping) and str(item.get("name") or "").strip()]
+
+
+def _adopted_stage_figures(
+    stage: str, outputs: Mapping[str, Any], path: Sequence[str],
+) -> list[Mapping[str, Any]]:
+    items = _stage_figures(outputs, path)
+    report_key = {
+        "DATA_PREPARATION": "cleaning", "EXPERIMENTING": "sandbox_report", "VALIDATING": "robustness",
+    }[stage]
+    report = outputs.get(report_key)
+    if not isinstance(report, Mapping):
+        return items  # 没有来源清单的早期运行保持兼容，不猜测哪个版本被采用。
+    key = "adopted_artifacts" if "adopted_artifacts" in report else "produced_artifacts"
+    if key not in report:
+        return items
+    ids = report[key]
+    if not isinstance(ids, list):
+        return []
+    # 三个产图阶段都可能经历修复波，旧记录仍须按最终采用的产物 id 求交。
+    accepted = {value for value in ids if isinstance(value, str) and value.strip()}
+    return [
+        item for item in items
+        if isinstance(item.get("artifact_id"), str) and item["artifact_id"] in accepted
+    ]
 
 
 def figure_inventory(
@@ -144,7 +176,8 @@ def figure_inventory(
 
     for stage, path in _FIGURE_SOURCES:
         outputs = prior_outputs.get(stage) or {}
-        for item in _stage_figures(outputs, path):
+        items = _adopted_stage_figures(stage, outputs, path)
+        for item in items:
             add(item, stage)
     for item in extra:
         if isinstance(item, Mapping) and str(item.get("name") or "").strip():
@@ -162,7 +195,7 @@ def stage_figure_names(stage: str, outputs: Mapping[str, Any]) -> set[str]:
         ]
     else:
         path = dict(_FIGURE_SOURCES).get(stage)
-        items = _stage_figures(outputs, path) if path else []
+        items = _adopted_stage_figures(stage, outputs, path) if path else []
     return {_basename(str(item.get("name"))) for item in items}
 
 

@@ -59,6 +59,8 @@ REQUIRED_PROMPT_IDS = frozenset(
         "validating.default",
         "validating.sandbox",
         "validating_review.default",
+        "paper_chapter_review.default",
+        "paper_semantics.default",
         "paper_writing.default",
     }
 )

@@ -148,7 +148,9 @@ PAPER_FIGURE_REVIEW_FOCUS = (
 )
 
 
-def reviewer_tool_brief(tools: Sequence[str], focus: str | None = None) -> str:
+def reviewer_tool_brief(
+    tools: Sequence[str], focus: str | None = None, *, max_tool_rounds: int | float = REVIEWER_MAX_TOOL_ROUNDS
+) -> str:
     """审稿会话的开场消息：工具协议（单一出处 chat_adapter）+ 审稿策略。
 
     ``focus`` 是静读要点那一句（各消费方不同），其余纪律三位审稿人共用。
@@ -158,8 +160,10 @@ def reviewer_tool_brief(tools: Sequence[str], focus: str | None = None) -> str:
         "\n\n审稿策略："
         + (focus or EXPERIMENT_REVIEW_FOCUS)
         + "复跑核对结果已由系统给出，不要凭想象推断运行结果。需要看产物表或数据文件时"
-        f"用 ws_read / ws_list，每次一个信封、全程至多 {REVIEWER_MAX_TOOL_ROUNDS} 次。"
+        "用 ws_read / ws_list，每次一个信封。长脚本按 offset 和 next_offset 续读，核实涉及的实现再判断。"
     )
+    if math.isfinite(max_tool_rounds):
+        strategy += f"本次审稿工具调用至多 {max_tool_rounds} 次。"
     if has_knowledge:
         strategy += (
             "对方法本身有疑问时可用 knowledge_search 查同类赛题的获奖做法与已知坑，"

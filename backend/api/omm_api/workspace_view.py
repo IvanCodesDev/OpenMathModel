@@ -16,7 +16,7 @@ from omm_agent_core import TaskState
 from omm_agent_core.errors import ErrorCode
 from omm_contracts import ModelingWorkspaceView
 
-from .blobstore import ArtifactBlobStore, has_readable_local_content
+from .blobstore import ArtifactBlobStore
 from .engine_glue import last_step_error_code
 from .orm import (
     AgentEventRow,
@@ -30,7 +30,7 @@ from .approval_feedback import pending_gate_choices
 from .serialize import iso_z
 from .stage_outputs import (
     StageState,
-    _registered_sha256,
+    _artifact_projection,
     current_pass_artifacts,
     replay_stage_outputs,
 )
@@ -437,23 +437,7 @@ def build_modeling_workspace_view(
     for row in artifact_rows:
         producer_node = step_nodes.get(row.producer_step or "")
         artifact_nodes[row.id] = producer_node
-        downloadable = row.status == "READY" and has_readable_local_content(
-            blobs, row.uri, row.sha256
-        )
-        artifacts.append(
-            {
-                "id": row.id,
-                "kind": row.kind,
-                "name": row.name,
-                "media_type": row.media_type or "application/octet-stream",
-                "size_bytes": row.size_bytes,
-                "status": row.status,
-                "producer_node": producer_node,
-                "download_url": f"/api/v1/artifacts/{row.id}/download" if downloadable else None,
-                # 登记哈希：交付清单「文件 + 哈希」的同一口径（下载端点按它核验）
-                "sha256": _registered_sha256(row.sha256),
-            }
-        )
+        artifacts.append(_artifact_projection(row, producer_node, blobs))
 
     approval = session.execute(
         select(ApprovalRequestRow)

@@ -2,7 +2,7 @@
 id: experiment_code.sandbox.r
 stage: EXPERIMENTING
 variant: sandbox.r
-version: 6
+version: 10
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -77,6 +77,9 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 出图规范（论文级图件，硬性）
 
+- 横纵轴的标签和单位要完整显示在每个面板的导出边界内。若沙箱报告轴标签被裁切，按提示的方向调整内边距（如 `par(mar = ...)`）、标签位置或图幅，保留原标签和单位，再重绘该图。
+- 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
+- 多面板先用 `par(oma = ..., mar = ...)` 为总标题与子图标题各留顶边距，总标题用 `mtext(..., side = 3, outer = TRUE)`。使用分面图时留足图题与分面标签之间的空间。沙箱若报标题相交，按反馈中的图名和文字调整原脚本的边距、图幅或换行，保留数值、单位与区间，再重新导出。
 - 先定结论再画图：每张图只证明一件事（如「方案优于基线」「收敛」「参数敏感」），文件名与 `main` 标题点明它；删掉不影响论证的图不要画；图件统一存 `figures/`（`dir.create("figures", showWarnings = FALSE)`）。
 - 统一样式：`png("figures/<name>.png", width = 1950, height = 1200, res = 300)`（6.5 × 4 英寸 @300 dpi；单栏用 `width = 1050, height = 780`）；基础图形先 `par(family = "sans", bty = "l", las = 1, mar = c(4.2, 4.5, 2.5, 1), cex.axis = 0.9, cex.lab = 1, lwd = 1.2)`；ggplot2 可用时 `theme_classic(base_size = 9) + theme(legend.position = "top")` 并显式 `print()`；最终尺寸下文字不小于 7 pt；画完 `dev.off()`。
 - 配色：`cols <- palette.colors(palette = "Okabe-Ito")`（色盲安全）——灰色给基线 / 参考，一种信号色给方案主方法，最多再一种强调色；同一方法在所有图里同一颜色；连续量用 `hcl.colors(n, "Viridis")`，禁止 `rainbow()` / `heat.colors()` / `cm.colors()`；不要只靠红绿区分。
@@ -89,4 +92,12 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 检查判据保留
 
-首次实际运行后，原检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转比较方向、改名或删除检查；实现错误可以修复，真实未通过应如实交给结果采用闸门。实验中若输出检查结论，应在 OMM_METRICS_JSON 的 checks 数组中同时输出 id、value、threshold、passed，并用 operator 明示比较方向。新增判据作为独立补充项，保留原项及原判据的实测结论，不能用补充项替换原失败结果。
+首次实际运行后，固定门槛检查的 id、threshold 与比较方向必须在后续修复中保留。不能因未通过而放宽阈值、反转方向、改名或删除检查；真实未通过应如实报告。
+
+**实测基线比较**与固定容忍度不同：checks 项须同时声明 `value_metric` 与 `threshold_metric`，分别指向本次 OMM_METRICS_JSON 顶层的两个不同数值指标；同时输出本轮 `value`、`threshold`、`operator` 与实际计算的 `passed`。例如模型与均值基线的 CV RMSE 比较，先实际计算两个指标，再输出：
+`{"cv_rmse": 2.1, "cv_baseline_rmse": 42.2, "checks": [{"id": "cv_current_baseline", "value_metric": "cv_rmse", "threshold_metric": "cv_baseline_rmse", "value": 2.1, "threshold": 42.2, "operator": "<", "passed": true}]}`。
+示例数字不能照抄。系统固定的是两个指标名和比较方向；它们的数值须每次重算，不得冻结或引用上一轮数值。禁止比较同一指标自身、伪造 passed 或把容忍度改名成实测指标来放宽门槛。检验阶段也必须在自己的标记行输出独立重算的两个顶层指标。
+
+**旧运行兼容**：已登记为固定数字的旧检查不能原地改成指标绑定。原 id 和阈值照旧保留，名称与 detail 明确它是历史固定门槛；另用新 id 增加上述本轮实测基线比较。旧门槛不是本轮基线的实测证据，新增项不得覆盖原失败结果。确实无法复检的旧项在 not_rechecked 给出原因，不能改为通过。
+
+模型与基线必须采用同一数据、同一指标和同一评估划分。将切分种子、折分配索引或其哈希写入 metrics.json/标记行的 evaluation_protocol；回退重做优先沿用已有划分。需要改变协议时明确记录原因及与上一轮的区别，不能仅换随机种子取得通过。独立审稿会核对实际代码与协议。

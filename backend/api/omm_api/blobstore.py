@@ -42,19 +42,29 @@ class LocalContentStore:
     def put(self, content: bytes) -> tuple[str, int]:
         digest = hashlib.sha256(content).hexdigest()
         target = self._path(digest)
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+        try:
+            with target.open("rb") as existing:
+                actual = hashlib.sha256()
+                for chunk in iter(lambda: existing.read(1024 * 1024), b""):
+                    actual.update(chunk)
+                if actual.hexdigest() == digest:
+                    return digest, len(content)
+        except FileNotFoundError:
+            pass
+        # 文件存在不等于内容仍正确；重跑产出相同的正确字节时也要修复损坏对象。
+        # 新字节已按目标摘要计算，仍通过原子替换发布，读者不会看到半份内容。
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+            os.replace(tmp_name, target)
+        except BaseException:
             try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(content)
-                os.replace(tmp_name, target)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return digest, len(content)
 
     def open(self, sha256: str) -> BinaryIO | None:

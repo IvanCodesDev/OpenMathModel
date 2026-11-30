@@ -18,13 +18,23 @@ from .serialize import utcnow
 
 
 def lock_run(session: Session, run_id: str) -> Optional[TaskRunRow]:
-    """取运行行并加行锁（PG: SELECT ... FOR UPDATE；SQLite 忽略锁提示）。"""
+    """Serialize run mutations without blocking child-row foreign-key checks.
+
+    Run IDs are immutable. PostgreSQL's NO KEY UPDATE excludes other run
+    writers while allowing the KEY SHARE lock used by event/usage inserts.
+    SQLite ignores this row-lock hint.
+    """
     return session.execute(
-        select(TaskRunRow).where(TaskRunRow.id == run_id).with_for_update()
+        select(TaskRunRow).where(TaskRunRow.id == run_id).with_for_update(key_share=True)
     ).scalar_one_or_none()
 
 
 def next_sequence(session: Session, run_id: str) -> int:
+    # Streaming callbacks commit repeatedly, releasing the runner's initial
+    # lock. Reacquire it before allocating a sequence or flushing child rows;
+    # otherwise a concurrent cancel can race on MAX+1 and deadlock on its FK.
+    with session.no_autoflush:
+        lock_run(session, run_id)
     # autoflush=False：先把同一事务中挂起的事件推入数据库，
     # 否则 MAX(sequence) 看不到它们，同一 tick 的多条事件会撞号。
     session.flush()

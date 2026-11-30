@@ -250,7 +250,8 @@ class TaskRunSnapshot:
     #: 最近一次回退（人工 redo / 修订批准 / 图条件边自动回退）留给重做节点的反馈包：
     #: ``{target_state, from_state, reason, auto, via_edge, iteration, superseded: {state: outputs}}``——
     #: ``superseded`` 是回退时被丢弃的那几段产出（上一轮的实验摘要 / 检验发现 / 审稿意见），
-    #: 重做的节点据此针对性改进而不是原样重跑；下一次回退覆盖，跑完清空。
+    #: 若 G4 退回补实验或检验期间再次回退，pending_paper_evidence 单独保存尚待复核的事项。
+    #: 新稿采用当前运行的结果；运行完成后清空反馈包。
     iteration_feedback: dict[str, Any] | None = None
     steps: list[StepRun] = field(default_factory=list)
     review: ReviewRequest | None = None

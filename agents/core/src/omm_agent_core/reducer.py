@@ -225,6 +225,28 @@ def _earlier_paper_findings(snapshot: TaskRunSnapshot) -> list[dict[str, str]]:
     return earlier
 
 
+def _pending_paper_evidence(paper: dict[str, Any]) -> dict[str, Any]:
+    """Keep questions from an unfinished G4 repair without copying the old manuscript or metrics."""
+    pending = {}
+    if isinstance(requests := paper.get("evidence_requests"), list) and requests:
+        pending["evidence_requests"] = requests
+    elif isinstance(sections := paper.get("sections"), list):
+        questions = [
+            {key: section[key] for key in ("heading", "evidence_requests", "evidence_gap") if key in section}
+            for section in sections
+            if isinstance(section, dict) and (section.get("evidence_requests") or section.get("evidence_gap"))
+        ]
+        if questions:
+            pending["sections"] = questions
+    review = paper.get("page_review")
+    if not pending and isinstance(review, dict) and review.get("unresolved"):
+        pending["page_review"] = {"unresolved": review["unresolved"]}
+    source = paper.get("source_evidence")
+    if isinstance(source, dict) and source.get("problems"):
+        pending["source_evidence"] = {"status": source.get("status"), "problems": source["problems"]}
+    return pending
+
+
 def _capture_feedback(
     snapshot: TaskRunSnapshot,
     target: TaskState,
@@ -255,6 +277,16 @@ def _capture_feedback(
         "iteration": int(iteration) if isinstance(iteration, int) and not isinstance(iteration, bool) else None,
         "superseded": superseded,
     }
+    # A nested G3 retry can occur before the replacement paper exists. Carry
+    # only the outstanding G4 work, independently of the superseded stage results.
+    producers = (TaskState.EXPERIMENTING.value, TaskState.VALIDATING.value)
+    previous = snapshot.iteration_feedback or {}
+    if (target.value in producers and previous.get("target_state") in producers
+            and TaskState.PAPER_WRITING.value not in superseded):
+        paper = ((previous.get("superseded") or {}).get(TaskState.PAPER_WRITING.value)
+                 or previous.get("pending_paper_evidence") or {})
+        if pending := _pending_paper_evidence(paper):
+            feedback["pending_paper_evidence"] = pending
     if target is TaskState.PAPER_WRITING and (earlier := _earlier_paper_findings(snapshot)):
         feedback["earlier_paper_findings"] = earlier
     snapshot.iteration_feedback = feedback

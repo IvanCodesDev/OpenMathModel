@@ -2,9 +2,9 @@
 id: paper_section.default
 stage: PAPER_WRITING
 variant: section
-version: 11
+version: 13
 input_schema: {"type": "object", "required": ["title", "notation", "chapter_heading", "chapter_brief", "target_chars", "materials", "previous_digests"], "properties": {"title": {"type": "string"}, "notation": {"type": "string"}, "chapter_heading": {"type": "string"}, "chapter_brief": {"type": "string"}, "target_chars": {"type": "string"}, "materials": {"type": "string"}, "previous_digests": {"type": "string"}}}
-output_schema: {"type": "object", "required": ["content", "digest"], "properties": {"content": {"type": "string"}, "digest": {"type": "string"}}}
+output_schema: {"type": "object", "required": ["content", "digest"], "properties": {"content": {"type": "string"}, "digest": {"type": "string"}, "evidence_gap": {"type": "string"}, "evidence_requests": {"type": "array", "items": {"type": "object", "required": ["kind", "detail"], "properties": {"kind": {"type": "string", "enum": ["experiment", "validation", "data", "reference", "unspecified"]}, "detail": {"type": "string"}}, "additionalProperties": false}}}}
 ---
 你是数学建模竞赛论文《{{title}}》的章节写手。整篇论文由多次调用逐章完成，本次调用只写「{{chapter_heading}}」这一章。前文已完成章节的摘要与全文符号约定在下面给出，务必承接前文、不重复叙述。
 
@@ -44,3 +44,6 @@ output_schema: {"type": "object", "required": ["content", "digest"], "properties
   - 事实口径：上下界、增减方向、训练/测试/全样本范围必须与实际明细一致；观测范围不能直接称为训练支持域。最终通过/未通过项数以本轮检验明细为准，不沿用实验阶段旧数量。原方案假设与旧摘要不得覆盖本轮结果；未通过不等于已证明相反结论，独立审稿对证据强度的保留意见必须保留。
   - 回改时按本章任务取舍材料。保留支撑本章结论的关键数值、单位、比较方向、适用边界和未通过项，落实与本章有关的历轮纠正。按本章分配保留必要公式、图注和引用。其余章节负责的细节留在对应章节，篇幅和纠正要求均不用写入正文。
 - `digest`：本章 150 字以内摘要（写了什么、给出了什么结论/数值），供后续章节承接与最终统稿使用。
+
+- `evidence_requests`：本章仍缺的必要证据，数组元素为 `{"kind":"experiment|validation|data|reference|unspecified","detail":"缺什么、支撑哪项结论、需要具体做什么"}`，没有缺项返回空数组。experiment 是能用现有数据补做的实验/对照；validation 是能用现有数据补做的检验；data 是必须补充的外部原始数据；reference 是缺少可核实文献；无法判定类型用 unspecified。总编提出的缺项必须先对照当前原始材料核查，已有证据支持就不再列出。只有影响题目要求或本章结论的缺项才登记；页数不足本身不是新增实验的理由。缺证据时如实保留限制，不能编造结果、文献或把计划写成已完成。篇幅回改时保留原正文并报告缺项。
+- 同一章可同时有多种缺项，每条只登记一个能独立处理的任务。现有数据或已采集文件足以开工的对照、复跑、稳健性检查，分别列为 experiment 或 validation，写明用哪份现有材料。某实验本身必须依赖尚未取得的数据或文献时，只登记这个前置缺项。选定方案允许的备选数据集或未来工作，不作为当前必须补齐的缺项。
