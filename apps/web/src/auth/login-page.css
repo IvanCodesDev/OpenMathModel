@@ -31,6 +31,15 @@
 .login-field input { display: block; width: 100%; min-width: 0; height: 58px; padding: 0 16px; border: 2px solid #e6e6e7; border-radius: 15px; background: #fff; color: #171717; font-family: inherit; font-size: 18px; outline: none; transition: border-color .15s,box-shadow .15s; }
 .login-field input::placeholder { color: #9399a3; opacity: 1; }
 .login-field input:focus { border-color: #656565; box-shadow: 0 0 0 3px #1717170b; }
+/* 浏览器自动填充的背景不可直接覆盖，用内阴影保持表单白底。 */
+.login-field input:is(:autofill, :-webkit-autofill) {
+  box-shadow: inset 0 0 0 1000px #fff;
+  -webkit-text-fill-color: #171717;
+  caret-color: #171717;
+}
+.login-field input:is(:autofill, :-webkit-autofill):focus {
+  box-shadow: inset 0 0 0 1000px #fff, 0 0 0 3px #1717170b;
+}
 .login-password { display: block; position: relative; }
 .login-password input { padding-right: 54px; }
 .login-password button { position: absolute; right: 7px; top: 7px; width: 44px; height: 44px; border: 0; border-radius: 10px; background: transparent; color: #8a919c; display: grid; place-items: center; cursor: pointer; font-size: 24px; }
