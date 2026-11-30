@@ -6,6 +6,7 @@ import HomeIntro from "./HomeIntro";
 import { t } from "../i18n/locale";
 import { activateScreen, getScreenMarkup } from "../legacy/openmathmodel-ui";
 import type { ScreenId } from "../types/screens";
+import { mountChatOutline } from "../integration/chat-outline";
 
 interface OpenMathModelScreenProps {
   screen: ScreenId;
@@ -19,6 +20,10 @@ export default function OpenMathModelScreen({ screen, title }: OpenMathModelScre
     // 标题不在正文里，翻译器扫不到，这里显式走一次词典。
     document.title = `OpenMathModel · ${t(title)}`;
     activateScreen(screen);
+    if (screen === "new" || screen === "running") {
+      const root = document.querySelector<HTMLElement>(screen === "new" ? ".new-screen" : ".running-chat-pane");
+      if (root) return mountChatOutline(root);
+    }
   }, [screen, title]);
 
   // 合并工作台（B 方案）：五个阶段路由渲染同一份包含 contenteditable 论文编辑器的标记，
