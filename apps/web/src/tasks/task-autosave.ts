@@ -59,7 +59,7 @@ function savePaper(): void {
   // 只保存用户亲手编辑过的现场（编辑器在输入时打 data-user-edited 标记）。
   // 演示模板或 Agent 填充的正文不算草稿：否则打开页面 30 秒后模板内容就会
   // 伪装成「本机草稿」，反过来永远挡住真实论文正文的渲染。
-  if (editor.dataset.userEdited !== "true") return;
+  if (editor.dataset.projectDraft || editor.dataset.userEdited !== "true") return;
   const html = editor.innerHTML;
   if (html === lastPaperHtml) return;
   // 存储满或被禁用时跳过本轮，不打断编辑。
@@ -70,7 +70,7 @@ function savePaper(): void {
 
 function restorePaper(): void {
   const editor = paperElement();
-  if (!editor) return;
+  if (!editor || editor.dataset.projectDraft) return;
   const draft = readUserPaperDraft();
   if (!draft) return;
   lastPaperHtml = draft.html;

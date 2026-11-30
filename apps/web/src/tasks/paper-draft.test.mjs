@@ -65,6 +65,15 @@ test("a draft written in one project is only read back in that project", () => {
   assert.ok(store.has("openmathmodel.paperDraft.v1.demo"));
 });
 
+test("an explicit demo session cannot overwrite a real project's migration backup", () => {
+  writeUserPaperDraft("<p>项目原稿</p>");
+  globalThis.window.location.href += "&demo=1";
+  assert.equal(readUserPaperDraft(), null);
+  writeUserPaperDraft("<p>演示正文</p>");
+  openProject(PROJECT_A);
+  assert.equal(readUserPaperDraft()?.html, "<p>项目原稿</p>");
+});
+
 test("the retired shared key is never restored as a draft", () => {
   store.set(LEGACY_SHARED_KEY, LEAKED);
   assert.equal(readUserPaperDraft(), null);

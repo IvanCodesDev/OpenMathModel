@@ -27,7 +27,8 @@ interface DraftRecord {
 }
 
 function draftKey(): string {
-  const projectId = new URL(window.location.href).searchParams.get("project_id") ?? "";
+  const params = new URL(window.location.href).searchParams;
+  const projectId = params.get("demo") === "1" ? "" : params.get("project_id") ?? "";
   return KEY_PREFIX + (PROJECT_ID_PATTERN.test(projectId) ? projectId : "demo");
 }
 

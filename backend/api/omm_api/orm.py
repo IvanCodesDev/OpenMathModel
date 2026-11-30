@@ -40,6 +40,14 @@ class ProjectRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class PaperEditorDraftRow(Base):
+    __tablename__ = "paper_editor_drafts"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    html: Mapped[Optional[str]] = mapped_column(Text)
+
+
 class TaskRunRow(Base):
     __tablename__ = "task_runs"
 

@@ -3576,6 +3576,58 @@
         "title": "PaperCitation",
         "type": "object"
       },
+      "PaperEditorDraft": {
+        "properties": {
+          "html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "html"
+        ],
+        "title": "PaperEditorDraft",
+        "type": "object"
+      },
+      "PaperEditorSave": {
+        "properties": {
+          "base_revision": {
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "html": {
+            "anyOf": [
+              {
+                "maxLength": 4000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html"
+          }
+        },
+        "required": [
+          "base_revision",
+          "html"
+        ],
+        "title": "PaperEditorSave",
+        "type": "object"
+      },
       "PaperExport": {
         "additionalProperties": false,
         "description": "论文导出任务（ADR-0012 阶段 A）：客户端提交完整 .tex 源，服务端排队编译 PDF。tex 源与 PDF 都是 kind=paper 的 Artifact，PDF 的 inputs 指向 tex 源；下载沿用 /v1/artifacts/{id}/download。",
@@ -9034,6 +9086,98 @@
         "summary": "Upload Project Artifact",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/paper-draft": {
+      "get": {
+        "operationId": "get_draft_api_v1_projects__project_id__paper_draft_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperEditorDraft"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Draft",
+        "tags": [
+          "paper-editor"
+        ]
+      },
+      "put": {
+        "operationId": "save_draft_api_v1_projects__project_id__paper_draft_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaperEditorSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperEditorDraft"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Draft",
+        "tags": [
+          "paper-editor"
         ]
       }
     },

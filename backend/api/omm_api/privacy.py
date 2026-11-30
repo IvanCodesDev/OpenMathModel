@@ -41,6 +41,7 @@ from .orm import (
     ArtifactTextRow,
     ChatTurnRow,
     DomainEventRow,
+    PaperEditorDraftRow,
     PaperExportRow,
     ProjectRow,
     RunNoteRow,
@@ -193,6 +194,7 @@ def purge_project(
         select(ArtifactRow.id, ArtifactRow.sha256).where(ArtifactRow.project_id == project.id)
     ).all()
     _delete_artifacts(session, list(leftover), blobs)
+    session.execute(delete(PaperEditorDraftRow).where(PaperEditorDraftRow.project_id == project.id))
     session.delete(project)
     session.flush()
     return {"runs": deleted_runs, "artifacts": len(leftover)}

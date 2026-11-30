@@ -16,6 +16,7 @@
     "@openmathmodel/contracts": "0.1.0",
     "@phosphor-icons/web": "^2.1.2",
     "chart.js": "^4.5.1",
+    "dompurify": "^3.5.0",
     "entities": "^7.0.1",
     "fflate": "^0.8.3",
     "highlight.js": "^11.12.0",
