@@ -227,7 +227,7 @@ def _earlier_paper_findings(snapshot: TaskRunSnapshot) -> list[dict[str, str]]:
 
 def _pending_paper_evidence(paper: dict[str, Any]) -> dict[str, Any]:
     """Keep questions from an unfinished G4 repair without copying the old manuscript or metrics."""
-    pending = {}
+    pending: dict[str, Any] = {}
     if isinstance(requests := paper.get("evidence_requests"), list) and requests:
         pending["evidence_requests"] = requests
     elif isinstance(sections := paper.get("sections"), list):
@@ -315,7 +315,7 @@ def _on_review_resolved(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
                 resume,
                 reason=payload.get("reason") or review.reason,
                 from_state=(WORK_SEQUENCE[-1] if review.revision_round > 0 else review.resume_state).value,
-                auto=False,
+                auto=str(payload.get("reason") or "").startswith("harness:redo:"),
                 via_edge=payload.get("via_edge"),
                 iteration=payload.get("iteration"),
             )

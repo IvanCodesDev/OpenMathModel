@@ -23,6 +23,7 @@ from omm_contracts import (
     TaskRunStatus,
 )
 
+from .approval_feedback import pending_gate_choices
 from .engine_glue import REJECT_OPTION_ID, cancel_run, pause_run, resolve_approval, resume_run, retry_run
 from .errors import ConflictError, InvalidActionError, NotFoundError
 from .events import append_event, lock_run
@@ -64,6 +65,32 @@ def _pending_approval(session: Session, run_id: str) -> ApprovalRequestRow | Non
     ).scalars().first()
 
 
+def settle_legacy_paper_gate(session: Session, run: TaskRunRow) -> None:
+    """Resume only a retired final-draft gate, under the advancer's run lock."""
+    if run.current_node != "PAPER_WRITING" or run.status != TaskRunStatus.WAITING_APPROVAL.value:
+        return
+    pending = _pending_approval(session, run.id)
+    if pending is None:
+        return
+    evidence = pending.evidence or {}
+    if evidence.get("gate") != "G4" or not evidence.get("requested_by_step"):
+        return
+    _, choices = pending_gate_choices(pending)
+    options = {option["id"] for option in choices}
+    if "confirm_delivery" not in options:
+        return
+    option_id = "confirm_delivery"
+    repair = (evidence.get("impact") or {}).get("evidence_repair") or {}
+    target = repair.get("target_state")
+    budget = (evidence.get("iteration_budget") or {}).get(target) or {}
+    # pending_gate_choices only exposes a producer option for a verified source defect.
+    if (target in ("EXPERIMENTING", "VALIDATING") and f"redo:{target}" in options
+            and budget.get("iteration") == 1):
+        option_id = f"redo:{target}"
+    _approve(session, run, TaskRunActionInput(action="approve", approval_id=pending.id,
+                                             option_id=option_id), actor="harness")
+
+
 def _approve(
     session: Session, run: TaskRunRow, payload: TaskRunActionInput, actor: str = "user"
 ) -> TaskRunRow:
@@ -86,7 +113,8 @@ def _approve(
     if payload.approval_id and payload.approval_id != pending.id:
         raise ConflictError("approval_id 与待处理审批不一致", {"pending": pending.id})
 
-    option_ids = [option["id"] for option in pending.options]
+    _, choices = pending_gate_choices(pending)
+    option_ids = [option["id"] for option in choices]
     option_id = payload.option_id
     if option_id is None:
         # 兼容只有一个正向选择的“确认/退回”审批；存在多个正向候选时，
@@ -121,7 +149,7 @@ def _approve(
             "status": ApprovalStatus.RESOLVED.value,
         },
     )
-    resolve_approval(session, run, option_id)
+    resolve_approval(session, run, option_id, automatic=actor == "harness")
     return run
 
 

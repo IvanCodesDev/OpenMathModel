@@ -152,7 +152,7 @@ class ChapterTableReview(PaperTableReview):
                 anchor["windows"] += 1
                 continue
             window = {k: receipt[k] for k in (
-                "matched", "count_source_id", "next_row", "error", "filters", "columns", "selector_hints"
+                "matched", "count_source_id", "integer_sum", "sum_source_id", "next_row", "error", "filters", "columns", "selector_hints"
             ) if k in receipt}
             window.update(query=f"Q{i}", query_id=receipt["query_id"], claim=claim, artifact_id=receipt["artifact_id"], rows=[
                 {"row": int(source.split("#row=")[1].split("&")[0]), "cells": json.loads(self.sources[source]["text"])}
@@ -181,14 +181,15 @@ class ChapterTableReview(PaperTableReview):
     def _queries(self, queries):
         if not queries:
             return ["请提交非空的 table_queries。"]
+        registered = {ref: text for text, ref in self.claims.items()}
         for q in queries:
             table = q["artifact_id"]
             if table in self.catalog:
                 q["artifact_id"] = self.catalog[table]["artifact_id"]
             q["scope_id"] = self.scope["id"]
             quote = q["claim_quote"].strip()
+            quote = registered.get(quote, quote)
             if self.group_quotes:
-                quote = self.group_quotes.get(quote, quote)
                 if quote not in self.claims:
                     return ["专项核查的 claim_quote 请填写待核 C 编号或其完整原句。"]
             if quote not in self.scope["text"] and quote:
@@ -200,7 +201,7 @@ class ChapterTableReview(PaperTableReview):
                 if target and start >= 0 and compact.find(target, start + 1) < 0:
                     quote = self.scope["text"][chars[start]:chars[start + len(target) - 1] + 1]
             if quote not in self.scope["text"] or len("".join(quote.split())) < 4:
-                return ["claim_quote 须逐字复制本章同一处连续原句，保留其空格和标点。"]
+                return ["claim_quote 须逐字复制本章同一处连续原句。已登记原句可直接使用 observations.claims 中的本章 C 编号。"]
             if self.claims.get(quote) in self.verdicts:
                 return ["该原句已经有核对结论。"]
             q["claim_quote"] = quote
@@ -216,15 +217,16 @@ class ChapterTableReview(PaperTableReview):
     def _citations(self, verdict, receipts):
         refs = []
         for cell in verdict.get("evidence", []):
+            is_sum = cell.get("statistic") == "integer_sum"
             is_count = cell.get("statistic") == "matched" or cell.get("row") == "matched"
             required = ({"query", "statistic", "value"} if "statistic" in cell
                         else {"query", "row", "column", "value"})
             if set(cell) != required or not isinstance(cell.get("value"), str):
-                raise ValueError("单元格引用使用 query/row/column/value；计数使用 query/statistic=matched/value。")
+                raise ValueError("单元格引用使用 query/row/column/value；统计引用使用 query/statistic/value，statistic 可选 matched 或 integer_sum。")
             if is_count:
                 if "statistic" not in cell and cell.get("column") != "matched":
                     raise ValueError("matched 是筛选记录数，不是可用于其他列的行号。")
-            elif ("statistic" in cell or type(cell.get("row")) is not int or cell["row"] < 1):
+            elif not is_sum and ("statistic" in cell or type(cell.get("row")) is not int or cell["row"] < 1):
                 raise ValueError("row 必须为实际返回的正整数记录号；计数请使用 statistic=matched。")
             receipt = receipts.get(cell["query"])
             if receipt is None:
@@ -239,6 +241,13 @@ class ChapterTableReview(PaperTableReview):
                     f"本句已读查询（最多列出最近16项）：{', '.join(own_queries[-16:]) or '无'}。"
                     "请从对应窗口复制证据，不能借用其他原句的查询编号。"
                 )
+            if is_sum:
+                source = receipt.get("sum_source_id")
+                if (receipt.get("error") or source not in self.sources
+                        or cell["value"] != receipt.get("integer_sum")):
+                    raise ValueError("合计须逐字复制本句成功单列查询的 integer_sum。")
+                refs.append((receipt, source, json.dumps({"integer_sum": cell["value"]})[1:-1]))
+                continue
             if is_count:
                 source = receipt.get("count_source_id")
                 if (receipt.get("error") or source not in self.sources
@@ -328,10 +337,11 @@ class ChapterTableReview(PaperTableReview):
                                   "source_ids": ids, "reason": reason})
             results[claim] = {"claim_quote": quote, "status": status, "reason": reason,
                               "source_ids": list(dict.fromkeys(s for _, s, _ in refs)),
-                              "evidence": [{"source_id": source, "column": cell.get("column", "matched"),
-                                            **({"statistic": "matched"} if "#count=" in source else {}),
+                              "evidence": [{"source_id": source, "column": r["columns"][0] if "#sum=" in source else cell.get("column", "matched"),
+                                            **({"statistic": "integer_sum"} if "#sum=" in source else
+                                               {"statistic": "matched"} if "#count=" in source else {}),
                                             "value": cell["value"]}
-                                           for (_, source, _), cell in zip(refs, v.get("evidence", []))]}
+                                           for (r, source, _), cell in zip(refs, v.get("evidence", []))]}
         if not results and not pagination:
             raise ValueError("；".join(f"{k} {v}" for k, v in errors.items()) or "请核对待查原句并返回至少一项判定。")
         return results, decisions, findings, errors, pagination

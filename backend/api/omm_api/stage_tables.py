@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections.abc import Mapping
 from typing import TextIO
+
+from omm_agent_skills.paper_query_count import short_integer_quote, valid_evidence_quote
 
 
 def table_preview(stream: TextIO, delimiter: str, limit: int) -> tuple[str, bool, dict | None]:
@@ -42,10 +45,12 @@ def table_preview(stream: TextIO, delimiter: str, limit: int) -> tuple[str, bool
 
 
 def query_table(stream: TextIO, delimiter: str, filters: Mapping[str, str], columns: list[str],
-                start_row: int, limit: int, record: int | None = None, quote: str = "") -> dict:
+                start_row: int, limit: int, record: int | None = None, quote: str = "", *, json_values=False) -> dict:
     """Row numbers count non-empty data records, including records with embedded newlines."""
-    if not isinstance(quote, str) or (quote and len(quote.strip()) < 4):
+    if quote != "" and not valid_evidence_quote(quote, json_values=json_values):
         raise ValueError("按原文定位须提供至少四个字符的连续表内引文")
+    integer = (re.compile(r"(?<![A-Za-z0-9_.+−-])" + quote + r"(?![A-Za-z0-9_]|\.[0-9])")
+               if json_values and short_integer_quote(quote) else None)
     physical_lines = []
 
     def capture_lines():
@@ -53,8 +58,11 @@ def query_table(stream: TextIO, delimiter: str, filters: Mapping[str, str], colu
             physical_lines.append(line)
             yield line
 
-    reader = csv.reader(capture_lines() if quote else stream, delimiter=delimiter, strict=True)
+    reader = csv.reader(capture_lines() if quote and not integer else stream, delimiter=delimiter, strict=True)
     header = next(reader, [])
+    if integer and "value" not in header:
+        raise ValueError("JSON 指针表缺少 value 列")
+    value_index = header.index("value") if integer else None
     physical_lines.clear()
     if not header or len(set(header)) != len(header):
         raise ValueError("结果表缺少可唯一定位的列名")
@@ -71,6 +79,9 @@ def query_table(stream: TextIO, delimiter: str, filters: Mapping[str, str], colu
     selected = [i for i, name in enumerate(header) if not columns or name in columns]
     conditions = [(header.index(key), value) for key, value in filters.items()]
     records, matched, chars = 0, 0, 0
+    # A single explicitly projected integer column can support an exact total.
+    # Empty, decimal, missing, or overlong cells invalidate the whole total.
+    total = 0 if len(columns) == 1 else None
     rows = []
     next_row = None
     for row in reader:
@@ -83,11 +94,17 @@ def query_table(stream: TextIO, delimiter: str, filters: Mapping[str, str], colu
             raise ValueError("记录的列数与表头不一致")
         if record is not None and records != record:
             continue
-        if quote and quote not in recorded_text and not any(quote in cell for cell in row):
+        if integer:
+            if not integer.search(row[value_index]):
+                continue
+        elif quote and quote not in recorded_text and not any(quote in cell for cell in row):
             continue
         if any(row[index] != value for index, value in conditions):
             continue
         matched += 1
+        if total is not None:
+            cell = row[selected[0]]
+            total = total + int(cell) if re.fullmatch(r"[+-]?[0-9]{1,64}", cell) else None
         if records < start_row or next_row is not None:
             continue
         values = {header[i]: row[i] for i in selected}
@@ -99,4 +116,7 @@ def query_table(stream: TextIO, delimiter: str, filters: Mapping[str, str], colu
             continue
         rows.append({"row": records, "text": text})
         chars += len(text)
-    return {"rows": rows, "column_indices": [i + 1 for i in selected], "matched": matched, "next_row": next_row}
+    result = {"rows": rows, "column_indices": [i + 1 for i in selected], "matched": matched, "next_row": next_row}
+    if total is not None and matched:
+        result["integer_sum"] = str(total)
+    return result

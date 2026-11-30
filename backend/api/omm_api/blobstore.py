@@ -104,6 +104,8 @@ def has_readable_local_content(
     store: ArtifactBlobStore,
     uri: str | None,
     registered_sha256: str | None,
+    *,
+    verify_sha256: bool = False,
 ) -> bool:
     """只在已登记的本地内容对象确实可以打开、读取时返回真。"""
 
@@ -115,6 +117,11 @@ def has_readable_local_content(
         if handle is None:
             return False
         with handle:
+            if verify_sha256:
+                actual = hashlib.sha256()
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    actual.update(chunk)
+                return actual.hexdigest() == digest
             handle.read(1)
     except OSError:
         return False

@@ -1,4 +1,4 @@
-"""Bind an idle G4 manuscript to review-only revision; does not start the run."""
+"""Bind a pending G4 or completed manuscript for review-only revision without starting a run."""
 
 import argparse
 import json
@@ -7,10 +7,11 @@ from omm_agent_core.models import AgentEvent, EventType
 from omm_agent_core.reducer import replay_events
 from omm_agent_skills.figures import figure_inventory
 from omm_agent_skills.nodes import chosen_plan, reference_inventory
-from omm_agent_skills.paper_revision import PREFIX, draft_fingerprint, existing_draft
+from omm_agent_skills.paper_revision import PREFIX, draft_fingerprint, existing_draft, latest_review_command
 from omm_api.blobstore import LocalContentStore
 from omm_api.config import Settings
 from omm_api.db import Database
+from omm_api.events import lock_run
 from omm_api.orm import ApprovalRequestRow, DomainEventRow, RunNoteRow, StageOutputRow, TaskRunRow
 from omm_api.run_control import record_run_note
 from omm_api.stage_evidence import StageEvidenceReader
@@ -27,24 +28,27 @@ def main():
     db = Database(cfg.database_url)
     try:
         with db.session_factory() as session:
-            run = session.get(TaskRunRow, args.run)
+            run = lock_run(session, args.run) if args.apply else session.get(TaskRunRow, args.run)
             source = session.get(StageOutputRow, args.source_output)
             if (
                 run is None
-                or run.status != "WAITING_APPROVAL"
+                or run.status not in {"WAITING_APPROVAL", "COMPLETED"}
                 or source is None
                 or source.run_id != run.id
                 or source.node != "PAPER_WRITING"
                 or source.status != "current"
             ):
-                raise ValueError("需要当前G4待审批草稿")
+                raise ValueError("需要当前G4待审批草稿或已完成运行的当前草稿")
             gate = session.scalar(
                 select(ApprovalRequestRow).where(
                     ApprovalRequestRow.run_id == run.id, ApprovalRequestRow.status == "PENDING"
                 )
             )
-            if (
+            if run.status == "COMPLETED" and gate is not None:
+                raise ValueError("已完成运行仍有待处理审批")
+            if run.status == "WAITING_APPROVAL" and (
                 gate is None
+                or not isinstance(gate.evidence, dict)
                 or gate.evidence.get("gate") != "G4"
                 or gate.evidence.get("requested_by_step") != source.producer_step_id
             ):
@@ -81,8 +85,12 @@ def main():
             )
             applied = False
             if args.apply:
-                notes = session.scalars(select(RunNoteRow).where(RunNoteRow.run_id == run.id)).all()
-                if not any(n.scope == "PAPER_WRITING" and n.text == command for n in notes):
+                notes = session.scalars(
+                    select(RunNoteRow.text)
+                    .where(RunNoteRow.run_id == run.id, RunNoteRow.scope.in_(["global", "PAPER_WRITING"]))
+                    .order_by(RunNoteRow.created_at.asc(), RunNoteRow.id.asc())
+                )
+                if latest_review_command(notes) != command:
                     record_run_note(session, run, command, scope="PAPER_WRITING")
                 session.commit()
                 applied = True

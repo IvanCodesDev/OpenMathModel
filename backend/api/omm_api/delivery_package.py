@@ -38,7 +38,7 @@ _STATUS_LABELS = {
     "pending_confirmation": "待确认交付",
     "confirmed": "已确认交付",
     "returned_for_revision": "已退回修改",
-    "unattended": "无人值守（未经 G4 确认）",
+    "unattended": "已自动交付",
 }
 # 英文措辞与前端 en-US 词表逐字一致（成果页交付记录分页），两处口径不分叉。
 _STATUS_LABELS_EN = {
@@ -46,7 +46,7 @@ _STATUS_LABELS_EN = {
     "pending_confirmation": "Awaiting delivery confirmation",
     "confirmed": "Delivery confirmed",
     "returned_for_revision": "Returned for revision",
-    "unattended": "Published without a final-draft gate (G4)",
+    "unattended": "Automatically delivered",
 }
 _CHECK_LABELS_EN = {
     "paper_artifact_ready": "Paper draft artifact readable and hash verified",

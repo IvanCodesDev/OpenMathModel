@@ -103,14 +103,14 @@ from .paper_audit import (
     table_data_rows,
 )
 from .prompt_registry import PromptRegistry, PromptTemplate
-from .paper_evidence import paper_evidence_note, source_repair_note, paper_repair_plan, section_requests, retain_requests, request_findings, paper_requests
+from .paper_evidence import delivery_repair_target, paper_evidence_note, source_repair_note, source_repair_plan, paper_repair_plan, section_requests, retain_requests, request_findings, paper_requests
 from .paper_table_review import PaperTableReview
 from .paper_chapter_review import CHAPTER_REVIEW_PROMPT, ChapterTableReview, chapter_catalog, uncovered_group_claims
 from .paper_audit_report import paper_audit_report
 from .paper_semantics import (
     FINDING_INCOMPLETE, FINDING_SEMANTIC, SEMANTIC_REVIEW_PROMPT, correction_checks, grounding_problems, incomplete_finding,
     SemanticReview, paper_scopes, propose_semantic_edits, semantic_findings, semantic_rewrite_detail, semantic_sources,
-    edit_verification_problems,
+    attach_disputed_records, correction_key, edit_verification_problems,
     surviving_edits,
 )
 from .references import (
@@ -5968,9 +5968,9 @@ def _figures_rendered_check(
 class PaperWritingNode(LlmSkillNode):
     """论文撰写：分章多轮生成，总编失败自动回退单次调用（不比旧链路差）。
 
-    H5 切片 1 加了两道纪律：**数字冻结**——上游结构化产出里的数值确定性抽成清单
-    进每章材料，章级审计对不上账的数值先有界重写、仍对不上记审计发现；**G4 定稿
-    闸门**——草稿发布后必停，审计发现进卡片，由人「确认交付 / 退回修改」。
+    **数字冻结**——上游结构化产出里的数值确定性抽成清单
+    进每章材料，章级审计对不上账的数值先有界重写、仍对不上记审计发现。终稿核验
+    和修复后自动发布，保留完整审计记录。
     """
 
     prompt_id = "paper_writing.default"
@@ -5983,8 +5983,7 @@ class PaperWritingNode(LlmSkillNode):
         available_packages: str = DEFAULT_AVAILABLE_PACKAGES,
     ) -> None:
         super().__init__(registry)
-        # G4 定稿闸门是产品的人工门（§11.1 必停）；与 G1 同一把开关：评测 /
-        # 无人值守自动化可显式关掉，审计照做、只是不停。
+        # 保留独立节点调用方与历史闸门剧本的兼容性。API 和 worker 均显式关闭此门。
         self._require_confirmation = require_confirmation
         # 论文阶段补图与实验脚本共用同一沙箱解释器：包白名单由装配方给（同源）。
         self._available_packages = available_packages
@@ -7437,13 +7436,72 @@ class PaperWritingNode(LlmSkillNode):
         chapters = []
         for scope in scopes:
             part = ChapterTableReview(evidence, tables.lookup, scope, catalog)
-            chapters.append(read(part))
+            part, record = read(part)
+            chapters.append((part, record))
             missing = uncovered_group_claims(part)
             if missing and not (cancelled and cancelled()):
                 paragraphs = [line for line in scope["text"].splitlines() if any(quote in line for quote in missing)]
                 selected = {**scope, "text": "\n\n".join(missing), "context": paragraphs}
                 chapters.append(read(ChapterTableReview(evidence, tables.lookup, selected, catalog, group_quotes=missing)))
         return chapters
+
+    def _review_full_text(self, services, scopes, sources, tables, checks, on_attempt, *, source_integrity_problem):
+        """Independently read every scope and validate the returned findings against the actual sources."""
+        retained_corrections = {}
+
+        def validate_review(value):
+            if "table_queries" in value:
+                retained_corrections.clear()
+                return tables.query_problems(value)
+            if not {"reviewed_scopes", "findings"} <= value.keys():
+                return ["终答必须包含 reviewed_scopes 和 findings"]
+            if lookups := tables.locate_citations(value["findings"]):
+                # These are only suggested locations. Discard the provisional verdict;
+                # the reviewer must make a fresh decision against the actual records.
+                value.clear()
+                retained_corrections.clear()
+                value["table_queries"] = lookups
+                return tables.query_problems(value)
+            decisions = value.get("table_checks", [])
+            problems = (tables.complete_decisions(decisions) or tables.finding_problems(value["findings"])
+                    or grounding_problems(value, scopes, [*sources, *tables.sources.values()], checks,
+                                          retained_corrections=retained_corrections))
+            if problems:
+                return problems
+            outcomes = value.get("correction_checks", [])
+            if any(row["status"] == "original_supported" for row in outcomes):
+                if source_integrity_problem or tables._read_problems:
+                    return ["来源完整性异常，不能据此撤回原审稿意见"]
+                if lookups := tables.original_support_lookups(outcomes):
+                    value.clear()
+                    retained_corrections.clear()
+                    value["table_queries"] = lookups
+                    return tables.query_problems(value)
+            return tables.coverage_problems(decisions, value["findings"], checks, outcomes)
+
+        review = None
+        review_error = None
+        cancelled = _run_cancelled(services)
+        try:
+            while not (cancelled and cancelled()):
+                answer, _calls, review_error = complete_validated(
+                    services, self._registry.get(SEMANTIC_REVIEW_PROMPT),
+                    {"paper": json.dumps(scopes, ensure_ascii=False),
+                     "sources": json.dumps([*sources, *tables.visible_sources()], ensure_ascii=False),
+                     "corrections": json.dumps(checks, ensure_ascii=False), "table_lookup": tables.context()},
+                    extra_validator=validate_review, on_attempt=on_attempt,
+                )
+                if answer is None or "table_queries" not in answer:
+                    review = answer
+                    break
+                tables.fetch(answer["table_queries"])
+                _emit_progress(services, {"kind": "paper_semantic_review",
+                                          "message": f"已按论文原句回查 {len(tables.receipts)} 个结果表窗口。"})
+        except AgentError:
+            raise
+        except Exception:  # 核对服务故障仍保存草稿，但必须留下未完成发现，不能默默当作通过。
+            review_error = "事实核对服务或证据读取失败"
+        return review, review_error
 
     def _review_semantics(
         self,
@@ -7492,6 +7550,7 @@ class PaperWritingNode(LlmSkillNode):
             chapters = self._review_chapter_tables(
                 services, body, evidence, tables, sources, record_attempt, cache=chapter_cache
             )
+            attach_disputed_records(checks, chapters)
         _emit_progress(
             services,
             {
@@ -7499,44 +7558,14 @@ class PaperWritingNode(LlmSkillNode):
                 "message": "正在逐章核对论文结论与本轮实验、检验依据。",
             },
         )
-        def validate_review(value):
-            if "table_queries" in value:
-                return tables.query_problems(value)
-            if not {"reviewed_scopes", "findings"} <= value.keys():
-                return ["终答必须包含 reviewed_scopes 和 findings"]
-            if lookups := tables.locate_citations(value["findings"]):
-                # These are only suggested locations. Discard the provisional verdict;
-                # the reviewer must make a fresh decision against the actual records.
-                value.clear()
-                value["table_queries"] = lookups
-                return tables.query_problems(value)
-            decisions = value.get("table_checks", [])
-            return (tables.complete_decisions(decisions) or tables.finding_problems(value["findings"])
-                    or grounding_problems(value, scopes, [*sources, *tables.sources.values()], checks)
-                    or tables.coverage_problems(decisions, value["findings"], checks, value.get("correction_checks", [])))
-
-        review = None
-        review_error = None
-        cancelled = _run_cancelled(services)
-        try:
-            while not (cancelled and cancelled()):
-                answer, _calls, review_error = complete_validated(
-                    services, self._registry.get(SEMANTIC_REVIEW_PROMPT),
-                    {"paper": json.dumps(scopes, ensure_ascii=False),
-                     "sources": json.dumps([*sources, *tables.visible_sources()], ensure_ascii=False),
-                     "corrections": json.dumps(checks, ensure_ascii=False), "table_lookup": tables.context()},
-                    extra_validator=validate_review, on_attempt=record_attempt,
-                )
-                if answer is None or "table_queries" not in answer:
-                    review = answer
-                    break
-                tables.fetch(answer["table_queries"])
-                _emit_progress(services, {"kind": "paper_semantic_review",
-                                          "message": f"已按论文原句回查 {len(tables.receipts)} 个结果表窗口。"})
-        except AgentError:
-            raise
-        except Exception:  # 核对服务故障仍保存草稿，但必须留下未完成发现，不能默默当作通过。
-            review_error = "事实核对服务或证据读取失败"
+        review, review_error = self._review_full_text(
+            services, scopes, sources, tables, checks, record_attempt,
+            source_integrity_problem=(
+                any(p.get("code") != "text_truncated" for p in (evidence or {}).get("problems", ()))
+                or any(part._read_problems for part, _ in chapters)
+            ),
+        )
+        by_id = {check["id"]: check for check in checks}
         metrics: dict[str, Any] = {
             "semantic_review_calls": attempts,
             "semantic_review_chapters_reused": sum(bool(record.get("reused")) for _, record in chapters),
@@ -7579,15 +7608,25 @@ class PaperWritingNode(LlmSkillNode):
                 if remaining or not reported_unresolved:
                     extra_findings.append({**incomplete_finding(), "scope": "阶段证据",
                                            "detail": "原始证据核验未完成：" + "；".join(remaining)})
-        if checks:
-            metrics["semantic_correction_checks_expected"] = len(checks)
+        required_checks = sum(not check.get("chapter_only") for check in checks)
+        if required_checks:
+            metrics["semantic_correction_checks_expected"] = required_checks
         if review is None:
             extra_findings.append(incomplete_finding())
         claims = list((review or {}).get("findings", []))
         known = {(c["scope_id"], c["claim_quote"], c["source_id"], c["source_quote"]) for c in claims}
+        upheld = set()
+        for row in (review or {}).get("correction_checks", []):
+            if row["status"] == "original_supported":
+                check = by_id[row["id"]]
+                metrics["source_evidence"].setdefault("retained_originals", []).append({
+                    **row, "disputed_source_id": check["source_id"], "disputed_quote": check["source_quote"],
+                })
+                upheld.add(correction_key({"scope_id": row["scope_id"], "claim_quote": check["old_claim"],
+                                           "source_id": check["source_id"], "source_quote": check["source_quote"]}))
         for c in chapter_claims:
             key = (c["scope_id"], c["claim_quote"], c["source_id"], c["source_quote"])
-            if key not in known:
+            if key not in known and correction_key(c) not in upheld:
                 claims.append(c)
                 known.add(key)
         findings = [*semantic_findings({"findings": claims}, scopes), *extra_findings]
@@ -7596,7 +7635,6 @@ class PaperWritingNode(LlmSkillNode):
             semantic_review_findings=len(findings),
         )
         if checks and review is not None:
-            by_id = {check["id"]: check for check in checks}
             metrics["semantic_correction_checks"] = [
                 {
                     **row,
@@ -7605,7 +7643,7 @@ class PaperWritingNode(LlmSkillNode):
                     **{key: by_id[row["id"]][key] for key in ("edited_scope_id", "replacement", "source_quote")
                        if "replacement" in by_id[row["id"]]},
                 }
-                for row in review["correction_checks"]
+                for row in review.get("correction_checks", [])
             ]
         return SemanticReview(findings, metrics, claims)
 
@@ -7894,7 +7932,7 @@ class PaperWritingNode(LlmSkillNode):
         digests: Sequence[str] = (),
         page_plan: Mapping[str, Any] | None = None,
     ) -> NodeResult:
-        """终稿审计（数值 → 图表 → 引用 → 有原文依据的事实核对）→ 发布草稿 → G4 必停。
+        """终稿审计（数值 → 图表 → 引用 → 有原文依据的事实核对）→ 发布草稿及其审计记录。
 
         审计在这里对**终稿**做（数值：分章路径已按章重写过一次，这里是最终对账；
         回退单次生成的路径没有章级重写，全靠这一道。图表 / 引用：定义可能在别的章，
@@ -7995,6 +8033,7 @@ class PaperWritingNode(LlmSkillNode):
             "text/markdown",
             ctx.step_id,
         )
+        outputs["manuscript_artifact_id"] = ref.artifact_id
         chars = sum(len(str(section.get("content") or "")) for section in sections)
         # 发布标记：告诉断点续写的读取器「这一趟已经交稿」。之后若人在 G4 / 修订门
         # 要求重写，同样的输入指纹也不得复用这趟的章节——否则重做等于原样重发。
@@ -8037,6 +8076,9 @@ class PaperWritingNode(LlmSkillNode):
             outputs["page_review"] = page_report
         artifacts = (ref, *extra_artifacts, *page_artifacts)
         if not self._require_confirmation:
+            verified_repair = source_repair_plan(outputs.get("source_evidence"))
+            if verified_repair:
+                outputs["source_repair_target"] = verified_repair["target_state"]
             return NodeResult.succeeded(outputs=outputs, metrics=metrics, artifacts=artifacts)
         reason, meta = self._g4_review(
             len(sections), chars, len(frozen), findings,
@@ -8095,31 +8137,29 @@ class PaperWritingNode(LlmSkillNode):
             )
             reason = (
                 f"论文草稿已生成（{chapters} 章，约 {chars} 字）；终稿审计发现 {len(findings)} 处"
-                f"（{summarize_kinds(findings)}）{more}：{named}。请确认是否交付，或写明修改要求后退回修改"
+                f"（{summarize_kinds(findings)}）{more}：{named}。请核对后确认处理方式"
             )
-            recommended = G4_REDO_OPTION_ID
         else:
             reason = (
                 f"论文草稿已生成（{chapters} 章，约 {chars} 字，冻结数字 {frozen_total} 项"
                 "全部对账通过，图表与引用审计 0 违规）。请确认是否交付"
             )
-            recommended = G4_CONFIRM_OPTION_ID
-        available_options = list(G4_OPTIONS)
-        if evidence_repair:
-            target = evidence_repair["target_state"]
-            producer_option = f"redo:{target}"
-            rebuild = evidence_repair.get("requires_producer_rebuild", True)
-            recommended = producer_option if rebuild else G4_REDO_OPTION_ID
+        target = delivery_repair_target(len(findings), evidence_repair)
+        available_options = [G4_OPTIONS[0]]
+        recommended = G4_CONFIRM_OPTION_ID
+        if target == TaskState.PAPER_WRITING.value:
+            available_options.append(G4_OPTIONS[1])
+            recommended = G4_REDO_OPTION_ID
+            if evidence_repair:
+                reason += " 写作阶段的补充建议须先在论文中核实必要性与现有依据。"
+        elif target:
             label = "实验" if target == TaskState.EXPERIMENTING.value else "检验"
+            recommended = f"redo:{target}"
             available_options.append({
-                "id": producer_option, "label": f"补齐{label}证据后重写",
+                "id": recommended, "label": f"补齐{label}证据后重写",
                 "description": f"从{label}阶段重新执行，补齐可核验的原始记录后继续后续阶段和论文",
             })
-            if rebuild:
-                reason += f" 存在待补齐的{label}证据，建议从{label}阶段处理后继续。"
-            else:
-                reason += (f" 写作阶段提出了补充{label}建议，尚不等同于已核实的原始产物缺陷。"
-                           "建议先在论文阶段核实必要性、现有依据和结论范围；确认确需补做后可选择对应阶段。")
+            reason += f" 已核实{label}原始证据存在缺陷，建议从{label}阶段修复。"
         options = []
         for option in available_options:
             entry = dict(option)

@@ -76,7 +76,7 @@ def download_delivery_package(
     manifest = outputs.delivery_manifest
     paper_id = manifest.paper_citation.artifact_id if manifest and manifest.paper_citation else None
     if (manifest is None or manifest.delivery is None or paper_id is None
-            or not any(artifact.id == paper_id for artifact in manifest.artifacts)):
+            or not any(artifact.id == paper_id and artifact.download_url for artifact in manifest.artifacts)):
         raise DeliveryNotReadyError(
             "运行尚无可交付的论文成果，无法导出交付包",
             details={"run_id": run_id, "has_manifest": manifest is not None},
@@ -96,6 +96,8 @@ def download_delivery_package(
         for row in rows.values()
     }
     package = build_delivery_package(manifest, _content_reader(request, rows), file_names=file_names)
+    if any(failure["artifact_id"] == paper_id for failure in package.integrity_failures):
+        raise DeliveryNotReadyError("本次打包未能核验论文正文", details={"run_id": run_id, "artifact_id": paper_id})
     summary = summarize_package(package)
     filename = quote(package.filename)
     return Response(

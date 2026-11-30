@@ -593,12 +593,12 @@ class GraphSpec:
         )
 
 
-#: linear-v1 的闸门声明：G1 / G4 必停，G2 / G3 由节点按证据决定（§11）。
+#: G1 必停，G2 / G3 按证据触发，G4 仅用于历史回放。
 LINEAR_V1_GATES: dict[TaskState, GateDecl] = {
     TaskState.DATA_PREPARATION: GateDecl("G2", always=False),
     TaskState.MODEL_PLANNING: GateDecl("G1", always=True),
     TaskState.VALIDATING: GateDecl("G3", always=False),
-    TaskState.PAPER_WRITING: GateDecl("G4", always=True),
+    TaskState.PAPER_WRITING: GateDecl("G4", always=False),  # 历史闸门回放
 }
 
 
@@ -678,6 +678,12 @@ def modeling_v2() -> GraphSpec:
             max_iters=1,
         )
     )
+    # Only a verified defect in a registered source artifact permits a producer retry.
+    for producer in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+        edges.append(GraphEdge(
+            source="paper_writing", target=producer.value.lower(), kind="cond",
+            when=f"outputs.source_repair_target == '{producer.value}'", max_iters=1,
+        ))
     return GraphSpec(id="modeling", version=2, nodes=base.nodes, edges=tuple(edges))
 
 

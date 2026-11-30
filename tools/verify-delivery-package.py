@@ -37,7 +37,47 @@ def audit_summary(delivery: dict) -> dict:
     return {"status": state, "findings_total": total, "findings_by_kind": kinds}
 
 
-def audit_detail_problems(report: object, manifest: dict, verified: dict[str, str]) -> list[str]:
+def cited_manuscript_id(
+    archive: ZipFile, manifest: dict, files: list[dict], verified: dict[str, str],
+) -> str | None:
+    artifacts = {a["id"]: a for a in manifest["artifacts"]}
+    citation = (manifest.get("paper_citation") or {}).get("artifact_id")
+    cited = artifacts.get(citation)
+    if not cited or citation not in verified or cited.get("kind") != "paper":
+        return None
+    if cited.get("producer_node") != "PAPER_WRITING":
+        return None
+    if cited.get("media_type") == "text/markdown":
+        return citation
+    # Historical manifests could cite the measured PDF. Require the writer's
+    # unique manuscript and its verified pagination record for that exact PDF.
+    if cited.get("media_type") != "application/pdf":
+        return None
+    writer_files = [
+        (item, artifacts[item["artifact_id"]]) for item in files
+        if item["artifact_id"] in verified
+        and artifacts[item["artifact_id"]].get("producer_node") == "PAPER_WRITING"
+    ]
+    drafts = [
+        a["id"] for item, a in writer_files if a.get("kind") == "paper"
+        and a.get("media_type") == "text/markdown"
+    ]
+    pages = [
+        item["path"] for item, a in writer_files if a.get("kind") == "report"
+        and a.get("name") == "paper-page-review.json"
+    ]
+    if len(drafts) != 1 or len(pages) != 1:
+        return None
+    pagination = json.loads(archive.read(pages[0]))
+    if (isinstance(pagination, dict) and pagination.get("pdf_artifact_id") == citation
+            and pagination.get("pdf_sha256") == verified[citation]):
+        return drafts[0]
+    return None
+
+
+def audit_detail_problems(
+    report: object, manifest: dict, verified: dict[str, str], manuscript_id: str | None,
+) -> list[str]:
     if not isinstance(report, dict) or report.get("format") != "paper-audit-findings.v1":
         return ["unsupported audit detail format"]
     errors = []
@@ -55,10 +95,11 @@ def audit_detail_problems(report: object, manifest: dict, verified: dict[str, st
             or artifact.get("kind") != "paper"
             or artifact.get("media_type") != "text/markdown"
             or ident not in verified
+            or ident != manuscript_id
             or paper.get("sha256") != verified[ident]
         ):
             errors.append(
-                "audit detail manuscript ID/hash does not match a verified Markdown paper"
+                "audit detail manuscript ID/hash does not match the cited manuscript"
             )
     rows = report.get("findings")
     if not isinstance(rows, list) or any(
@@ -206,7 +247,8 @@ def verify(
                 try:
                     raw = archive.read(source) if item is not None else audit_report.read_bytes()
                     report = json.loads(raw)
-                    detail_errors = audit_detail_problems(report, manifest, verified_hashes)
+                    manuscript_id = cited_manuscript_id(archive, manifest, package["files"], verified_hashes)
+                    detail_errors = audit_detail_problems(report, manifest, verified_hashes, manuscript_id)
                 except (OSError, ValueError, KeyError) as exc:
                     detail_errors = [f"audit detail could not be read: {type(exc).__name__}"]
             detail_results.append(

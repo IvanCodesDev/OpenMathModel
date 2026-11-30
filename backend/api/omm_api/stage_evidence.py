@@ -206,7 +206,8 @@ class StageEvidenceReader:
                         except (ValueError, RecursionError) as exc:
                             raise EvidenceReadError("unreadable_text", "JSON 无法无歧义解析") from exc
                         with records:
-                            result = query_table(records, ",", filters, columns, start_row, limit, record, quote)
+                            result = query_table(records, ",", filters, columns, start_row, limit, record, quote,
+                                                 json_values=True)
                             if (result["matched"] == 0 and set(filters) == {"json_pointer"}
                                     and record is None and not quote):
                                 hints = pointer_hints(records, filters["json_pointer"])

@@ -468,6 +468,37 @@ def _same_correction_source(check, finding, sources):
     return False
 
 
+def attach_disputed_records(checks, chapters):
+    """Expose chapter objections to the whole-paper reviewer; unanswered objections stay open."""
+    by_key = {(c.get("old_scope_id"), _compact(c["old_claim"]), c["source_id"], _compact(c["source_quote"])): c
+              for c in checks}
+    count = 0
+    for part, record in chapters:
+        for finding in part.findings:
+            key = correction_key(finding)
+            if key in by_key:
+                continue
+            count += 1
+            check = {"id": f"D{count}", "chapter_only": True, "old_scope_id": record["scope_id"],
+                     "old_scope": record["scope"], "old_claim": finding["claim_quote"],
+                     "source_id": finding["source_id"], "source_quote": finding["source_quote"],
+                     "guidance": finding["explanation"]}
+            by_key[key] = check
+            checks.append(check)
+        for claim in record["claims"]:
+            if claim["status"] != "conflict":
+                continue
+            for check in checks:
+                ids = claim.get("source_ids", ())
+                if ("replacement" in check or record["scope_id"] != check.get("old_scope_id")
+                        or _compact(claim["claim_quote"]) != _compact(check["old_claim"])
+                        or check["source_id"] not in ids):
+                    continue
+                disputed = check.setdefault("disputed_records", {})
+                for ident in ids:
+                    disputed[ident] = part.sources[ident]["text"]
+
+
 def _correction_problems(
     review: Mapping[str, Any],
     papers: Mapping[str, str],
@@ -477,8 +508,9 @@ def _correction_problems(
     expected = {item["id"]: item for item in checks}
     outcomes = review.get("correction_checks", [])
     ids = [row["id"] for row in outcomes]
-    if len(ids) != len(expected) or set(ids) != set(expected):
-        return ["correction_checks 必须对每个纠正项 id 给出一次复核结果：" + "、".join(expected)]
+    required = {key for key, item in expected.items() if not item.get("chapter_only")}
+    if len(ids) != len(set(ids)) or set(ids) - expected.keys() or required - set(ids):
+        return ["correction_checks 须覆盖每个必核编号且不能重复或使用未知编号：" + "、".join(sorted(required))]
     errors = []
     for row in outcomes:
         check = expected[row["id"]]
@@ -501,6 +533,28 @@ def _correction_problems(
                 errors.append(f"{row['id']}：必须引用实际改动所在章节的修订原句进行判定")
         if scope not in papers or len(quote) < 4 or quote not in papers[scope]:
             errors.append(f"{row['id']}：必须引用当前稿中对应 scope_id 的连续原文")
+            continue
+        if row["status"] == "original_supported":
+            evidence_id = row.get("evidence_id", "")
+            citation = row.get("evidence_quote", "").strip()
+            if ("replacement" in check or scope != check.get("old_scope_id") or quote != old
+                    or len(_quote_locations(papers[scope], old)) != 1
+                    or not row.get("reason", "").strip() or len(_compact(citation)) < 4
+                    or "#row=" not in evidence_id
+                    or evidence_id.partition("&cols=")[0] == check["source_id"].partition("&cols=")[0]
+                    or citation not in sources.get(evidence_id, {}).get("text", "")):
+                errors.append(f"{row['id']}：保留原句须定位原章节唯一的未改原句，另引已核验的对照记录并解释口径")
+            disputed = set(check.get("disputed_records", {}))
+            addressed = set(row.get("addressed_source_ids", ()))
+            disputed_rows = {ident.partition("&cols=")[0] for ident in disputed}
+            if (((addressed or disputed - {check["source_id"]}) and addressed != disputed)
+                    or evidence_id.partition("&cols=")[0] in disputed_rows):
+                errors.append(f"{row['id']}：须核对 disputed_records 中各项并在 addressed_source_ids 列出，另引正确口径")
+            start = papers[scope].index(quote)
+            location = start, start + len(quote)
+            if any(f["scope_id"] == scope and any(_overlaps(span, location)
+                   for span in _quote_locations(papers[scope], f["claim_quote"])) for f in review["findings"]):
+                errors.append(f"{row['id']}：原句仍与当前审稿的冲突位置重叠")
             continue
         conflicts = [
             f for f in review["findings"]
@@ -537,6 +591,8 @@ def grounding_problems(
     scopes: Sequence[Mapping[str, str]],
     sources: Sequence[Mapping[str, str]],
     corrections: Sequence[Mapping[str, str]] = (),
+    *,
+    retained_corrections: dict | None = None,
 ) -> list[str]:
     """在 JSON Schema 通过后调用：意见必须引用真实原句与材料，且声明覆盖全部章节。"""
     papers = {scope["id"]: scope["text"] for scope in scopes}
@@ -559,7 +615,7 @@ def grounding_problems(
         source = evidence.get(source_id, "")
         # Spaces and line breaks inside a table cell can distinguish different
         # identifiers or measurements. Record citations must quote the actual cell text.
-        matches = (finding["source_quote"].strip() in source if "#row=" in source_id or "#count=" in source_id
+        matches = (finding["source_quote"].strip() in source if any(marker in source_id for marker in ("#row=", "#count=", "#sum="))
                    else quote in _compact(source))
         if source_id not in evidence or len(quote) < 4 or not matches:
             errors.append(
@@ -568,12 +624,36 @@ def grounding_problems(
         if not finding["explanation"].strip() or not finding["suggestion"].strip():
             errors.append(f"findings[{index}] 必须说明事实冲突及修改建议")
     if corrections or review.get("correction_checks"):
-        errors.extend(
-            _correction_problems(
-                review, {key: _compact(text) for key, text in papers.items()}, corrections,
-                {source["id"]: source for source in sources},
-            )
-        )
+        normalized = {key: _compact(text) for key, text in papers.items()}
+        by_source = {source["id"]: source for source in sources}
+        if errors or retained_corrections is None:
+            errors.extend(_correction_problems(review, normalized, corrections, by_source))
+        else:
+            rows = review.get("correction_checks", [])
+            ids = [r["id"] for r in rows]
+            expected = {c["id"] for c in corrections}
+            if len(set(ids)) != len(ids) or set(ids) - expected:
+                return ["correction_checks 的 id 必须来自当前清单且每项至多一次"]
+            merged = {**retained_corrections, **{r["id"]: r for r in rows}}
+            retained_corrections.clear()
+            for check in corrections:
+                ident = check["id"]
+                if ident not in merged:
+                    if not check.get("chapter_only"):
+                        errors.append(f"{ident}：缺少判定")
+                    continue
+                row = merged[ident]
+                # Revalidate saved rows against the latest findings as well.
+                problems = _correction_problems({**review, "correction_checks": [row]},
+                                                normalized, [check], by_source)
+                if problems:
+                    errors.extend(problems)
+                else:
+                    retained_corrections[ident] = row
+            if errors:
+                errors.append("请保留全文 findings 和 table_checks，仅补正上述纠正项；已核实的编号可省略。")
+            else:
+                review["correction_checks"] = list(retained_corrections.values())
     return errors
 
 

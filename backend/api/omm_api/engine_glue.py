@@ -1281,7 +1281,7 @@ def _llm_wiring_impl(
             ),
             # 论文阶段补图（figure_render 第二步）与实验脚本共用同一沙箱解释器：包白名单同源
             TaskState.PAPER_WRITING: PaperWritingNode(
-                registry, available_packages=_sandbox_packages()
+                registry, require_confirmation=False, available_packages=_sandbox_packages()
             ),
         }.items()
     }
@@ -1859,7 +1859,10 @@ def _project(
                 # 与修订门同一引擎语义，current_node 同样要先摆回目标阶段，
                 # 文案说清是回退而不是「已确认」。
                 _project_node(session, run, resume, "闸门回退重做")
-                reason = f"已确认回退：从「{label}」重做{rounds}"
+                automatic = str(payload.get("reason") or "").startswith("harness:")
+                reason = f"Harness 自动修复：从「{label}」重做{rounds}" if automatic else f"已确认回退：从「{label}」重做{rounds}"
+            elif payload.get("reason") == "harness:confirm_delivery":
+                reason = "终稿已自动交付"
             else:
                 reason = (
                     "方案已确认"
@@ -2422,7 +2425,7 @@ def _redo_target(option_id: str) -> TaskState | None:
         return None
 
 
-def resolve_approval(session: Session, run: TaskRunRow, option_id: str) -> None:
+def resolve_approval(session: Session, run: TaskRunRow, option_id: str, *, automatic: bool = False) -> None:
     """approve 动作的引擎侧：批准=继续推进；拒绝=退回重做请求确认的那个阶段。
 
     G1（方案确认）与 G2（数据闸门）同构：批准时所选 option_id 作为 reason 进
@@ -2449,16 +2452,17 @@ def resolve_approval(session: Session, run: TaskRunRow, option_id: str) -> None:
         engine.resolve_review(snapshot, approved=False, reason=reason)
         engine.retry(snapshot)  # RUN_RETRIED 投影置回 RUNNING；下个 tick 重跑该阶段
         return
+    decision = f"harness:{option_id}" if automatic else option_id
     redo = _redo_target(option_id)
     if redo is not None:
         # 修订审批选了重做起点：以所选阶段覆盖请求里的建议值，引擎据此回退并
         # 丢弃该阶段及其下游的旧产出。rerun 显式给出：G4 的「退回修改」重做的
         # 正是提出闸门的 PAPER_WRITING 本身，引擎按状态推断会误判成正向放行。
         engine.resolve_review(
-            snapshot, approved=True, reason=option_id, resume_state=redo, rerun=True
+            snapshot, approved=True, reason=decision, resume_state=redo, rerun=True
         )
         return
-    engine.resolve_review(snapshot, approved=True, reason=option_id)  # 决策台账：option_id 进 review_decisions
+    engine.resolve_review(snapshot, approved=True, reason=decision)  # 决策台账：option_id 进 review_decisions
 
 
 #: 修改要求正文 → 建议重做起点的关键词。按 STAGES 顺序匹配、先中先得：

@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Mapping
 
-from .paper_query_count import count_selection, count_source
+from .paper_query_count import count_source, integer_sum_source, statistic_selection, valid_evidence_quote
 
 _QUERY_FIELDS = {"artifact_id", "scope_id", "claim_quote", "filters", "columns",
                  "record", "quote", "start_row", "limit"}
@@ -114,10 +114,12 @@ class PaperTableReview:
             query = {"artifact_id": ident, "scope_id": finding["scope_id"], "claim_quote": finding["claim_quote"]}
             if not self._claim_exists(query):
                 continue
-            if "#count=" in source:
-                selection = count_selection(source, self.tables)
+            if "#count=" in source or "#sum=" in source:
+                selection = statistic_selection(source, self.tables)
                 if selection is not None:
-                    query.update(selection[1], columns=self.tables[ident]["table"]["columns"][:1], limit=1)
+                    _, params = selection
+                    column = params.pop("sum_column", self.tables[ident]["table"]["columns"][0])
+                    query.update(params, columns=[column], limit=1)
                     if self._key(query) not in self._windows:
                         queries[self._key(query)] = query
                 continue
@@ -153,7 +155,7 @@ class PaperTableReview:
         local = set()
         fresh, reused = [], []
         visible_ids = {row["id"] for row in self.visible_sources()}
-        for query in queries:
+        for position, query in enumerate(queries):
             if query.keys() - _QUERY_FIELDS:
                 return ["查表请求不能包含 matched、count_source_id 或其他查询结果字段"]
             query["artifact_id"] = self._canonical_table_id(query["artifact_id"])
@@ -162,16 +164,22 @@ class PaperTableReview:
                 return ["每次查表须使用目录中的 artifact_id 和对应 scope_id 的论文连续原句"]
             cols = entry["table"]["columns"]
             filters, projection = query.get("filters", {}), query.get("columns", [])
-            if (any(k not in cols or not isinstance(v, str) for k, v in filters.items())
-                    or any(c not in cols for c in projection) or len(set(projection)) != len(projection)
-                    or query.get("start_row", 1) < 1 or query.get("limit", 8) < 1):
-                return ["筛选使用精确列名和字符串值，返回列不可重复；start_row 和 limit 须为正整数"]
+            label = f"table_queries[{position}]《{entry['name']}》"
+            unknown = [name for name in (*filters, *projection) if name not in cols]
+            if unknown:
+                return [f"{label} 没有列 {unknown[0]!r}。请从目录复制精确列名，可用列包括 {cols[:16]}。"]
+            if any(not isinstance(v, str) for v in filters.values()):
+                return [f"{label} 的 filters 值须使用原表字符串。"]
+            if len(set(projection)) != len(projection):
+                return [f"{label} 的 columns 重复，请将每个返回列只列一次。"]
+            if any(type(query.get(k, 1)) is not int or query.get(k, 1) < 1 for k in ("start_row", "limit")):
+                return [f"{label} 的 start_row 和 limit 须为正整数，首条记录为 1。"]
             if "limit" in query:
                 query["limit"] = min(query["limit"], 16)
             if "record" in query and (query["record"] < 1 or query.get("start_row", 1) != 1):
                 return ["单条定位使用正整数 record，并省略翻页用的 start_row"]
-            if "quote" in query and len(query["quote"].strip()) < 4:
-                return ["按表内引文定位时，quote 至少包含四个字符"]
+            if "quote" in query and not valid_evidence_quote(query["quote"], json_values=entry["table"].get("format") == "json_pointer"):
+                return [f"{label} 的 quote 至少需要四个字符。定位短值请省略 quote，用 filters 指定该值及其精确列名。"]
             key = self._key(query)
             if self._window_visible(key, visible_ids):
                 reused.extend(row["query_id"] for row in self.receipts if self._key(row) == key)
@@ -223,6 +231,18 @@ class PaperTableReview:
                 raise ValueError(detail)
             self.sources[count["id"]] = count
             response["count_source_id"] = count["id"]
+        if len(columns) == 1 and "integer_sum" in result:
+            summary = integer_sum_source(entry, filters, columns[0], result["integer_sum"],
+                                         result["matched"], **selection)
+            if summary is not None:
+                previous = self.sources.get(summary["id"])
+                if previous is not None and previous["text"] != summary["text"]:
+                    detail = f"{entry['name']} 同一文件版本和筛选列返回了不同合计"
+                    self._read_problems.append({"stage": entry["stage"], "artifact_id": entry["artifact_id"],
+                                                "code": "sum_inconsistent", "detail": detail})
+                    raise ValueError(detail)
+                self.sources[summary["id"]] = summary
+                response.update(integer_sum=result["integer_sum"], sum_source_id=summary["id"])
         return response
 
     def fetch(self, queries):
@@ -259,17 +279,18 @@ class PaperTableReview:
             citation = re.search(r"」；依据 (artifact:[^：]+)：「", str(finding.get("detail", "")))
             if not citation or citation[1] in self._restored:
                 continue
-            if "#count=" in citation[1]:
-                selection = count_selection(citation[1], self.tables)
+            if "#count=" in citation[1] or "#sum=" in citation[1]:
+                selection = statistic_selection(citation[1], self.tables)
                 if selection is None:
                     continue
                 ident, query = selection
+                column = query.pop("sum_column", self.tables[ident]["table"]["columns"][0])
                 try:
                     result = self._read(self.tables[ident], query.pop("filters"),
-                                        self.tables[ident]["table"]["columns"][:1], 1, 1, **query)
+                                        [column], 1, 1, **query)
                 except ValueError:
                     continue
-                if result.get("count_source_id") == citation[1]:
+                if citation[1] in (result.get("count_source_id"), result.get("sum_source_id")):
                     self._restored.add(citation[1])
                 continue
             ref = self._record_reference(citation[1])
@@ -309,7 +330,7 @@ class PaperTableReview:
     def finding_problems(self, findings):
         full_table_ids = {f"artifact:{ident}" for ident in self.tables}
         if any(row["source_id"] in full_table_ids for row in findings):
-            return ["结果表事实冲突须实际查表，再引用返回的 #row= 记录或适用的 #count= 计数出处和短引文"]
+            return ["结果表事实冲突须实际查表，再引用返回的 #row= 记录、#count= 计数或 #sum= 整数合计出处和短引文"]
         return []
 
     def _complete_windows(self):
@@ -319,8 +340,9 @@ class PaperTableReview:
         reachable = set()
         windows = []
         for query in sorted(self.receipts, key=lambda r: r.get("start_row", 1)):
-            if query.get("count_source_id") in self.sources:
-                complete.add((_anchor(query), query["count_source_id"]))
+            for field in ("count_source_id", "sum_source_id"):
+                if query.get(field) in self.sources:
+                    complete.add((_anchor(query), query[field]))
             key = (_anchor(query), query.get("record"), query.get("quote", ""), tuple(sorted(query.get("filters", {}).items())),
                    tuple(sorted(query.get("columns", []))))
             start = query.get("start_row", 1)
@@ -333,22 +355,64 @@ class PaperTableReview:
                 complete.update((key[0], ident) for ident in query["source_ids"])
         return complete
 
+    def original_support_lookups(self, outcomes):
+        """Reopen a verified single-row selection under the disputed sentence before deciding."""
+        requests = {}
+        for outcome in outcomes:
+            if outcome["status"] != "original_supported":
+                continue
+            source = outcome["evidence_id"]
+            scope, claim = outcome["scope_id"], outcome["claim_quote"]
+            candidates = [r for r in self.receipts if r["scope_id"] == scope and source in r["source_ids"]]
+            if any(_compact(r["claim_quote"]) == _compact(claim) for r in candidates):
+                continue
+            for receipt in candidates:
+                if receipt.get("matched") != 1 or receipt.get("next_row") or receipt.get("start_row", 1) != 1:
+                    continue
+                query = {k: v for k, v in receipt.items() if k in _QUERY_FIELDS}
+                query["claim_quote"] = claim
+                key = self._key(query)
+                if key not in self._windows:
+                    requests[key] = query
+                break
+        return list(requests.values())
+
     def coverage_problems(self, decisions, findings, corrections, outcomes):
         partial = {ident for ident, row in self.tables.items() if row.get("truncated")}
         hits = {}
         for query in self.receipts:
             hits.setdefault(_anchor(query), set()).update(query["source_ids"])
-            if query.get("count_source_id") in self.sources:
-                hits[_anchor(query)].add(query["count_source_id"])
+            for field in ("count_source_id", "sum_source_id"):
+                if query.get(field) in self.sources:
+                    hits[_anchor(query)].add(query[field])
         seen = set()
         decisions_seen = set()
         used_tables = {anchor[0] for anchor in hits}
         complete = self._complete_windows()
-        corrected_sources = {r["id"]: r["source_id"] for r in corrections}
+        corrected_sources = {r["id"]: r["source_id"] for r in corrections if not r.get("chapter_only")}
         active_sources = [r["source_id"] for r in findings]
-        active_sources.extend(corrected_sources[r["id"]] for r in outcomes if r["status"] != "absent")
+        active_sources.extend(corrected_sources[r["id"]] for r in outcomes
+                              if r["status"] != "absent" and r["id"] in corrected_sources)
+        for row in outcomes:
+            if row["status"] != "original_supported":
+                continue
+            source = row["evidence_id"]
+            key = (source.removeprefix("artifact:").partition("#")[0],
+                   row["scope_id"], _compact(row["claim_quote"]))
+            if (self._read_problems or (key, source) not in complete
+                    or not any(_anchor(d) == key and d["status"] == "checked"
+                               and source in d.get("source_ids", ()) for d in decisions)
+                    or any(_anchor(d)[1:] == key[1:] and d["status"] == "unresolved" for d in decisions)):
+                message = f"{row['id']}：原句的反证须为本轮针对该句查全并确认的记录。"
+                windows = [r["query_id"] for r in self.receipts if _anchor(r) == key and source in r["source_ids"]]
+                if windows:
+                    message += f"本句引用该记录的查询为 {', '.join(windows[-4:])}；查全后在 table_checks 引用对应编号和记录。"
+                else:
+                    message += "请用该纠正项的完整 old_claim 和原章节查表，其他句子的查询不能用于确认本句。"
+                return [message]
+            active_sources.append(source)
         for source_id in active_sources:
-            if source_id.startswith("artifact:") and ("#row=" in source_id or "#count=" in source_id):
+            if source_id.startswith("artifact:") and ("#row=" in source_id or "#count=" in source_id or "#sum=" in source_id):
                 used_tables.add(source_id.removeprefix("artifact:").partition("#")[0])
         for item in decisions:
             key = _anchor(item)

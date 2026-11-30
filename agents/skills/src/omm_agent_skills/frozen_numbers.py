@@ -337,6 +337,12 @@ def _normalize_scientific_notation(text: str) -> str:
 def _numeric_content(text: str) -> str:
     """只移除明确的文档结构编号；同值出现在正文仍须审计。"""
     text = _normalize_scientific_notation(_without_urls(text))
+    # A grouped count before a unit is one observation. Keep comma-separated
+    # coordinates, arrays, and CSV cells as separate values.
+    text = re.sub(
+        r"(?<![A-Za-z0-9_.,])([1-9][0-9]{0,2}(?:,[0-9]{3})+)(?=[ \t]*(?:次|件|个|行|项|组|人|元))",
+        lambda match: match[1].replace(",", ""), text,
+    )
     headings = set(re.findall(r"(?m)^ {0,3}#{1,6}[ \t]+(\d{1,3}(?:\.\d+)+)(?=[ \t])", text))
     # 隐式章节范围只认本段实际存在的标题编号及引用语境，不吞掉数值区间。
     def section_range(match: re.Match[str]) -> str:

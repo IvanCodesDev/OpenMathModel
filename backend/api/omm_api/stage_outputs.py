@@ -1176,10 +1176,11 @@ def _registered_sha256(value: Any) -> Optional[str]:
 
 
 def _artifact_projection(
-    row: ArtifactRow, producer_node: Optional[str], blobs: ArtifactBlobStore
+    row: ArtifactRow, producer_node: Optional[str], blobs: ArtifactBlobStore, *,
+    verify_sha256: bool = False,
 ) -> dict[str, Any]:
     downloadable = row.status == "READY" and has_readable_local_content(
-        blobs, row.uri, row.sha256
+        blobs, row.uri, row.sha256, verify_sha256=verify_sha256,
     )
     return {
         "id": row.id,
@@ -1238,6 +1239,8 @@ def _delivery_status(approval: Optional[ApprovalRequestRow]) -> tuple[str, Optio
     if approval.status == ApprovalStatus.RESOLVED.value:
         option_id = str(resolution.get("option_id") or "")
         if option_id == _G4_CONFIRM_OPTION_ID:
+            if resolution.get("actor") == "harness":
+                return _DELIVERY_UNATTENDED, None, None
             resolved_at = str(resolution.get("resolved_at") or "") or iso_z(as_utc(approval.requested_at))
             return _DELIVERY_CONFIRMED, resolved_at, comment_text
         if option_id.startswith(_G4_REDO_OPTION_PREFIX):
@@ -1309,7 +1312,7 @@ def _delivery_record(
     else:
         checks.append(_check(
             "paper_artifact_ready", "论文草稿产物可读且哈希对得上", False,
-            "论文草稿产物缺失或内容对象不可读" if paper_artifact is None else f"{paper_artifact['name']} 状态 {paper_artifact['status']}，内容对象不可读",
+            "论文草稿产物缺失或内容对象不可读" if paper_artifact is None else f"{paper_artifact['name']} 未就绪、不可读或内容哈希不一致",
         ))
 
     if findings is None:
@@ -1431,6 +1434,27 @@ def _delivery_artifact_rows(
     return list(result.values())
 
 
+def _manuscript_id(
+    run: TaskRunRow, paper: Optional[StageState], rows: list[ArtifactRow],
+) -> str | None:
+    if paper is None or not paper.step_id:
+        return None
+    drafts = [
+        row for row in rows
+        if row.run_id == run.id and row.project_id == run.project_id
+        and row.producer_step == paper.step_id and row.kind == "paper"
+        and row.media_type == "text/markdown"
+    ]
+    if "manuscript_artifact_id" in paper.outputs:
+        bound = paper.outputs["manuscript_artifact_id"]
+        return next((row.id for row in drafts if row.id == bound), None)
+    # Old stages did not store the ID. Use the writer's filename, or its only
+    # Markdown paper for older stores with a different filename.
+    named = [row for row in drafts if (row.uri or "").rsplit("/", 1)[-1] == "paper-draft.md"]
+    candidates = named or drafts
+    return candidates[0].id if len(candidates) == 1 else None
+
+
 def _delivery_manifest(
     run: TaskRunRow,
     stages: dict[str, StageState],
@@ -1457,17 +1481,13 @@ def _delivery_manifest(
     if validation_verdict not in _VERDICTS:
         validation_verdict = None
 
-    artifacts: list[dict[str, Any]] = []
-    paper_artifact_id: Optional[str] = None
-    paper_artifact_at: Optional[datetime] = None
-    for row in artifact_rows:
-        producer_node = step_nodes.get(row.producer_step or "")
-        artifacts.append(_artifact_projection(row, producer_node, blobs))
-        if row.kind == "paper" and row.run_id == run.id:
-            created_at = as_utc(row.created_at)
-            if paper_artifact_at is None or (created_at is not None and created_at > paper_artifact_at):
-                paper_artifact_id = row.id
-                paper_artifact_at = created_at
+    paper_artifact_id = _manuscript_id(run, paper, artifact_rows)
+    artifacts = [
+        _artifact_projection(
+            row, step_nodes.get(row.producer_step or ""), blobs, verify_sha256=row.id == paper_artifact_id,
+        )
+        for row in artifact_rows
+    ]
 
     paper_citation = None
     if paper is not None and "title" in paper.outputs:

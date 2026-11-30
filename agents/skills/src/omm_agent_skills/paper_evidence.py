@@ -11,6 +11,17 @@ _PRODUCERS = ("EXPERIMENTING", "VALIDATING")
 _REQUEST_KINDS = {"experiment", "validation", "data", "reference", "unspecified"}
 
 
+def delivery_repair_target(findings_total: int | None, repair: Mapping | None) -> str | None:
+    """Offer a single repair at the stage that can address the known problem."""
+    if repair and repair.get("requires_producer_rebuild") is not False:
+        source = source_repair_plan({"status": "incomplete", "problems": repair.get("problems")})
+        if source:
+            return source["target_state"]
+    if findings_total != 0 or repair:
+        return "PAPER_WRITING"
+    return None
+
+
 def _request_rows(rows, heading: str | None = None) -> list[dict]:
     result = []
     for row in rows if isinstance(rows, list) else []:

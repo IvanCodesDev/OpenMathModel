@@ -731,6 +731,7 @@ FULL_CHAIN_GOLDEN_EVENT_TYPES = [
     # 数据源白名单；本评测的总编不规划补图，不派沙盒
     EventType.TOOL_CALLED,  # ws_list（可用数据文件白名单）
     EventType.ARTIFACT_PRODUCED,  # paper-draft.md
+    EventType.ARTIFACT_PRODUCED,  # paper-audit-findings.json
     EventType.STEP_SUCCEEDED,
     EventType.REVIEW_REQUESTED,  # G4 定稿交付闸门（必停）：审计发现进卡片
     EventType.REVIEW_RESOLVED,  # user confirms delivery
