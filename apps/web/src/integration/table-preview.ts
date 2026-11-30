@@ -2,7 +2,7 @@
  * 数据页「原始数据」分页与「清洗后预览」的纯数据整形（不碰 DOM，node --test 直接断言）：
  * - dataset-profile 契约的 inputs（H4 切片 s27：运行参数里的附件 → 产物登记表；staged = 是否满足下发到
  *   沙盒 data/ 的条件）→ 文件行（大小 / 短哈希 / 下载 / 未下发标记）；
- * - `/api/v1/artifacts/{id}/preview` 的载荷 → 表头 / 行 / 「前 N 行 · 共 M 行」文案。
+ * - `/api/v1/artifacts/{id}/preview` 的载荷 → 当前页的表头、数据行和计数。
  *
  * 文案只产出中文源串 / 契约原文；调用方按片段 t() 翻译后再拼接。
  */
@@ -32,10 +32,11 @@ export function shortHash(sha256: string | null | undefined): string {
   return text ? `${text.slice(0, 12)}…` : "—";
 }
 
-/** 只有分隔符文本才去请求预览（与服务端 is_previewable_table 同口径；xlsx 等直接标「不支持预览」）。 */
+/** 对齐服务端支持的表格文件。 */
 export function isPreviewableName(name: string, mediaType: string | null | undefined): boolean {
   const lowered = name.toLowerCase();
-  const media = String(mediaType ?? "").toLowerCase();
+  const media = String(mediaType ?? "").toLowerCase().split(";")[0].trim();
+  if (/\.(xlsx|json)$/.test(lowered)) return true;
   if (!/\.(csv|tsv|txt)$/.test(lowered)) return false;
   return media === "" || media.startsWith("text/") || media === "application/csv"
     || media === "application/vnd.ms-excel" || media === "application/octet-stream";
@@ -48,7 +49,7 @@ export interface InputRow {
   hash: string;
   downloadUrl: string | null;
   staged: boolean;
-  /** 可下载且是分隔符文本 → 前端会去拉前 N 行。 */
+  /** 可下载且格式支持预览。 */
   previewable: boolean;
 }
 

@@ -240,12 +240,7 @@ class ArtifactText(BaseModel):
 
 
 class ArtifactPreview(BaseModel):
-    """表格产物的前 N 行预览（数据页「原始数据 / 清洗后预览」用）。
-
-    只做分隔符文本（csv / tsv）：首行作表头、其后 ``rows`` 行原样字符串（单元格截到
-    200 字符）；``row_count`` 是数据行总数（内容 ≤ 10 MB 时全量计数，否则 null）；
-    ``truncated`` = 还有没展示的行。内容与下载走同一条归属 + 哈希核验路径。
-    """
+    """表格的一页数据。offset 从 0 起算，row_count 未计数时为 null，truncated 表示还有下一页。"""
 
     artifact_id: str
     name: str
@@ -254,6 +249,10 @@ class ArtifactPreview(BaseModel):
     sha256: Optional[str] = None
     encoding: str
     delimiter: str
+    format: Literal["delimited", "xlsx", "json"]
+    offset: int
+    sheet: Optional[str] = None
+    sheets: list[str]
     columns: list[str]
     rows: list[list[str]]
     row_count: Optional[int] = None

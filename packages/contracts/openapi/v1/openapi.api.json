@@ -516,7 +516,7 @@
         "type": "object"
       },
       "ArtifactPreview": {
-        "description": "表格产物的前 N 行预览（数据页「原始数据 / 清洗后预览」用）。\n\n只做分隔符文本（csv / tsv）：首行作表头、其后 ``rows`` 行原样字符串（单元格截到\n200 字符）；``row_count`` 是数据行总数（内容 ≤ 10 MB 时全量计数，否则 null）；\n``truncated`` = 还有没展示的行。内容与下载走同一条归属 + 哈希核验路径。",
+        "description": "表格的一页数据。offset 从 0 起算，row_count 未计数时为 null，truncated 表示还有下一页。",
         "properties": {
           "artifact_id": {
             "title": "Artifact Id",
@@ -537,6 +537,15 @@
             "title": "Encoding",
             "type": "string"
           },
+          "format": {
+            "enum": [
+              "delimited",
+              "xlsx",
+              "json"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
           "media_type": {
             "title": "Media Type",
             "type": "string"
@@ -544,6 +553,10 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
           },
           "row_count": {
             "anyOf": [
@@ -577,6 +590,24 @@
             ],
             "title": "Sha256"
           },
+          "sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sheets",
+            "type": "array"
+          },
           "size_bytes": {
             "anyOf": [
               {
@@ -599,6 +630,9 @@
           "media_type",
           "encoding",
           "delimiter",
+          "format",
+          "offset",
+          "sheets",
           "columns",
           "rows",
           "truncated"
@@ -877,6 +911,12 @@
       },
       "Body_upload_project_artifact_api_v1_projects__project_id__artifacts_post": {
         "properties": {
+          "excerpt": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Excerpt",
+            "type": "string"
+          },
           "file": {
             "contentMediaType": "application/octet-stream",
             "title": "File",
@@ -897,6 +937,11 @@
               }
             ],
             "title": "Run Id"
+          },
+          "supplement": {
+            "default": false,
+            "title": "Supplement",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8306,7 +8351,7 @@
     },
     "/api/v1/artifacts/{artifact_id}/preview": {
       "get": {
-        "description": "表格产物的前 N 行（数据页「原始数据」/「清洗后预览」）。\n\n只做分隔符文本（csv / tsv）；其余产物 409 ``ARTIFACT_PREVIEW_UNSUPPORTED``。内容与下载\n走同一条归属 + 哈希核验路径；``rows`` 夹到 [1, 200]，不缓存（产物内容寻址、解析很快）。",
+        "description": "按数据行偏移预览分隔文本、JSON 或 XLSX。工作簿默认读取首张工作表。",
         "operationId": "preview_artifact_table_api_v1_artifacts__artifact_id__preview_get",
         "parameters": [
           {
@@ -8326,6 +8371,33 @@
               "default": 20,
               "title": "Rows",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sheet",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sheet"
             }
           }
         ],

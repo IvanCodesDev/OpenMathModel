@@ -36,7 +36,9 @@ test("describeRawData: empty vs absent; previewable needs both a download url an
   assert.equal(isPreviewableName("a.csv", "text/csv"), true);
   assert.equal(isPreviewableName("a.CSV", "application/vnd.ms-excel"), true, "Windows mimetypes 给 csv 的登记值");
   assert.equal(isPreviewableName("a.tsv", ""), true);
-  assert.equal(isPreviewableName("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), false);
+  assert.equal(isPreviewableName("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), true);
+  assert.equal(isPreviewableName("a.JSON", "application/json; charset=utf-8"), true);
+  assert.equal(isPreviewableName("legacy.xls", "application/vnd.ms-excel"), false);
   assert.equal(isPreviewableName("a.csv", "image/png"), false);
   const rows = inputRows([{ artifact_id: "art_x", name: "raw.csv", media_type: "text/csv", size_bytes: null, sha256: null, download_url: null, staged: false }]);
   assert.equal(rows[0].previewable, false, "不可下载就不请求预览");

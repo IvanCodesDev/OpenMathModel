@@ -13,38 +13,51 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from omm_agent_tools import TaskWorkspace
+
+
+def checked_workbook_size(content: bytes) -> int:
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        size = sum(entry.file_size for entry in archive.infolist())
+    if size > 64 * 1024 * 1024:
+        raise ValueError("工作簿解压后超过 64 MB")
+    return size
+
+
+def open_workbook(content: bytes, *, data_only: bool) -> Any:
+    from openpyxl import load_workbook  # type: ignore[import-untyped]
+
+    return load_workbook(io.BytesIO(content), read_only=True, data_only=data_only, keep_links=False)
+
+
+def worksheet_header(sheet: Any, *, captions: list[str] | None = None) -> int:
+    sheet.reset_dimensions()
+    for index, row in enumerate(islice(sheet.rows, 64)):
+        filled = [cell for cell in row if cell.value is not None]
+        if len(filled) >= 2:
+            return index if all(isinstance(cell.value, str) for cell in filled) else 0
+        if filled:
+            cell = filled[0]
+            if not isinstance(cell.value, str):
+                break
+            if captions is not None:
+                captions.append(f"{sheet.title}!{cell.coordinate} {cell.value.strip()}")
+    return 0
 
 
 @lru_cache(maxsize=4)
 def _worksheet_headers(content: bytes) -> tuple[tuple[int, ...], tuple[str, ...]]:
     """Locate headers and quote preceding caption cells from the registered workbook bytes."""
-    from openpyxl import load_workbook
-
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        if sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024:
-            raise ValueError("工作簿解压后超过 64 MB")
+    checked_workbook_size(content)
     offsets = []
     notes: list[str] = []
     remaining = 4096
-    with closing(load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)) as book:
+    with closing(open_workbook(content, data_only=True)) as book:
         for sheet in book.worksheets:
-            sheet.reset_dimensions()
-            captions = []
-            start = 0
-            for index, row in enumerate(islice(sheet.rows, 64)):
-                filled = [cell for cell in row if cell.value is not None]
-                if len(filled) >= 2:
-                    if all(isinstance(cell.value, str) for cell in filled):
-                        start = index
-                    break
-                if filled:
-                    cell = filled[0]
-                    if not isinstance(cell.value, str):
-                        break
-                    if remaining >= 0:
-                        captions.append(f"{sheet.title}!{cell.coordinate} {cell.value.strip()}")
+            captions: list[str] = []
+            start = worksheet_header(sheet, captions=captions if remaining >= 0 else None)
             offsets.append(start)
             if start:
                 for line in captions:
@@ -96,8 +109,6 @@ def stage_workbook(
         cached = _cached_views(workspace, prefix, original, digest)
         if cached:
             return cached
-    from openpyxl import load_workbook
-
     offsets, _ = _worksheet_headers(content)
     available = workspace.quota_bytes - workspace.used_bytes() - len(content)
     if directory.exists():
@@ -106,10 +117,9 @@ def stage_workbook(
         prepared = Path(temp) / "tables"
         prepared.mkdir()
         (prepared / original).write_bytes(content)
-        options = {"read_only": True, "keep_links": False}
         with (
-            closing(load_workbook(io.BytesIO(content), data_only=True, **options)) as values,
-            closing(load_workbook(io.BytesIO(content), data_only=False, **options)) as formulas,
+            closing(open_workbook(content, data_only=True)) as values,
+            closing(open_workbook(content, data_only=False)) as formulas,
         ):
             views = {}
             cell_count = 0

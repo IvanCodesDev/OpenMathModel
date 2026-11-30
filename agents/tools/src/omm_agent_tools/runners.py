@@ -688,6 +688,8 @@ def run_process_tree(
 
 
 def artifact_kind(name: str) -> str:
+    if name.startswith("cleaned/") and name.lower().endswith((".xlsx", ".json")):
+        return "table"
     return KIND_BY_SUFFIX.get(os.path.splitext(name)[1].lower(), "other")
 
 
@@ -958,8 +960,8 @@ class SubprocessRunner:
                 skipped.append(f"{path.name} (total artifact bytes over limit {MAX_TOTAL_ARTIFACT_BYTES})")
                 continue
             content = path.read_bytes()
+            relative = path.relative_to(self._workspace.root).as_posix()
             if observations is not None:
-                relative = path.relative_to(self._workspace.root).as_posix()
                 digest = hashlib.sha256(content).hexdigest() if by_digest else None
                 strongest = by_digest.get(digest)
                 authored = direct.get((relative, digest))
@@ -984,7 +986,7 @@ class SubprocessRunner:
             artifacts.append(
                 self._store.put(
                     run_id=self._workspace.run_id,
-                    kind=artifact_kind(path.name),
+                    kind=artifact_kind(relative),
                     name=path.name,
                     content=content,
                     media_type=media_type,

@@ -45,7 +45,7 @@ from .orm import (
     StepRunRow,
     TaskRunRow,
 )
-from .serialize import as_utc, contract_artifact_kind, iso_z
+from .serialize import artifact_file_name, as_utc, contract_artifact_kind, iso_z
 
 
 def superseded_step_ids(steps: Iterable[StepRunRow]) -> set[str]:
@@ -245,20 +245,8 @@ _CLEANING_SCRIPT_NAME = "cleaning.py"
 _G2_GATE = "G2"
 
 
-def _artifact_file_name(row: ArtifactRow) -> str:
-    """产物的真实文件名：内容 URI 尾部（``local://<sha256>/figures/eda.svg`` → ``eda.svg``）；URI 没带路径时退回
-    登记名的尾部。登记名可能是展示名（如模拟链路的「基线实验结果图（模拟）」），不能当文件名用。"""
-    uri = str(row.uri or "").replace("\\", "/").rstrip("/")
-    _, _, rest = uri.partition("://")
-    if "/" in rest:
-        tail = rest.rsplit("/", 1)[-1].split("?", 1)[0].strip()
-        if tail:
-            return tail
-    return str(row.name or "").rsplit("/", 1)[-1].strip() or row.id
-
-
 def _cleaning_output_role(row: ArtifactRow) -> str:
-    name = _artifact_file_name(row)
+    name = artifact_file_name(row)
     if row.kind == "code" or name == _CLEANING_SCRIPT_NAME:
         return _CLEANING_ROLE_SCRIPT
     if contract_artifact_kind(row.kind, row.name) == "table":
@@ -284,7 +272,7 @@ def _cleaning_outputs(
         )
         entries.append((order[role], index, {
             "artifact_id": row.id,
-            "name": _artifact_file_name(row),
+            "name": artifact_file_name(row),
             "role": role,
             "media_type": row.media_type or "application/octet-stream",
             "size_bytes": row.size_bytes,

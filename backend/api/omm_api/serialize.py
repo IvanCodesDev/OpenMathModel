@@ -109,6 +109,17 @@ def step_run_to_contract(row: orm.StepRunRow) -> StepRun:
 _ARTIFACT_KINDS = frozenset(kind.value for kind in ArtifactKind)
 
 
+def artifact_file_name(row: orm.ArtifactRow) -> str:
+    """Prefer the stored filename over a localized display label."""
+    uri = str(row.uri or "").replace("\\", "/").rstrip("/")
+    _, _, rest = uri.partition("://")
+    if "/" in rest:
+        tail = rest.rsplit("/", 1)[-1].split("?", 1)[0].strip()
+        if tail:
+            return tail
+    return str(row.name or "").rsplit("/", 1)[-1].strip() or row.id
+
+
 def contract_artifact_kind(kind: str, name: str) -> str:
     """Map internal and legacy labels to v1 without modifying the stored record."""
     if kind == "data":

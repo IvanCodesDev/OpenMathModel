@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from omm_agent_core import TaskState
@@ -21,7 +21,7 @@ from ..api_models import ArtifactList, ProjectList, ProjectUpdateInput
 from ..db import get_session
 from ..deps import AuthContext, get_auth_context
 from ..errors import ApiError, NotFoundError
-from ..events import append_event
+from ..events import append_event, lock_run
 from ..ids import new_id
 from ..orm import ArtifactRow, ProjectRow, StageOutputRow, TaskRunRow
 from ..privacy import purge_project
@@ -289,6 +289,8 @@ async def upload_project_artifact(
     file: UploadFile = File(...),
     kind: str = Form("other"),
     run_id: Optional[str] = Form(None),
+    supplement: bool = Form(False),
+    excerpt: str = Form("", max_length=4000),
     ctx: AuthContext = Depends(get_auth_context),
     session: Session = Depends(get_session),
 ) -> Artifact:
@@ -298,10 +300,20 @@ async def upload_project_artifact(
     allowed_kinds = {k.value for k in ArtifactKind}
     if kind not in allowed_kinds:
         raise ApiError(422, "VALIDATION_ERROR", f"kind 不合法，允许：{sorted(allowed_kinds)}")
+    if supplement and not run_id:
+        raise ApiError(422, "VALIDATION_ERROR", "补充材料需要指定任务")
+    run = None
     if run_id is not None:
-        run = session.get(TaskRunRow, run_id)
+        if supplement and session.get_bind().dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE. Reserve the writer before reading the attachment list.
+            session.execute(update(TaskRunRow).where(
+                TaskRunRow.id == run_id, TaskRunRow.project_id == project_id,
+            ).values(params=TaskRunRow.params))
+        run = lock_run(session, run_id) if supplement else session.get(TaskRunRow, run_id)
         if run is None or run.project_id != project_id:
             raise NotFoundError(f"任务运行不存在：{run_id}")
+        if supplement and run.status in ("COMPLETED", "CANCELLED"):
+            raise ApiError(409, "RUN_CLOSED", "这次运行已经结束。")
 
     settings = request.app.state.settings
     content = await file.read()
@@ -316,6 +328,13 @@ async def upload_project_artifact(
         raise ApiError(422, "VALIDATION_ERROR", "文件名不能超过 300 个字符")
     sha256, size = request.app.state.blobs.put(content)
     name = name or f"artifact-{sha256[:8]}"
+    if supplement and run is not None:
+        for entry in (run.params or {}).get("attachment_metadata") or []:
+            if isinstance(entry, dict) and entry.get("name") == name:
+                existing_id = entry.get("artifact_id")
+                existing = session.get(ArtifactRow, existing_id) if existing_id else None
+                if existing and existing.project_id == project_id and existing.sha256 == sha256:
+                    return artifact_to_contract(existing)
     row = ArtifactRow(
         id=new_id("art"),
         project_id=project_id,
@@ -331,12 +350,21 @@ async def upload_project_artifact(
         created_at=utcnow(),
     )
     session.add(row)
+    if supplement and run is not None:
+        from ..run_control import record_run_note
+
+        params = dict(run.params or {})
+        source = {"artifact_id": row.id, "name": name, "excerpt": excerpt, "size": size}
+        params["attachment_metadata"] = [*(params.get("attachment_metadata") or []), source]
+        run.params = params
+        record_run_note(session, run, f"用户补充附件《{name}》。\n{excerpt}".strip(), limit=4400)
     if run_id is not None:
         append_event(
             session,
             run_id,
             AgentEventType.artifact_published.value,
-            {"artifact_id": row.id, "kind": kind, "name": name, "uri": row.uri},
+            {"artifact_id": row.id, "kind": kind, "name": name, "uri": row.uri,
+             **({"supplement": True} if supplement else {})},
         )
     session.flush()
     return artifact_to_contract(row)

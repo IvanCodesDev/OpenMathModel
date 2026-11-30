@@ -6,7 +6,7 @@ import zlib
 from datetime import timedelta
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,8 +21,8 @@ from ..deps import AuthContext, get_auth_context
 from ..doc_text import OcrApi, extract_text
 from ..errors import ApiError, NotFoundError
 from ..orm import ArtifactRow, ArtifactTextRow, ProjectRow
-from ..serialize import as_utc, utcnow
-from ..table_preview import PREVIEW_DEFAULT_ROWS, PREVIEW_MAX_ROWS, is_previewable_table, parse_table_preview
+from ..serialize import artifact_file_name, as_utc, utcnow
+from ..table_preview import PREVIEW_DEFAULT_ROWS, is_previewable_table, parse_table_preview
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
 
@@ -196,25 +196,27 @@ def preview_artifact_table(
     artifact_id: str,
     request: Request,
     rows: int = PREVIEW_DEFAULT_ROWS,
+    offset: int = Query(0, ge=0),
+    sheet: str | None = None,
     ctx: AuthContext = Depends(get_auth_context),
     session: Session = Depends(get_session),
 ) -> ArtifactPreview:
-    """表格产物的前 N 行（数据页「原始数据」/「清洗后预览」）。
-
-    只做分隔符文本（csv / tsv）；其余产物 409 ``ARTIFACT_PREVIEW_UNSUPPORTED``。内容与下载
-    走同一条归属 + 哈希核验路径；``rows`` 夹到 [1, 200]，不缓存（产物内容寻址、解析很快）。
-    """
+    """按数据行偏移预览分隔文本、JSON 或 XLSX。工作簿默认读取首张工作表。"""
 
     row = _get_owned_artifact(session, ctx, artifact_id)
-    if not is_previewable_table(row.kind, row.name, row.media_type):
+    filename = artifact_file_name(row)
+    if not is_previewable_table(row.kind, filename, row.media_type):
         raise ApiError(
             409,
             "ARTIFACT_PREVIEW_UNSUPPORTED",
-            "只有分隔符文本表格（csv / tsv）支持预览",
+            "支持预览分隔文本、XLSX 和 JSON",
             {"artifact_id": artifact_id, "kind": row.kind, "media_type": row.media_type},
         )
     content = _load_content(request, row)
-    preview = parse_table_preview(content, row.name, max(1, min(rows, PREVIEW_MAX_ROWS)))
+    try:
+        preview = parse_table_preview(content, filename, rows, offset=offset, sheet=sheet)
+    except ValueError as exc:
+        raise ApiError(422, "ARTIFACT_PREVIEW_INVALID", str(exc), {"artifact_id": artifact_id}) from exc
     return ArtifactPreview(
         artifact_id=row.id,
         name=row.name,
@@ -227,6 +229,10 @@ def preview_artifact_table(
         rows=preview.rows,
         row_count=preview.row_count,
         truncated=preview.truncated,
+        format=preview.format,
+        offset=preview.offset,
+        sheet=preview.sheet,
+        sheets=preview.sheets,
     )
 
 
