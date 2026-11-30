@@ -1,0 +1,285 @@
+"""Verify a downloaded delivery ZIP without a database or extracting its files."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from zipfile import BadZipFile, ZipFile
+
+
+def audit_summary(delivery: dict) -> dict:
+    """Describe declared audit metadata, without certifying scientific correctness."""
+    audit = delivery.get("audit")
+    if not isinstance(audit, dict):
+        return {"status": "unknown", "findings_total": None, "findings_by_kind": {}}
+    total, kinds = audit.get("findings_total"), audit.get("findings_by_kind")
+    if (
+        type(total) is not int
+        or total < 0
+        or not isinstance(kinds, dict)
+        or any(type(n) is not int or n < 0 for n in kinds.values())
+        or sum(kinds.values()) != total
+    ):
+        return {"status": "invalid", "findings_total": None, "findings_by_kind": {}}
+    checks = delivery.get("checks", [])
+    if not isinstance(checks, list):
+        return {"status": "invalid", "findings_total": total, "findings_by_kind": kinds}
+    clean = [c for c in checks if isinstance(c, dict) and c.get("id") == "audit_clean"]
+    if len(clean) != 1 or type(clean[0].get("passed")) is not bool:
+        state = "unknown"
+    elif clean[0]["passed"] != (total == 0):
+        state = "invalid"
+    else:
+        state = "clean" if total == 0 else "findings"
+    return {"status": state, "findings_total": total, "findings_by_kind": kinds}
+
+
+def audit_detail_problems(report: object, manifest: dict, verified: dict[str, str]) -> list[str]:
+    if not isinstance(report, dict) or report.get("format") != "paper-audit-findings.v1":
+        return ["unsupported audit detail format"]
+    errors = []
+    if report.get("run_id") != manifest.get("run_id"):
+        errors.append("audit detail run differs from manifest")
+    paper = report.get("paper")
+    artifacts = {a["id"]: a for a in manifest["artifacts"]}
+    if not isinstance(paper, dict):
+        errors.append("audit detail has no manuscript binding")
+    else:
+        ident = paper.get("artifact_id")
+        artifact = artifacts.get(ident) if isinstance(ident, str) else None
+        if (
+            not artifact
+            or artifact.get("kind") != "paper"
+            or artifact.get("media_type") != "text/markdown"
+            or ident not in verified
+            or paper.get("sha256") != verified[ident]
+        ):
+            errors.append(
+                "audit detail manuscript ID/hash does not match a verified Markdown paper"
+            )
+    rows = report.get("findings")
+    if not isinstance(rows, list) or any(
+        not isinstance(r, dict)
+        or not isinstance(r.get("kind"), str)
+        or not r["kind"].strip()
+        or not isinstance(r.get("scope"), str)
+        or not isinstance(r.get("detail"), str)
+        or not r["detail"].strip()
+        for r in rows
+    ):
+        errors.append("audit detail findings are malformed")
+        return errors
+    counts = dict(Counter(r["kind"] for r in rows))
+    declared = report.get("findings_by_kind")
+    if (
+        type(report.get("findings_total")) is not int
+        or report["findings_total"] != len(rows)
+        or not isinstance(declared, dict)
+        or any(type(v) is not int for v in declared.values())
+        or declared != counts
+    ):
+        errors.append("audit detail counts differ from its findings")
+    summary = audit_summary(manifest.get("delivery") or {})
+    if (
+        summary["status"] not in {"clean", "findings"}
+        or summary["findings_total"] != len(rows)
+        or summary["findings_by_kind"] != counts
+    ):
+        errors.append("audit details differ from manifest audit summary")
+    return errors
+
+
+def verify(
+    path: Path,
+    *,
+    require_confirmed: bool = False,
+    require_clean_audit: bool = False,
+    require_audit_details: bool = False,
+    audit_report: Path | None = None,
+) -> dict:
+    problems: list[str] = []
+    verified = 0
+    status = None
+    verified_hashes: dict[str, str] = {}
+    detail_results = []
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            problems.append("duplicate ZIP entry names")
+        for name in names:
+            parts = PurePosixPath(name).parts
+            if "\\" in name or name.startswith("/") or ".." in parts or ":" in name:
+                problems.append(f"unsafe ZIP path: {name}")
+        manifest = json.loads(archive.read("manifest.json"))
+        package = json.loads(archive.read("package.json"))
+        status = package.get("delivery_status")
+        audit = audit_summary(manifest.get("delivery") or {})
+        if require_clean_audit and audit["status"] != "clean":
+            problems.append("manifest audit is not clean: " + audit["status"])
+        if package.get("run_id") != manifest.get("run_id"):
+            problems.append("run ID differs between package and manifest")
+        if status != (manifest.get("delivery") or {}).get("status"):
+            problems.append("delivery status differs between package and manifest")
+        if require_confirmed and status != "confirmed":
+            problems.append("delivery has not been confirmed")
+        artifacts = {item["id"]: item for item in manifest["artifacts"]}
+        if len(artifacts) != len(manifest["artifacts"]):
+            problems.append("duplicate artifact IDs in manifest")
+        sums = {}
+        for line in archive.read("SHA256SUMS").decode("utf-8").splitlines():
+            digest, name = line.split("  ", 1)
+            if name in sums:
+                problems.append(f"duplicate checksum path: {name}")
+            sums[name] = digest
+        seen_ids, seen_paths = set(), set()
+        for item in package["files"]:
+            ident, name = item["artifact_id"], item["path"]
+            if ident in seen_ids or name in seen_paths:
+                problems.append(f"duplicate packaged artifact or path: {ident}")
+            seen_ids.add(ident)
+            seen_paths.add(name)
+            artifact = artifacts.get(ident)
+            if artifact is None or not artifact.get("download_url"):
+                problems.append(f"file is not downloadable in manifest: {ident}")
+                continue
+            if not name.startswith("files/"):
+                problems.append(f"artifact outside files/: {name}")
+            if name not in names:
+                problems.append(f"missing file: {name}")
+                continue
+            digest = hashlib.sha256()
+            size = 0
+            with archive.open(name) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                    size += len(chunk)
+            actual = digest.hexdigest()
+            expected = [item.get("sha256"), artifact.get("sha256"), sums.get(name)]
+            if any(value != actual for value in expected):
+                problems.append(f"hash mismatch: {name}")
+            elif item.get("size_bytes") != size:
+                problems.append(f"size mismatch: {name}")
+            elif artifact.get("size_bytes") not in (None, size):
+                problems.append(f"manifest size mismatch: {name}")
+            else:
+                verified += 1
+                verified_hashes[ident] = actual
+        if set(sums) != seen_paths:
+            problems.append("checksum list differs from package file list")
+        if {name for name in names if name.startswith("files/")} != seen_paths:
+            problems.append("ZIP file set differs from package file list")
+        metadata = {"manifest.json", "package.json", "SHA256SUMS", "README.txt"}
+        version = package.get("format_version")
+        if version == 2:
+            metadata.add("verification-report.md")
+        elif version != 1:
+            problems.append("unsupported package format version")
+        if set(names) != seen_paths | metadata:
+            problems.append("ZIP entries differ from declared files and format metadata")
+        expected_ids = {ident for ident, item in artifacts.items() if item.get("download_url")}
+        if expected_ids != seen_ids:
+            problems.append("downloadable manifest artifacts are missing or extra")
+        if package.get("integrity_failures"):
+            problems.append("package reports integrity failures")
+        if package.get("skipped_not_ready"):
+            problems.append("package contains unready artifacts")
+        if any(not item.get("download_url") for item in artifacts.values()):
+            problems.append("manifest contains unready artifacts")
+        if not seen_ids:
+            problems.append("package has no artifact files")
+        reports = [
+            (item["path"], item)
+            for item in package["files"]
+            if item.get("name") == "paper-audit-findings.json"
+            or PurePosixPath(item["path"]).name == "paper-audit-findings.json"
+        ]
+        if audit_report is not None:
+            reports.append((str(audit_report), None))
+        for source, item in reports:
+            detail_errors = []
+            if item is not None and item["artifact_id"] not in verified_hashes:
+                detail_errors.append("audit detail artifact failed integrity verification")
+            else:
+                try:
+                    raw = archive.read(source) if item is not None else audit_report.read_bytes()
+                    report = json.loads(raw)
+                    detail_errors = audit_detail_problems(report, manifest, verified_hashes)
+                except (OSError, ValueError, KeyError) as exc:
+                    detail_errors = [f"audit detail could not be read: {type(exc).__name__}"]
+            detail_results.append(
+                {
+                    "source": source,
+                    "location": "package" if item else "external",
+                    "status": "invalid" if detail_errors else "matched",
+                    "problems": detail_errors,
+                }
+            )
+            problems.extend(detail_errors)
+        if require_audit_details and not reports:
+            problems.append("audit details are required but missing")
+    with path.open("rb") as stream:
+        package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {
+        "status": "failed" if problems else "passed",
+        "package_sha256": package_sha,
+        "run_id": manifest.get("run_id"),
+        "delivery_status": status,
+        "verified_files": verified,
+        "audit": audit,
+        "audit_details": detail_results,
+        "requirements": {
+            "confirmed": require_confirmed,
+            "clean_audit": require_clean_audit,
+            "audit_details": require_audit_details,
+        },
+        "problems": problems,
+        "scope": (
+            "File integrity, completeness and requested manifest policies; "
+            "not scientific or visual acceptance."
+        ),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("zip", type=Path)
+    parser.add_argument("--require-confirmed", action="store_true")
+    parser.add_argument("--require-audit-details", action="store_true")
+    parser.add_argument(
+        "--audit-report",
+        type=Path,
+        help="Check a separate audit report against the packaged manuscript.",
+    )
+    parser.add_argument(
+        "--require-clean-audit",
+        action="store_true",
+        help="Also require consistent manifest metadata reporting zero audit findings.",
+    )
+    args = parser.parse_args()
+    try:
+        result = verify(
+            args.zip,
+            require_confirmed=args.require_confirmed,
+            require_clean_audit=args.require_clean_audit,
+            require_audit_details=args.require_audit_details,
+            audit_report=args.audit_report,
+        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        BadZipFile,
+        RuntimeError,
+    ) as exc:
+        result = {"status": "failed", "problems": [str(exc)]}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

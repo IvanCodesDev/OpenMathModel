@@ -62,6 +62,9 @@ _FINDING_KIND_LABELS = {
     "unverified_citation": ("引用未经验证", "unverified citations"),
     "semantic_inconsistency": ("结论与依据不一致", "conclusion inconsistent with evidence"),
     "semantic_review_incomplete": ("事实核对未完成", "factual review incomplete"),
+    "evidence_gap": ("待补证据", "additional evidence required"),
+    "page_length": ("PDF 篇幅偏离要求", "PDF length outside requested range"),
+    "page_review_incomplete": ("PDF 页数核验未完成", "PDF page review incomplete"),
 }
 # 逐产物核验结论四态：(package.json 里的 reason / 报告里的中文 / 英文)
 _VERDICT_VERIFIED = ("verified", "通过，已收录", "Verified, included")
@@ -348,7 +351,7 @@ def build_delivery_package(
     failures: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     report_rows: list[dict[str, Any]] = []
-    used_paths: set[str] = set()
+    used_path_keys: set[str] = set()
 
     for artifact in sorted(manifest.artifacts, key=lambda item: (_enum_value(item.kind), str(item.name), str(item.id))):
         info: dict[str, Any] = {"artifact_id": artifact.id, "name": artifact.name, "kind": _enum_value(artifact.kind)}
@@ -376,10 +379,16 @@ def build_delivery_package(
             })
             continue
         file_name = _safe_name(names.get(artifact.id) or artifact.name)
-        path = f"{_FILES_DIR}/{_enum_value(artifact.kind)}/{file_name}"
-        if path in used_paths:
-            path = f"{_FILES_DIR}/{_enum_value(artifact.kind)}/{artifact.id[:8]}_{file_name}"
-        used_paths.add(path)
+        directory = f"{_FILES_DIR}/{_enum_value(artifact.kind)}"
+        path = f"{directory}/{file_name}"
+        if path.casefold() in used_path_keys:
+            prefix = artifact.id[:8]
+            path = f"{directory}/{prefix}_{file_name}"
+            sequence = 2
+            while path.casefold() in used_path_keys:
+                path = f"{directory}/{prefix}_{sequence}_{file_name}"
+                sequence += 1
+        used_path_keys.add(path.casefold())
         row["verdict"] = _VERDICT_VERIFIED
         row["path"] = path
         entries.append((path, content))
