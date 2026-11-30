@@ -55,6 +55,7 @@ from omm_agent_core import (
     schedulers_for_mode,
 )
 from omm_agent_harness import SandboxLimits, SubagentSupervisor, is_unlimited
+from omm_agent_tools.web_research import PublicWeb
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -318,6 +319,7 @@ class WorkerRuntime:
             ids=self._ids,
             artifacts=None,  # bound per run in _open_run
             llm=self._llm,
+            extras={"web_research": PublicWeb.from_environment().research},
         )
         scheduler, shadow = schedulers_for_mode(self.graph_mode)
 

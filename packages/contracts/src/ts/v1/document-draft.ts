@@ -156,9 +156,9 @@ export interface PaperReference {
    */
   url: null | string;
   /**
-   * 条目来源：plan_citation = 选中方案在方案文本里标出处引用的知识库卡片；user_reference = 用户在首页「添加上下文」提供、按标题匹配到知识库的资料。
+   * 条目来源：方案引用的知识卡片、用户提供的资料、或研究步骤实际读取的公开网页。
    */
-  source: "plan_citation" | "user_reference";
+  source: "plan_citation" | "user_reference" | "web_research";
   /**
    * 知识库卡片 id（problem:… / paper:…）；没有对应卡片时为 null。
    */

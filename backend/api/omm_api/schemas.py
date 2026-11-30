@@ -319,6 +319,7 @@ class ChatIntakeModel(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessageModel] = Field(min_length=1, max_length=100)
+    web_search: Optional[bool] = Field(default=None, description="本轮联网选择。省略时兼容旧客户端的文本触发规则。")
     # None = 跟随设置中心「流式输出」开关
     stream: Optional[bool] = None
     model: Optional[str] = Field(default=None, max_length=200)
@@ -337,6 +338,12 @@ class ChatRequest(BaseModel):
     images: list[ChatImageModel] = Field(default_factory=list, max_length=CHAT_IMAGE_MAX_COUNT)
     # 首页对话轮的接待结论（ADR-0024）：换用首页系统提示词并注入【接待判定】块。
     intake: Optional[ChatIntakeModel] = None
+    attachments: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("attachments")
+    @classmethod
+    def trim_attachments(cls, value: list[str]) -> list[str]:
+        return [name.strip()[:255] for name in value if name and name.strip()]
 
 
 #: 托管对话轮的归属：任务页 run_…，首页对话 chat_…（契约 Id 格式）。
@@ -354,12 +361,6 @@ class ChatTurnStartRequest(ChatRequest):
     scope_id: str = Field(pattern=CHAT_SCOPE_PATTERN, max_length=64)
     text: str = Field(default="", max_length=100_000)
     opening: bool = False
-    attachments: list[str] = Field(default_factory=list, max_length=50)
-
-    @field_validator("attachments")
-    @classmethod
-    def trim_attachments(cls, value: list[str]) -> list[str]:
-        return [name.strip()[:255] for name in value if name and name.strip()]
 
 
 class ChatTurnTraceRequest(BaseModel):

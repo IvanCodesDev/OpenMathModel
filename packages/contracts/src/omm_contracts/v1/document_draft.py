@@ -116,11 +116,12 @@ class PaperFigure(BaseModel):
 
 class Source(Enum):
     """
-    条目来源：plan_citation = 选中方案在方案文本里标出处引用的知识库卡片；user_reference = 用户在首页「添加上下文」提供、按标题匹配到知识库的资料。
+    条目来源：方案引用的知识卡片、用户提供的资料、或研究步骤实际读取的公开网页。
     """
 
     plan_citation = "plan_citation"
     user_reference = "user_reference"
+    web_research = "web_research"
 
 
 class Verification(Enum):
@@ -154,7 +155,7 @@ class PaperReference(BaseModel):
     )
     source: Source = Field(
         ...,
-        description="条目来源：plan_citation = 选中方案在方案文本里标出处引用的知识库卡片；user_reference = 用户在首页「添加上下文」提供、按标题匹配到知识库的资料。",
+        description="条目来源：方案引用的知识卡片、用户提供的资料、或研究步骤实际读取的公开网页。",
     )
     card_id: constr(min_length=1) | None = Field(
         ..., description="知识库卡片 id（problem:… / paper:…）；没有对应卡片时为 null。"

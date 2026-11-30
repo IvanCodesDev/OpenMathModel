@@ -1,7 +1,6 @@
 """本次运行的已验证引用库（H5 refs/ 第一步：§10.3.5「论文引用只准来自 refs/ 已验证条目」的图源）。
 
-``datasets/knowledge/refs/`` 今天还没有文件化；本次运行能核实的引用条目只有两类，都来自
-知识库卡片（记录级出处：``source_url`` / ``full_text_url``）：
+知识库卡片提供方案先例和用户资料，题意解析阶段的网页读取记录提供公开原文。
 
 - **方案引用的先例**：方案卡 ``approach / fit / rationale / steps`` 文本里按模板纪律标出的
   卡片 id（``[problem:…]`` / ``[paper:…]``）——方案阶段真正借鉴了谁。三路并行提议时出处是
@@ -9,8 +8,9 @@
   这张卡的那几份提议原文里找；
 - **用户提供的资料**：首页「添加上下文」挑的赛题 / 论文（``params.reference_metadata``，只有
   标题），按标题在知识库里精确匹配回卡。
+- **联网查阅的资料**：以读取成功的最终 URL 去重，保留标题与查阅日期。
 
-方案节点（有 ``KnowledgePort``）把两类条目解析成 ``references[]`` 写进 outputs；论文节点按
+方案节点把条目解析成 ``references[]`` 写进 outputs；论文节点按
 G1 选中的方案取子集、编成 [1..N] 进每章材料，写手只准引 ``[n]``、参考文献章逐条照抄，终稿
 审计按同一张表核编号与条目正文。解析不到的卡片 id / 匹配不到的标题**不入库**（没有可核出处
 就不装作有），只记警告。
@@ -19,6 +19,7 @@ G1 选中的方案取子集、编成 [1..N] 进每章材料，写手只准引 ``
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -36,6 +37,7 @@ __all__ = [
     "VERIFICATION_TITLE_MATCHED",
     "VERIFICATION_UNVERIFIED",
     "assign_reference_keys",
+    "append_web_references",
     "build_reference_library",
     "card_ids_in_text",
     "format_reference_entry",
@@ -54,6 +56,7 @@ __all__ = [
 #: 与 document-draft.v1 ``paper_reference.source`` enum 对齐。
 REFERENCE_SOURCE_PLAN = "plan_citation"
 REFERENCE_SOURCE_USER = "user_reference"
+REFERENCE_SOURCE_WEB = "web_research"
 #: 与 document-draft.v1 ``paper_reference.verification`` enum 对齐（记录级验证的三态）：
 #: 知识库卡片自带来源 URL / 用户资料按标题匹配到知识库 / 两者皆非（留给以后的附件解析条目）。
 VERIFICATION_SOURCE_VERIFIED = "source_verified"
@@ -76,9 +79,10 @@ _TITLE_MATCH_LIMIT = 5
 _HTTP_URL = re.compile(r"^https?://\S+$")
 _TITLE_NOISE = re.compile(r"[\s\W_]+", re.UNICODE)
 
-#: ``cited_by`` 里方案 id 之外的两个固定来源。
+#: ``cited_by`` 里方案 id 之外的固定来源。
 CITED_BY_RATIONALE = "rationale"
 CITED_BY_USER = "user"
+CITED_BY_RESEARCH = "web_research"
 
 
 def _text_of(value: Any) -> str:
@@ -388,6 +392,26 @@ def build_reference_library(
     return assign_reference_keys(list(entries.values())), warnings
 
 
+def append_web_references(entries: list[dict[str, Any]], report: Any) -> list[dict[str, Any]]:
+    if not isinstance(report, dict):
+        return entries
+    seen = {entry.get("url") for entry in entries}
+    for page in report.get("sources") or []:
+        if not isinstance(page, dict) or page.get("kind") != "page" or not page.get("excerpt"):
+            continue
+        url = _http_url(page.get("url"))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        title = " ".join(str(page.get("title") or url).split())
+        accessed = str(page.get("accessed") or "")[:10]
+        entries.append({"card_id": None, "source": REFERENCE_SOURCE_WEB, "title": title,
+                        "url": url, "text": f"{title} [EB/OL]. {url}（访问日期 {accessed}）",
+                        "key": "web_" + hashlib.sha256(url.encode()).hexdigest()[:16],
+                        "verification": VERIFICATION_SOURCE_VERIFIED, "cited_by": [CITED_BY_RESEARCH]})
+    return entries
+
+
 def reference_inventory(
     prior_outputs: Mapping[str, Mapping[str, Any]], plan_id: Any
 ) -> list[dict[str, Any]]:
@@ -400,7 +424,7 @@ def reference_inventory(
     raw = planning.get("references")
     if not isinstance(raw, list):
         return []
-    wanted = {str(plan_id or ""), CITED_BY_RATIONALE, CITED_BY_USER}
+    wanted = {str(plan_id or ""), CITED_BY_RATIONALE, CITED_BY_USER, CITED_BY_RESEARCH}
     selected = [
         item for item in raw
         if isinstance(item, Mapping) and str(item.get("title") or "").strip()
@@ -412,7 +436,7 @@ def reference_inventory(
     seen: set[str] = set()
     for item in ordered:
         card_id = str(item.get("card_id") or "")
-        key = card_id or _normalize_title(item.get("title"))
+        key = card_id or (str(item.get("url")) if item.get("source") == REFERENCE_SOURCE_WEB else _normalize_title(item.get("title")))
         if key in seen:
             continue
         seen.add(key)
@@ -423,7 +447,7 @@ def reference_inventory(
             "title": str(item.get("title") or "").strip(),
             "text": str(item.get("text") or "").strip() or str(item.get("title") or "").strip(),
             "url": _http_url(item.get("url")),
-            "source": source if source in (REFERENCE_SOURCE_PLAN, REFERENCE_SOURCE_USER) else REFERENCE_SOURCE_PLAN,
+            "source": source if source in (REFERENCE_SOURCE_PLAN, REFERENCE_SOURCE_USER, REFERENCE_SOURCE_WEB) else REFERENCE_SOURCE_PLAN,
             "card_id": card_id or None,
             # refs/ 文件化：稳定 key（`\cite{key}`）与记录级验证状态；老运行没有就按同一规则补算
             "key": str(item.get("key") or "").strip() or None,
@@ -437,9 +461,9 @@ def reference_inventory(
 
 
 _VERIFICATIONS = (VERIFICATION_SOURCE_VERIFIED, VERIFICATION_TITLE_MATCHED, VERIFICATION_UNVERIFIED)
-_SOURCE_LABELS = {REFERENCE_SOURCE_PLAN: "方案引用的先例", REFERENCE_SOURCE_USER: "用户提供"}
+_SOURCE_LABELS = {REFERENCE_SOURCE_PLAN: "方案引用的先例", REFERENCE_SOURCE_USER: "用户提供", REFERENCE_SOURCE_WEB: "公开网页原文"}
 _VERIFICATION_LABELS = {
-    VERIFICATION_SOURCE_VERIFIED: "知识库来源可核",
+    VERIFICATION_SOURCE_VERIFIED: "来源可核",
     VERIFICATION_TITLE_MATCHED: "按标题匹配知识库",
     VERIFICATION_UNVERIFIED: "未验证",
 }
@@ -464,14 +488,14 @@ def render_reference_material(inventory: Sequence[Mapping[str, Any]]) -> str:
         lines.append(f"| [{item['number']}] | {item['text']} | {source} |")
     keyed = [item for item in inventory if item.get("key")]
     if keyed:
+        keys_and_status = []
+        for item in keyed:
+            status = _VERIFICATION_LABELS.get(str(item.get("verification")), "未验证")
+            if item.get("card_id") and item.get("verification") == VERIFICATION_SOURCE_VERIFIED:
+                status = "知识库来源可核"
+            keys_and_status.append(f"[{item['number']}] = {item['key']}（{status}）")
         lines.append("")
-        lines.append(
-            "引用 key（`\\cite{key}` 用）与验证状态："
-            + "；".join(
-                f"[{item['number']}] = {item['key']}（{_VERIFICATION_LABELS.get(str(item.get('verification')), '未验证')}）"
-                for item in keyed
-            )
-        )
+        lines.append("引用 key（`\\cite{key}` 用）与验证状态：" + "；".join(keys_and_status))
     return "\n".join(lines)
 
 

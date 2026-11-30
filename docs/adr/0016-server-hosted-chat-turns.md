@@ -43,6 +43,8 @@ DELETE /api/chat/scopes/{scope}             → {deleted}        删除该归属
 
 - 事件契约与 `/api/chat` 同形（`meta → delta*/reasoning* → done | error`），只多一个 `seq`；非直播中的轮请求 events 时服务端合成唯一一个终态事件（`done` / `done{stopped}` / `error GENERATION_STOPPED|GENERATION_INTERRUPTED|…`）。
 - 同一归属同时只允许一轮 `running`（409 `CHAT_TURN_IN_PROGRESS`）。`run_…` 归属校验运行归属权，`chat_…` 归属按用户隔离。
+- 首页保留发送时的“思考中…”和模型思考区原有的展开、收起交互。普通答复直接呈现正文。查阅材料、计算、读取知识卡片等实际操作以建模页同款执行行呈现，完成后补充用时和依据。影响结果的失败、任务状态变化和待确认动作对用户可见。
+- 接待判定、难度评分、选择工具、分析请求、装配上下文与生成完成等内部事件不占用聊天区。首页和任务页回放旧记录时使用同一可见性规则。每个 `meta.agent_trace` 快照携带截至当时的工具步骤，托管轮将快照存入 `trace`。关闭历史时，首页在当前页面显示步骤。
 - 页面侧（`integration/agent-chat.ts`）：有归属的对话一律走托管轮——`startChatTurn` 拿到轮 id 后再附着 `events`；`AbortSignal` 触发的是服务端 `stop`（暂停键真的停生成），而不是本页不看了；SSE 断线按 `after=seq` 重连，重连失败则拉一次轮视图补齐缺失正文。
 - 重进页面：控制器在首次渲染工作台**之前**拉齐 `GET /scopes/{run}/turns` 并广播 `omm:conversation-restore`，页面层按时间顺序重建全部轮，`running` 的那一轮在原位续接直播（半截正文/思考先上屏，随后接实时增量）。首页对话（`restoreHomeChat`）同理。
 - 没有归属的页面（演示态）仍走无状态 `POST /api/chat`，行为不变。

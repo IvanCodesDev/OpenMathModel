@@ -71,6 +71,7 @@ from omm_agent_skills import (
     gpu_hardware_note,
     load_default_registry,
 )
+from omm_agent_tools.web_research import PublicWeb
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -1285,6 +1286,8 @@ def _llm_wiring_impl(
         }.items()
     }
     extras: dict[str, Any] = {
+        "web_research": PublicWeb(runtime_settings().web_research_enabled,
+                                  runtime_settings().brave_search_api_key.get_secret_value()).research,
         "paper_user_requirements": [text for scope, text in user_notes if scope in (None, "PAPER_WRITING", "global")],
         # 节点内进度事件（论文分章管线逐章上报）与模型过程事件同路落 run.log
         "progress": _process_event,

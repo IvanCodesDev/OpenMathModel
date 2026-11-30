@@ -353,6 +353,8 @@ class ChatTurnHub:
                         break
                     if kind == "meta":
                         live.meta.update({k: v for k, v in event.items() if k != "type"})
+                        if "agent_trace" in event:
+                            live.trace = list(event["agent_trace"])
                     elif kind == "action":
                         self._record_action_locked(live, event)
                     elif kind == "reasoning":
@@ -564,17 +566,24 @@ class ChatTurnHub:
     def set_trace(
         self, session: Session, user_id: str, turn_id: str, trace: list[dict[str, Any]]
     ) -> Optional[dict[str, Any]]:
+        def merged(existing):
+            # Evidence belongs to the server reader. An older client may patch only its local actions.
+            observed = [r for r in existing or [] if r.get("title") == "查阅公开来源"]
+            actions = [{k: v for k, v in r.items() if k != "web_sources"} for r in trace
+                       if r.get("title") != "查阅公开来源"]
+            return observed + actions
+
         live = self.live_for(user_id, turn_id)
         if live is not None:
             with live.cond:
-                live.trace = list(trace)
+                live.trace = merged(live.trace)
                 live.updated_at = _utcnow()
             self._flush(live)
             return live.snapshot()
         row = session.get(ChatTurnRow, turn_id)
         if row is None or row.user_id != user_id:
             return None
-        row.trace = list(trace)
+        row.trace = merged(row.trace)
         row.updated_at = _utcnow()
         session.flush()
         return row_view(row)

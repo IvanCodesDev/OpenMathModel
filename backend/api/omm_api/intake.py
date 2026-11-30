@@ -298,7 +298,7 @@ _JSON_OBJECT = re.compile(r"\{[^{}]*\}", re.S)
 # ── 回应模板（确认页状态行、未配置接口时的首页回应） ─────────────────────────
 
 _GREETING_REPLY = (
-    "你好！我是 OpenMathModel 的数学建模智能体：可以聊建模问题、帮你看文件；"
+    "你好！我是 OpenMathModel 的对话智能体，可以协助写作、计算、解读文件和数学建模。"
     "把完整赛题（正文与数据附件）发给我，确认后即可启动从读题到论文的完整建模流程。"
 )
 _KNOWLEDGE_REPLY = "这是建模知识类问题，我直接在对话里回答，不会创建任务；需要正式建模时把完整赛题发给我即可。"
@@ -412,7 +412,9 @@ class _Signals:
     @property
     def about_modeling(self) -> bool:
         """问的是建模相关的事（问句只有这样才算知识问答，「今天天气怎么样」是闲聊）。"""
-        return self.knowledge or self.task_signal or self.problem_marker or self.domain != "none"
+        return self.task_signal or self.problem_marker or self.domain != "none" or any(
+            word in self.text.lower() for word in ("建模", "模型", "算法", "model")
+        )
 
 
 @dataclass(frozen=True)
@@ -712,7 +714,7 @@ def _reply_text(ctx: _Context, kind: str, speech_act: str) -> str:
                 "要在对话里解读这份文件，需要先在设置中心「自定义 API」添加模型接口；"
                 "如果它就是要解决的赛题，回复「开始建模」即可进入演示建模流程。"
             )
-        return f"你好！我是 OpenMathModel 的数学建模智能体。{_UNCONFIGURED_NOTE}"
+        return _UNCONFIGURED_NOTE
     if kind == "knowledge":
         return _KNOWLEDGE_REPLY
     if kind == "file_analysis":
@@ -862,7 +864,8 @@ def _judge_prompt(ctx: _Context, evidence: Sequence[IntakeAttachment]) -> str:
         "（「美赛和国赛有什么区别」「共享单车调度一般用什么模型」）。",
         "- file_analysis：针对上传的文件提问或让系统看看文件（「这张图是什么意思」「这个数据有什么特点」），"
         "没有要求据此建模。",
-        "- chat：寒暄、闲聊、感谢、情绪、与建模无关的话。",
+        "- chat：所有通用对话任务，包括写作、翻译、日常计算、查时间和寒暄；"
+        "要求完成这些任务也走 chat。",
         "execution：用户是否明确要求系统现在就开始做（「请建立模型求解」「帮我做」「开始吧」= true；"
         "只描述题目、提问、犹豫、讨论 = false）。",
         "continuation：这句话是否承接上文的题目或提议（「就用刚才的数据」「目标改成成本最小」"
@@ -1039,6 +1042,8 @@ def _decide_unconfigured(ctx: _Context) -> IntakeDecision:
         return _propose(
             ctx, goal=_merge_goal(ctx.pending.goal, ctx.text), continuation="continue", source="heuristic"
         )
+    if not (ctx.confirmed or signals.about_modeling or signals.attachment_ref or ctx.has_attachments):
+        return _reply(ctx, kind="chat", source="heuristic")
     continuation = "continue" if signals.continuation and ctx.history else "new"
     return _start(ctx, goal=_compose_goal(ctx, continuation), continuation=continuation, source="fallback")
 
@@ -1064,11 +1069,12 @@ def _decide_locally(ctx: _Context, attachments_visible: bool) -> Optional[Intake
     signals = ctx.signals
     if signals.bare_start:
         return None
-    if signals.long and signals.execution and not signals.knowledge:
+    explicit_modeling = signals.problem_marker or "建模" in ctx.text or "数学模型" in ctx.text
+    if signals.long and signals.execution and explicit_modeling and not signals.knowledge:
         # 粘贴的赛题（题面 + 「请建立模型 / 问题一」）：一步直达，不烧判定调用
         return _start(ctx, goal=ctx.text, source="heuristic")
     if signals.knowledge and not signals.execution and not signals.long and not ctx.has_attachments and ctx.pending is None:
-        return _reply(ctx, kind="knowledge", speech_act="ask", source="heuristic")
+        return _reply(ctx, kind=_asking_kind(ctx), speech_act="ask", source="heuristic")
     if ctx.has_attachments and not attachments_visible and not signals.long:
         # 附件内容不可见（纯图片 / 扫描件 / 关闭解析 / @ 引用赛题）：判定也看不到正文，按话语定
         material = signals.attachment_ref or signals.task_signal or signals.problem_marker
@@ -1093,6 +1099,8 @@ def _decide_without_judge(ctx: _Context) -> IntakeDecision:
     )
     if signals.asking and not signals.long:
         return _reply(ctx, kind=_asking_kind(ctx), speech_act="ask", source="fallback", confidence=0.5)
+    if not (signals.about_modeling or ctx.has_attachments or ctx.confirmed or ctx.pending):
+        return _reply(ctx, kind="chat", source="fallback", confidence=0.5)
     material = (
         signals.task_signal
         or signals.statement
@@ -1198,9 +1206,9 @@ def _decide_intake(
         if len(text) <= _TRIVIAL_GOAL_CHARS and not signals.task_signal and not signals.continuation:
             # 带赛题标识（「A题」「美赛」）或请求措辞（「帮我建模」）是想做题但没给题面 → 问题面；
             # 其余是寒暄，对着一句「在吗」索要赛题正文属答非所问
-            if signals.problem_marker or signals.request or signals.execution:
+            if signals.problem_marker or signals.about_modeling:
                 return _clarify(ctx, source="heuristic")
-            return _reply(ctx, kind="chat", speech_act="greet", source="heuristic")
+            return _reply(ctx, kind="chat", source="heuristic")
 
     # ③ 一句「开始」却没有上文也没有材料：题面无从谈起，不必出网
     if signals.bare_start and not history and not has_attachments:
@@ -1278,10 +1286,11 @@ def decide_intake(
 
 #: 首页对话的系统提示词：还没有任务，模型不得自称已经开始建模。
 HOME_CHAT_SYSTEM_PROMPT = (
-    "你是 OpenMathModel 的数学建模 Agent，正在首页与用户对话——这里还没有创建建模任务。"
-    "你可以回答建模知识、帮用户解读文件、讨论题目与思路；只有系统按用户的确认启动建模任务后，"
+    "你是 OpenMathModel 的对话 Agent，正在首页与用户对话。直接处理用户的当前目标，"
+    "包括日常问题、文字工作、资料解读和数学建模。需要工具时以本轮实际工具观测为依据。"
+    "只有系统按用户的确认启动建模任务后，"
     "才会创建项目并依次执行读题、数据准备、建模方案、实验、检验、论文六个阶段。"
-    "不得声称已经开始建模、已经创建任务或正在运行。默认使用中文，数学公式使用 LaTeX 行内写法。"
+    "不得声称已经开始建模、已经创建项目或正在运行建模流程。默认使用中文，数学公式使用 LaTeX 行内写法。"
 )
 
 _NO_ECHO = "这些要求是给你的内部约束，不是回复内容：不要提及、复述或解释它们。"
@@ -1331,9 +1340,11 @@ def home_prompt_block(
             "- 回复要求：根据随消息附上的文件内容回答；看不到文件内容时直接说明看不到。若文件像是一道赛题，"
             "回答后可以提一句：回复「开始建模」即可据此启动建模任务。"
         )
-    else:
+    elif speech_act == "greet":
         lines.append("- 结论：寒暄或闲聊，不启动建模任务。")
-        lines.append("- 回复要求：简短友好地回应；可以顺带一句：把完整赛题（正文与数据附件）发给我，确认后即可开始建模。")
+        lines.append("- 回复要求：简短友好地回应。")
+    else:
+        lines.append("- 回复要求：按用户的具体目标完成本轮请求。需要材料时指出缺哪一项。")
     lines.append(_NO_ECHO)
     return "\n".join(lines)
 

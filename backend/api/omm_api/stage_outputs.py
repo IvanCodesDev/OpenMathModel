@@ -1002,7 +1002,7 @@ _AUDIT_FINDING_KINDS = frozenset(
 #: 只用本次运行真实数据补画的图（figure_render 第二步）。
 _FIGURE_SOURCE_STAGES = frozenset({"DATA_PREPARATION", "EXPERIMENTING", "VALIDATING", "PAPER_WRITING"})
 #: 引用条目的来源（契约 enum）：方案引用的知识库先例 / 用户提供并匹配到知识库的资料。
-_REFERENCE_SOURCES = frozenset({"plan_citation", "user_reference"})
+_REFERENCE_SOURCES = frozenset({"plan_citation", "user_reference", "web_research"})
 #: 引用 key（`\cite{key}`）与记录级验证三态（契约 enum）。
 _REFERENCE_KEY = re.compile(r"^[a-z_][a-z0-9_]*$")
 _REFERENCE_VERIFICATIONS = frozenset({"source_verified", "title_matched", "unverified"})

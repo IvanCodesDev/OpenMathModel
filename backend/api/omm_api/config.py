@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from pydantic import SecretStr
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -19,6 +20,9 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    web_research_enabled: bool = True
+    brave_search_api_key: SecretStr = SecretStr("")
 
     # 数据库限定 PostgreSQL（2026-08-28 起）：默认连本地免安装实例
     # （tools/pg-dev.ps1，port 5433；Docker 底座为 5432，见 infra/docker/compose.dev.yaml）。

@@ -14,6 +14,7 @@ export type PaperReference = NonNullable<DocumentDraft["references"]>[number];
 export const REFERENCE_SOURCE_LABELS: Record<string, string> = {
   plan_citation: "方案引用的先例",
   user_reference: "用户提供",
+  web_research: "公开网页原文",
 };
 
 /** 只放行显式 http(s) 的出处链接，其余（含空值）→ null，页面不做成超链接。 */

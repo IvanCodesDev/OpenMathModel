@@ -27,6 +27,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..chat_turns import ChatTurnHub, sse_line, terminal_event_for
+from ..conversation_agent import prepare_reply
+from omm_agent_tools.web_research import PublicWeb, research_request
 from ..db import get_db
 from ..deps import AuthContext, get_auth_context
 from ..errors import ApiError
@@ -43,6 +45,7 @@ from ..llm import (
     stream_events,
     test_endpoint,
 )
+from ..models import User
 from ..privacy import privacy_settings_of
 from ..run_control import (
     JUDGE_HISTORY_TURNS,
@@ -332,6 +335,39 @@ def _usage_hooks(request: Request, user_id: str):
 # ── 无状态通道 ────────────────────────────────────────────────────────────
 
 
+def _home_steps(
+    request: Request, user_id: str, prepared: PreparedCall, chain: Optional[list[LlmEndpoint]],
+    intake: Optional[ChatIntakeModel], record_outcome: UsageHook, attachments: list[str], question: str,
+    *, web_only: bool = False, web_search: bool | None = None,
+) -> tuple[Iterator[dict[str, Any]], Callable[[], list[LlmEndpoint]]]:
+    """每次模型调用前重查预算；保留本轮选定的接口顺序。"""
+    original_chain = chain if chain is not None else prepared.gated.chain()
+    factory = request.app.state.db.session_factory
+
+    def allowed_chain() -> list[LlmEndpoint]:
+        with factory() as session:
+            user = session.get(User, user_id)
+            if user is None:
+                raise ApiError(401, "UNAUTHENTICATED", "请先登录")
+            allowed = enforce_budget(session, user, prepared.gated)
+        candidates = [endpoint for endpoint in original_chain if allowed.find(endpoint.id)]
+        if not candidates:
+            raise ApiError(429, "BUDGET_EXCEEDED", "本轮可用模型已达预算上限")
+        return candidates
+
+    def decide(messages: list[dict[str, str]]) -> str:
+        outcome = complete_with_fallback(
+            prepared.gated, messages, model=prepared.model, max_tokens=320, chain=allowed_chain()
+        )
+        record_outcome("route", outcome, None)
+        return outcome.text
+
+    settings = request.app.state.settings
+    web = PublicWeb(settings.web_research_enabled, settings.brave_search_api_key.get_secret_value())
+    return prepare_reply(prepared.messages, intake, decide, attachments, question=question,
+                         web=web, web_only=web_only, web_search=web_search), allowed_chain
+
+
 @chat_router.post("")
 def chat(
     body: ChatRequest,
@@ -342,13 +378,24 @@ def chat(
     prepared = _prepare_call(body, ctx, db, intake=body.intake)
     record_outcome, record_stream_done = _usage_hooks(request, ctx.user.id)
     chain, route_meta = _resolve_chain(prepared, record_outcome)
+    user_id = ctx.user.id
 
+    question = body.route_question or (body.messages[-1].content if not body.attachments and body.messages[-1].role == "user" else "")
+    use_tools = body.intake is not None or research_request(question, body.web_search) is not None
     if not prepared.use_stream:
+        agent_meta = {}
+        if use_tools:
+            steps, allowed_chain = _home_steps(request, user_id, prepared, chain, body.intake, record_outcome,
+                                              body.attachments, question, web_only=body.intake is None, web_search=body.web_search)
+            for step in steps:
+                agent_meta["agent_trace"] = step["agent_trace"]
+            chain = allowed_chain()
         outcome = complete_with_fallback(
             prepared.gated, prepared.messages, model=prepared.model, chain=chain, images=prepared.images
         )
         record_outcome("chat", outcome, route_meta.get("difficulty") if route_meta else None)
         return {
+            **agent_meta,
             "reply": outcome.text,
             "reasoning": outcome.reasoning,
             "model": outcome.model,
@@ -365,11 +412,22 @@ def chat(
 
     def sse() -> Iterator[str]:
         meta: dict = {}
+        reply_chain = chain
+        if use_tools:
+            steps, allowed_chain = _home_steps(request, user_id, prepared, chain, body.intake, record_outcome,
+                                              body.attachments, question, web_only=body.intake is None, web_search=body.web_search)
+            try:
+                for step in steps:
+                    yield sse_line(step)
+                reply_chain = allowed_chain()
+            except ApiError as exc:
+                yield sse_line({"type": "error", "code": exc.code, "message": exc.message})
+                return
         for event in stream_events(
             prepared.gated,
             prepared.messages,
             model=prepared.model,
-            chain=chain,
+            chain=reply_chain,
             extra_meta=extra_meta,
             images=prepared.images,
         ):
@@ -421,6 +479,10 @@ def start_chat_turn(
     # 接待结论只属于首页对话（ADR-0024）：任务页有自己的运行状态块
     intake = None if body.scope_id.startswith("run_") else body.intake
     prepared = _prepare_call(body, ctx, db, intake=intake)
+    home = body.scope_id.startswith("chat_")
+    if home and intake is None:
+        prepared.messages[0]["content"] = HOME_CHAT_SYSTEM_PROMPT
+    user_id = ctx.user.id
     record_outcome, record_stream_done = _usage_hooks(request, ctx.user.id)
 
     # 对话即控制面（ADR-0018 / ADR-0020）：任务归属的追问分两步经过运行控制——回复之前
@@ -468,6 +530,12 @@ def start_chat_turn(
                 if plan.prompt_block and prepared.messages and prepared.messages[0]["role"] == "system":
                     prepared.messages[0]["content"] = f"{prepared.messages[0]['content']}\n\n{plan.prompt_block}"
         chain, route_meta = _resolve_chain(prepared, record_outcome)
+        if home or (not body.opening and research_request(body.text, body.web_search)):
+            steps, allowed_chain = _home_steps(request, user_id, prepared, chain, intake, record_outcome,
+                                               body.attachments, body.text, web_only=not home,
+                                               web_search=False if body.opening else body.web_search)
+            yield from steps
+            chain = allowed_chain()
         yield from stream_events(
             prepared.gated,
             prepared.messages,
