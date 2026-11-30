@@ -106,6 +106,7 @@ class FileJobQueue:
             claimed_path = self.root / "claimed" / candidate.name
             try:
                 os.replace(candidate, claimed_path)  # exactly one winner
+                os.utime(claimed_path)  # fresh before any requeue_stale judges it
             except (FileNotFoundError, PermissionError):
                 continue  # someone else won this file; try the next
             job = JobEnvelope.from_dict(
@@ -126,6 +127,18 @@ class FileJobQueue:
             return job
         return None
 
+    def touch(self, job: JobEnvelope) -> bool:
+        """Refresh the claim of a job that is still being worked on.
+
+        ``requeue_stale`` judges claims by mtime, so a long job keeps its claim by
+        touching it; False once the claim is gone (completed, failed or requeued).
+        """
+        try:
+            os.utime(self.root / "claimed" / f"{job.job_id}.json")
+        except OSError:
+            return False
+        return True
+
     def complete(self, job: JobEnvelope) -> None:
         self._move(job, "claimed", "done")
 
@@ -142,7 +155,11 @@ class FileJobQueue:
         recovered = 0
         cutoff = time.time() - self.claim_ttl_s
         for path in (self.root / "claimed").glob("job_*.json"):
-            if path.stat().st_mtime < cutoff:
+            try:
+                stale = path.stat().st_mtime < cutoff
+            except OSError:  # raced away between glob and stat
+                continue
+            if stale:
                 try:
                     os.replace(path, self.root / "pending" / path.name)
                     recovered += 1

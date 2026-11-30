@@ -54,7 +54,7 @@ from omm_agent_core import (
     resolve_graph_mode,
     schedulers_for_mode,
 )
-from omm_agent_harness import SubagentSupervisor
+from omm_agent_harness import SandboxLimits, SubagentSupervisor, is_unlimited
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -69,10 +69,11 @@ from omm_agent_tools import (
     sandbox_workspace_specs,
     table_profile_spec,
 )
+from omm_agent_tools.runners import OUTPUT_LIMIT
 
 from .code_identity import StampingSink, process_code
 from .event_store import JsonlEventStore
-from .lease import RunLeaseStore
+from .lease import Lease, RunLeaseStore
 from .queue import FileJobQueue, JobEnvelope
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,14 @@ class WorkerConfig:
     claim_ttl_s: float = 300.0
     max_deliveries: int = 3
     step_budget_per_job: int = 32
-    python_timeout_s: float = 60.0
+    #: 单次沙盒运行时限（python_run 与 code_run 共用），None 不限时。worker 还没有取消探针：
+    #: 不限时或配额给 UNLIMITED 时，卡住的脚本、不收敛的沙盒阶段只能靠停掉 worker 进程结束。
+    python_timeout_s: float | None = 60.0
+    #: stdout / stderr 采集长度，None 不截断（API 缺省不截断）。
+    sandbox_output_limit: int | None = OUTPUT_LIMIT
+    #: 沙盒执行体配额覆盖（运行次数 / 波次 / 每波回合 / 观察长度），经 extras["sandbox_limits"]
+    #: 交给节点；None 时节点按 §4.7 设计数。
+    sandbox_limits: SandboxLimits | None = None
 
     @property
     def events_dir(self) -> Path:
@@ -105,6 +113,55 @@ class WorkerConfig:
     @property
     def workspaces_dir(self) -> Path:
         return self.root / "workspaces"
+
+
+class _JobHeartbeat:
+    """Keeps a running job's run lease and queue claim fresh until stopped.
+
+    Both are taken once per job, so a job that outlives ``lease_ttl_s`` or
+    ``claim_ttl_s`` would otherwise have its lease stolen or its claim requeued
+    while it is still advancing the run. Three beats per shortest TTL leave two
+    more chances after a failed renewal (e.g. a transient file lock on Windows).
+    """
+
+    def __init__(
+        self, leases: RunLeaseStore, lease: Lease, queue: FileJobQueue, job: JobEnvelope
+    ) -> None:
+        self._leases = leases
+        self._lease = lease
+        self._queue = queue
+        self._job = job
+        self._interval_s = max(min(leases.ttl_s, queue.claim_ttl_s) / 3, 0.1)
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(
+            target=self._beat, name=f"omm-heartbeat-{job.run_id}", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Returns only once no renewal is in flight, so a release cannot be undone."""
+        self._stopped.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    def _beat(self) -> None:
+        while not self._stopped.wait(self._interval_s):
+            try:
+                renewed = self._leases.renew(self._lease)
+            except OSError:
+                logger.warning("run %s 续租失败，下一拍重试", self._job.run_id, exc_info=True)
+                continue
+            if renewed is None:
+                logger.warning(
+                    "run %s 的租约在 job %s 运行期间丢失，可能已有别的执行者在推进它",
+                    self._job.run_id,
+                    self._job.job_id,
+                )
+                return
+            self._lease = renewed
+            self._queue.touch(self._job)
 
 
 class WorkerRuntime:
@@ -192,7 +249,9 @@ class WorkerRuntime:
         lease = self.leases.acquire(job.run_id, self.worker_id)
         if lease is None:
             return self.LEASE_BUSY
+        heartbeat = _JobHeartbeat(self.leases, lease, self.queue, job)
         try:
+            heartbeat.start()
             bundle = self._open_run(job.run_id)
             if bundle is None:
                 return self.UNKNOWN_RUN
@@ -203,6 +262,7 @@ class WorkerRuntime:
             )
             return outcome.status
         finally:
+            heartbeat.stop()
             self.leases.release(lease)
 
     # -- control actions --------------------------------------------------------
@@ -297,6 +357,9 @@ class WorkerRuntime:
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件；
         # 与 API 侧 open_engine 同构）
         services.extras["discard_workspace_files"] = workspace.discard
+        limits = self.config.sandbox_limits
+        if limits is not None:
+            services.extras["sandbox_limits"] = limits
 
         # 沙箱共用 run 的产物存储实例：实验代码创建的文件与节点发布的产物走同
         # 一条存储路径（与 API 侧把沙箱 store 指向其 ApiArtifactStore 同构）。
@@ -304,6 +367,7 @@ class WorkerRuntime:
             workspace,
             timeout_s=self.config.python_timeout_s,
             store=services.artifacts,
+            output_limit=self.config.sandbox_output_limit,
         )
         # 多语言统一入口（ADR-0021，与 API 侧同构）：同一执行核、同一产物存储；
         # env_probe 报它真正启用的语言，节点按任务卡语言取指纹。
@@ -311,6 +375,7 @@ class WorkerRuntime:
             workspace,
             timeout_s=self.config.python_timeout_s,
             store=services.artifacts,
+            output_limit=self.config.sandbox_output_limit,
         )
         registry = ToolRegistry()
         registry.register(sandbox.spec())
@@ -318,7 +383,14 @@ class WorkerRuntime:
         # 数据阶段工具（与 API 侧 _build_tool_invoker 保持同构）：table_profile
         # 确定性画像 + 工作区四件套（ws_list 是数据节点画像前置的入口）。
         registry.register(table_profile_spec(workspace))
-        for spec in sandbox_workspace_specs(workspace, code_run.probes):
+        # 观察不限长时 ws_read 一次读到文件末尾（与 API 侧 _build_tool_invoker 同口径）
+        observation = limits.max_observation_chars if limits is not None else None
+        read_window: dict[str, Any] = (
+            {"read_chars": None, "max_read_chars": None}
+            if observation is not None and is_unlimited(observation)
+            else {}
+        )
+        for spec in sandbox_workspace_specs(workspace, code_run.probes, **read_window):
             registry.register(spec)
         # 方案阶段工具（§10.3 切片二，与 API 侧 _build_tool_invoker 同构）：卡片知识库
         # 两个只读工具，三路提议人子代理在会话里自主检索、顺链读卡。

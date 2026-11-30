@@ -223,4 +223,6 @@ class PythonSandbox:
         if not isinstance(code, str) or not code.strip():
             return ToolResult(status="failed", error="'code' must be a non-empty string")
         timeout_s = capped_timeout(arguments.get("timeout_s"), self.timeout_s)
-        return self._runner.run(code, ctx, timeout_s)
+        return self._runner.run(
+            code, ctx, timeout_s, check_figure_layout=arguments.get("check_figure_layout", False)
+        )

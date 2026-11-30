@@ -153,7 +153,9 @@ class CodeRunSandbox:
             return ToolResult(status="failed", error=self._routing_error(language, raw_language))
 
         timeout_s = capped_timeout(arguments.get("timeout_s"), self.timeout_s)
-        result = runner.run(code, ctx, timeout_s)
+        result = runner.run(
+            code, ctx, timeout_s, check_figure_layout=arguments.get("check_figure_layout", False)
+        )
         output = dict(result.output)
         output["language"] = language
         return ToolResult(

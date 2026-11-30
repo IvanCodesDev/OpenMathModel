@@ -23,7 +23,7 @@ where = ["src"]
 include = ["omm_agent_tools*"]
 
 [tool.setuptools.package-data]
-omm_agent_tools = ["py.typed"]
+omm_agent_tools = ["py.typed", "figure_layout.R"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

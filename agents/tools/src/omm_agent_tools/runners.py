@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import hashlib
 import json
 import mimetypes
 import os
@@ -34,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,8 +90,11 @@ ENV_ALLOWLIST: tuple[str, ...] = (
 )
 
 OUTPUT_LIMIT = 32 * 1024
-MAX_ARTIFACTS = 16
+MAX_ARTIFACTS = 128
 MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+# Keep the previous worst-case byte budget (16 * 8 MiB), while allowing
+# many small result tables and nested validation receipts to be registered.
+MAX_TOTAL_ARTIFACT_BYTES = 128 * 1024 * 1024
 
 #: 版本 / 包探测的子进程预算：R 冷启动约 1 s，MATLAB 级别的运行时后续按需放宽。
 PROBE_TIMEOUT_S = 60.0
@@ -313,6 +318,12 @@ def runner_env(spec: LanguageSpec) -> dict[str, str]:
         if key in os.environ:
             env[key] = os.environ[key]
     env.update(spec.env_overrides)
+    # Windows R's UCRT rejects the POSIX name C.UTF-8 and silently parses UTF-8
+    # script literals in the C code page. Keep C sorting and a UTF-8 character set.
+    locale = (env.get("LC_ALL") or env.get("LANG", "")).lower()
+    if os.name == "nt" and spec.language == "r" and locale in {"c.utf-8", "c.utf8"}:
+        env.pop("LC_ALL", None)
+        env.update(LANG="C", LC_CTYPE=".UTF-8")
     return env
 
 
@@ -767,7 +778,8 @@ class SubprocessRunner:
         return self.resolve_executable() is not None
 
     def run(
-        self, code: str, ctx: ToolCallContext, timeout_s: float | None = None
+        self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
+        *, check_figure_layout: bool | str = False,
     ) -> ToolResult:
         """运行一段代码；输出 dict = exit_code / stdout / stderr / files[/ skipped_files]，
         另有本次新建 / 改写 / 删掉的工作区相对路径（created_files / modified_files /
@@ -789,13 +801,35 @@ class SubprocessRunner:
         scan_root = self._workspace.root
         before = _file_states(scan_root)
 
-        completed = run_process_tree(
-            self.spec.command(executable, str(script_path)),
-            cwd=str(scan_root),
-            env=runner_env(self.spec),
-            timeout_s=limit,
-            should_stop=self._should_stop,
-        )
+        check_layout = check_figure_layout in (True, "advisory") and self.language in {"python", "r"}
+        command = self.spec.command(executable, str(script_path))
+        env = runner_env(self.spec)
+        observations = [] if check_layout else None
+        with tempfile.TemporaryDirectory() if check_layout else contextlib.nullcontext() as scratch:
+            if scratch is not None and self.language == "python":
+                receipt = Path(scratch) / "layout.json"
+                command[-1:] = [str(Path(__file__).with_name("figure_layout.py")), str(script_path), str(receipt)]
+            elif scratch is not None and "--vanilla" in command:
+                # Preserve the real --file, commandArgs(), top-level execution and auto-print.
+                # The bundled profile replaces the user's entirely, including a project .Rprofile.
+                vanilla = command.index("--vanilla")
+                command[vanilla:vanilla + 1] = ["--no-environ", "--no-site-file", "--no-restore", "--no-save"]
+                env.update(
+                    R_PROFILE_USER=str(Path(__file__).with_name("figure_layout.R")),
+                    OMM_R_FIGURE_LAYOUT=scratch,
+                )
+            completed = run_process_tree(
+                command, cwd=str(scan_root), env=env,
+                timeout_s=limit, should_stop=self._should_stop,
+            )
+            if scratch is not None and not completed.timed_out and not completed.stopped:
+                if self.language == "r":
+                    from .figure_layout import read_r_layouts
+
+                    observations = read_r_layouts(Path(scratch))
+                elif receipt.is_file():
+                    with contextlib.suppress(OSError, ValueError):
+                        observations = json.loads(receipt.read_text(encoding="utf-8"))
         after = _file_states(scan_root)
         written = _written_paths(scan_root, before, after)
         streams = {
@@ -818,7 +852,8 @@ class SubprocessRunner:
                 output={**streams, **written},
             )
 
-        artifacts, skipped = self._collect_artifacts(before, after, ctx)
+        artifacts, skipped, layouts = self._collect_artifacts(before, after, ctx, observations)
+        layout_errors = [row for row in layouts if row["status"] in {"overlap", "clipped"}]
         output: dict[str, Any] = {
             "exit_code": completed.returncode,
             **streams,
@@ -827,6 +862,9 @@ class SubprocessRunner:
         }
         if skipped:
             output["skipped_files"] = skipped
+            output["artifact_capture_complete"] = False
+        if layouts:
+            output["figure_layout"] = layouts
 
         if completed.returncode != 0:
             return ToolResult(
@@ -835,6 +873,44 @@ class SubprocessRunner:
                 output=output,
                 artifacts=tuple(artifacts),
             )
+        if skipped:
+            return ToolResult(
+                status="failed",
+                error="运行已结束，但产物采集不完整：" + "；".join(skipped)
+                      + "。请整理输出或拆分文件后重新登记，不能将缺失的产物视为已交付。",
+                output=output,
+                artifacts=tuple(artifacts),
+            )
+        if layout_errors:
+            details = []
+            edges = {"left": "左边", "bottom": "底边", "right": "右边", "top": "顶边"}
+            guide_names = {"tick.x": "横轴刻度", "tick.y": "纵轴刻度", "tick.z": "Z 轴刻度",
+                           "legend": "图例文字", "legend.key": "图例符号", "legend.frame": "图例背景",
+                           "panel": "子图背景", "title": "标题",
+                           "axis.x": "横轴名称", "axis.y": "纵轴名称", "axis.z": "Z 轴名称"}
+            for row in layout_errors:
+                if row.get("overlaps"):
+                    pair = row["overlaps"][0]
+                    details.append(f"图件标题重叠：{row['path']}「{pair['first_text']}」与「{pair['second_text']}」"
+                                   f"垂直相交 {pair['height_pt']} pt")
+                for label in row.get("clipped_labels", ()):
+                    outside = "、".join(f"{edges[k]} {v} pt" for k, v in label["outside_pt"].items())
+                    details.append(f"坐标轴标签被裁切：{row['path']} 的 {label['axis'].upper()} 轴"
+                                   f"「{label['text']}」超出{outside}")
+                for label in row.get("clipped_guides", ()):
+                    outside = "、".join(f"{edges[k]} {v} pt" for k, v in label["outside_pt"].items())
+                    details.append(f"{row['path']} 的{guide_names[label['kind']]}「{label['text']}」"
+                                   f"被裁切，超出{outside}")
+                for pair in row.get("guide_overlaps", ()):
+                    a, b = pair["first"], pair["second"]
+                    details.append(f"{row['path']} 的{guide_names[a['kind']]}「{a['text']}」与"
+                                   f"{guide_names[b['kind']]}「{b['text']}」重叠")
+            grouped = [text if count == 1 else f"{text}（{count} 处）" for text, count in Counter(details).items()]
+            issue = "。".join(grouped) + "。请保留面板标题、轴标签、单位、分类刻度、图例系列和原有统计量，调整边距、图幅、刻度排布或图例位置后重新导出。"
+            if check_figure_layout == "advisory":
+                output["figure_layout_warning"] = issue
+            else:
+                return ToolResult(status="failed", error=issue, output=output, artifacts=tuple(artifacts))
         return ToolResult(status="succeeded", output=output, artifacts=tuple(artifacts))
 
     def _collect_artifacts(
@@ -842,10 +918,34 @@ class SubprocessRunner:
         before: dict[Path, tuple[int, int]],
         after: dict[Path, tuple[int, int]],
         ctx: ToolCallContext,
-    ) -> tuple[list[ArtifactRef], list[str]]:
+        observations: list[dict[str, Any]] | None,
+    ) -> tuple[list[ArtifactRef], list[str], list[dict[str, Any]]]:
         artifacts: list[ArtifactRef] = []
         skipped: list[str] = []
+        layouts: list[dict[str, Any]] = []
+        # Different devices or grob names can yield identical image bytes. A less
+        # informative observation must not erase an established title collision.
+        rank = {"checked": 1, "clipped": 2, "overlap": 3}
+        direct = {}
+        ambiguous_clipping = set()
+        title_collisions = {}
+        by_digest: dict[str, dict[str, Any]] = {}
+        for row in observations or ():
+            digest = row.get("sha256")
+            if not digest:
+                continue
+            previous = by_digest.get(digest)
+            if previous is not None and any(row.get(key, []) != previous.get(key, [])
+                    for key in ("clipped_labels", "clipped_guides", "guide_overlaps")):
+                ambiguous_clipping.add(digest)
+            if row.get("overlaps"):
+                title_collisions[digest] = row
+            direct[row["path"], digest] = row
+            if previous is None or rank.get(row["status"], 0) > rank.get(previous["status"], 0):
+                by_digest[digest] = row
+        observed_paths = {r["path"] for r in observations or ()}
         changed = sorted(path for path, state in after.items() if before.get(path) != state)
+        captured_bytes = 0
         for path in changed:
             if len(artifacts) >= MAX_ARTIFACTS:
                 skipped.append(f"{path.name} (artifact limit {MAX_ARTIFACTS})")
@@ -854,18 +954,45 @@ class SubprocessRunner:
             if size > MAX_ARTIFACT_BYTES:
                 skipped.append(f"{path.name} ({size} bytes over limit)")
                 continue
+            if captured_bytes + size > MAX_TOTAL_ARTIFACT_BYTES:
+                skipped.append(f"{path.name} (total artifact bytes over limit {MAX_TOTAL_ARTIFACT_BYTES})")
+                continue
+            content = path.read_bytes()
+            if observations is not None:
+                relative = path.relative_to(self._workspace.root).as_posix()
+                digest = hashlib.sha256(content).hexdigest() if by_digest else None
+                strongest = by_digest.get(digest)
+                authored = direct.get((relative, digest))
+                # An off-page label can leave exactly the same bytes as an
+                # intentionally unlabelled figure. Respect the actual export.
+                row = authored or strongest
+                if authored is None and digest in ambiguous_clipping:
+                    row = {"status": "unverified", "sha256": digest}
+                collision = title_collisions.get(digest)
+                if collision and not row.get("overlaps"):
+                    title_fields = ("status", "title_count", "minimum_vertical_gap_pt", "overlaps")
+                    row = {**row, **{key: collision[key] for key in title_fields}}
+                    if "title_labels" in collision:
+                        row["title_labels"] = collision["title_labels"]
+                if row is not None:
+                    layouts.append({**row, "path": relative})
+                    if row["status"] in {"overlap", "clipped"}:
+                        continue
+                elif relative in observed_paths or artifact_kind(path.name) == "figure":
+                    layouts.append({"path": relative, "status": "unverified"})
             media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             artifacts.append(
                 self._store.put(
                     run_id=self._workspace.run_id,
                     kind=artifact_kind(path.name),
                     name=path.name,
-                    content=path.read_bytes(),
+                    content=content,
                     media_type=media_type,
                     producer_step=ctx.step_id,
                 )
             )
-        return artifacts, skipped
+            captured_bytes += len(content)
+        return artifacts, skipped, layouts
 
 
 def describe_available(runners: Sequence[SubprocessRunner]) -> str:

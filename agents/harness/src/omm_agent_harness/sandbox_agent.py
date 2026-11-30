@@ -170,6 +170,8 @@ class SandboxTask:
     run_tool: str = PYTHON_TOOL_NAME
 
     repair_gaps: Callable[[SandboxEvidence], frozenset[str]] | None = None
+    #: A complete experiment or validation program must emit its own publishable results.
+    adopt_only_final_outputs: bool = False
 
     def __post_init__(self) -> None:
         if self.run_tool not in RUN_TOOL_NAMES:
@@ -600,7 +602,11 @@ def _assemble_wave_prompt(
     sections = [
         Section(name="system", content=task.system_prompt),
         Section(name="task_frame", heading="任务目标", content=task.goal),
-        Section(name="task_frame_brief", heading="任务说明", content=task.task_brief),
+        Section(name="task_frame_brief", heading="任务说明", content=task.task_brief + (
+            "\n最终采用的完整脚本须在同一次运行中写出要交付的全部结果表与图件，并打印对应指标。"
+            "修复后请从原始输入重新生成这些文件。保留工作区里的历史文件，系统按本次运行的产物回执识别当前版本。"
+            if task.adopt_only_final_outputs else ""
+        )),
         Section(
             name="seeds",
             heading="随机种子（必须显式使用）",
@@ -1051,12 +1057,25 @@ def run_sandbox_task(
     if publish_code is not None and tracker.last_code:
         final_code_artifact = publish_code(tracker.last_code)
 
-    # 改写过的文件每次运行都会再报一版：取最后一次运行的那份（工作区里就是它）
+    # Keep history for audit, and separately name the current versions. Deleted
+    # leftovers remain historical artifacts but cannot become adopted evidence.
+    entries = tracker._timeline
+    if task.adopt_only_final_outputs:
+        entries = [_run_writes(tracker.last_result)] if passed and tracker.last_result is not None else []
+    adopted_refs = {}
+    for entry in entries:
+        seen = set()
+        for ref in entry.artifacts:
+            key = (ref.kind, _basename(ref.uri))
+            if ref.artifact_id in tracker.artifact_names and key not in seen:
+                adopted_refs[key] = ref
+                seen.add(key)
+    adopted_ids = [ref.artifact_id for ref in adopted_refs.values()]
     metrics_source = next(
         (
-            artifact_id
-            for artifact_id, name in reversed(tracker.artifact_names.items())
-            if name == "metrics.json"
+            ref.artifact_id
+            for ref in reversed(list(adopted_refs.values()))
+            if _basename(ref.uri) == "metrics.json"
         ),
         None,
     )
@@ -1066,6 +1085,7 @@ def run_sandbox_task(
         "attempts": waves,
         "final_code_artifact": final_code_artifact,
         "produced_artifacts": list(dict.fromkeys(tracker.artifact_ids)),
+        "adopted_artifacts": adopted_ids,
         "metrics_source_artifact": metrics_source,
         "assertions": assertion_results,
         "seeds": dict(task.seeds),
