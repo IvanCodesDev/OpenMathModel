@@ -19,7 +19,8 @@
  */
 
 import { collectConversationAttachments } from "../attachments/conversation-context";
-import { renderWebSources } from "./stream-item";
+import type { DeviceSnapshot } from "../device-tools/runtime";
+import { showConversationTrace } from "./stream-item";
 import type { AttachmentStore } from "../attachments/store";
 import { fetchMe } from "../auth/api";
 import { openAuthDialog } from "../auth/auth-dialog";
@@ -31,7 +32,7 @@ import {
   newChatSessionId,
   touchChatSession,
 } from "../tasks/chat-sessions";
-import { loadConversationLog, visibleReplyTrace, type ConversationLogEntry, type ConversationTraceRow } from "../tasks/conversation-log";
+import { loadConversationLog, type ConversationLogEntry } from "../tasks/conversation-log";
 import { decorateCodeBlocks } from "../text/code-blocks";
 import { renderMarkdown } from "../text/markdown";
 import { typesetMath } from "../text/math-typeset";
@@ -56,7 +57,6 @@ import {
 import type { TaskIntakePendingTask, TaskIntakeResult, TaskIntakeTurn } from "./modeling-workspace-api";
 import { hydrateRecentTasks } from "./recent-tasks";
 import { mountReplyActions } from "./reply-actions";
-import { attachRowDetail, createStreamItem, formatElapsed } from "./stream-item";
 
 const AGENT_ID_HTML =
   '<img class="project-logo assistant-logo" src="/assets/OpenMathModel_IP_Crop.png" alt="" aria-hidden="true"><span>Agent</span>';
@@ -147,49 +147,6 @@ function appendAssistantBlock(thread: HTMLElement): HTMLElement {
   return block;
 }
 
-/** 同一执行行从开始到落定就地更新；刷新时从服务端的同一份快照还原。 */
-function showTrace(block: HTMLElement, rows: ConversationTraceRow[] | undefined): void {
-  if (!rows) return;
-  const visible = visibleReplyTrace(rows);
-  let trace = block.querySelector<HTMLElement>(".reply-trace");
-  if (!visible.length) {
-    trace?.remove();
-    return;
-  }
-  if (!trace) {
-    trace = document.createElement("div");
-    trace.className = "agent-stream reply-trace";
-    block.querySelector(".assistant-id")?.after(trace);
-  }
-  while (trace.children.length > visible.length) trace.lastElementChild!.remove();
-  visible.forEach((row, index) => {
-    const title = [t(row.title), row.suffix].filter(Boolean).join(" · ");
-    let item = trace.querySelector<HTMLElement>(`:scope > :nth-child(${index + 1})`);
-    if (!item || item.dataset.sourceTitle !== row.title) {
-      const next = createStreamItem(row.icon, title, row.title.endsWith("失败") ? "待处理" : row.icon === "calculator" ? "执行" : "查证");
-      next.dataset.sourceTitle = row.title;
-      if (item) item.replaceWith(next);
-      else trace.append(next);
-      item = next;
-    }
-    const label = item.querySelector<HTMLElement>(".stream-title")!;
-    if (label.textContent !== title) label.textContent = title;
-    const elapsed = item.querySelector("time")!;
-    elapsed.textContent = typeof row.elapsed_ms === "number" ? formatElapsed(row.elapsed_ms) : (row.elapsed ?? "");
-    if (row.detail) {
-      const pre = item.querySelector("pre") ?? attachRowDetail(item);
-      if (pre.textContent !== row.detail) pre.textContent = row.detail;
-    }
-    renderWebSources(item, row.web_sources);
-    const existingNote = item.querySelector<HTMLElement>(".stream-narration");
-    if (row.narration && row.narration !== row.detail) {
-      const paragraph = existingNote ?? document.createElement("p");
-      paragraph.className = "stream-narration";
-      paragraph.textContent = t(row.narration);
-      if (!existingNote) item.append(paragraph);
-    } else existingNote?.remove();
-  });
-}
 
 /**
  * 思考过程折叠块：与执行页 createThinkingBlock 同构（同类名、同交互）。
@@ -354,7 +311,7 @@ export function resetHomeChat(): void {
 /** 重建一条已定格的回复（本机旧记录与服务端已结束的轮同一形态）。 */
 function appendSettledReply(thread: HTMLElement, entry: ConversationLogEntry): void {
   const block = appendAssistantBlock(thread);
-  showTrace(block, entry.trace);
+  showConversationTrace(block, entry.trace);
   const copy = block.querySelector<HTMLElement>(".analysis-copy")!;
   // 思考过程随记录一起回来：正文上方重建折叠的「已思考」回看盒
   if (entry.reasoning) block.insertBefore(createRestoredThinkingBlock(entry.reasoning), copy);
@@ -495,6 +452,7 @@ export function beginHomeChatTurn(
 }
 
 export interface HomeChatTurnOptions {
+  device?: DeviceSnapshot;
   webSearch?: boolean;
   /** @ 引用资料的上下文块（composerReferenceBlock）：只进请求正文，不进气泡。 */
   referenceContext?: string;
@@ -544,7 +502,7 @@ async function presentReply(
           url.searchParams.set("chat", turn.scope_id);
           window.history.replaceState(window.history.state, "", url);
         },
-        onMeta: meta => showTrace(block, meta.agent_trace),
+        onMeta: meta => showConversationTrace(block, meta.agent_trace),
         onReasoning: (_delta, full) => {
           // 思考流入场也跟随滚动（与执行页同节奏）：用户已在底部才吸底，翻上去回看不打扰
           const stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 140;
@@ -639,6 +597,7 @@ export async function runHomeChatTurn(
     if (!pending) return false;
   }
   const { thread, block } = pending;
+  if (options.device) pendingTask = null;
   rememberTurn("user", text);
   if (options.localReply !== undefined) {
     root.querySelector(".composer")?.removeAttribute("data-awaiting-reply");
@@ -661,6 +620,7 @@ export async function runHomeChatTurn(
       ...(attachmentNames.length ? { attachmentNames } : {}),
       ...(options.intake ? { intake: options.intake } : {}),
       webSearch: options.webSearch,
+      device: options.device,
       signal,
     },
   ));

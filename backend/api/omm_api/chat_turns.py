@@ -33,6 +33,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from .client_actions import ClientActionSession
 from .db import Database
 from .errors import ApiError
 from .ids import new_id
@@ -82,6 +83,7 @@ class LiveTurn:
         opening: bool,
         attachments: list[str],
         persist: bool,
+        client_actions: ClientActionSession | None = None,
     ) -> None:
         self.id = turn_id
         self.user_id = user_id
@@ -90,6 +92,7 @@ class LiveTurn:
         self.opening = opening
         self.attachments = list(attachments)
         self.persist = persist
+        self.client_actions = client_actions
         self.status = RUNNING
         self.reply = ""
         self.reasoning = ""
@@ -127,6 +130,8 @@ class LiveTurn:
         if self.status != RUNNING:
             return False
         self.status = status
+        if self.client_actions is not None:
+            self.client_actions.close()
         self.error = error
         self.ended_at = _utcnow()
         self.retired_at = time.monotonic()
@@ -285,6 +290,7 @@ class ChatTurnHub:
         attachments: list[str],
         persist: bool,
         producer: EventProducer,
+        client_actions: ClientActionSession | None = None,
         on_done: Optional[DoneHook] = None,
         before_finish: Optional[BeforeFinishHook] = None,
     ) -> dict[str, Any]:
@@ -296,6 +302,7 @@ class ChatTurnHub:
             opening=opening,
             attachments=attachments,
             persist=persist,
+            client_actions=client_actions,
         )
         if persist:
             with self._db.session_factory() as session:
@@ -378,7 +385,8 @@ class ChatTurnHub:
         except Exception as error:  # noqa: BLE001 - 任何异常都要定格成终态，观众不能永远等
             code = error.code if isinstance(error, ApiError) else "LLM_REQUEST_FAILED"
             message = error.message if isinstance(error, ApiError) else f"回复生成失败：{error}"
-            logger.exception("chat turn %s 生成线程异常", live.id)
+            if code != "GENERATION_STOPPED":
+                logger.exception("chat turn %s 生成线程异常", live.id)
             terminal = {"type": "error", "code": code, "message": message}
         finally:
             if iterator is not None and hasattr(iterator, "close"):

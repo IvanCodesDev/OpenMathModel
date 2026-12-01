@@ -1,5 +1,7 @@
 // @ts-nocheck
 import type { ScreenId } from "../types/screens";
+import { openAttachmentMenu } from "../device-tools/composer";
+import { snapshotTools } from "../device-tools/runtime";
 import { bindPaperFilterWheels } from "../integration/paper-filter-wheels";
 import type { KnowledgeLibrary } from "../types/knowledge-library";
 import { methodCategories, methodLibrary } from "../data/method-library";
@@ -37,7 +39,7 @@ import {
   restorePendingTaskReferences,
 } from "../integration/composer-references";
 import { loadConversationLog, visibleReplyTrace } from "../tasks/conversation-log";
-import { showWebTrace } from "../integration/stream-item";
+import { showConversationTrace, showWebTrace } from "../integration/stream-item";
 import { PAPER_EXPORT_CHOICES, exportPaper as exportPaperDocument } from "../integration/paper-export";
 import {
   endpointHost,
@@ -3188,7 +3190,8 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     if (entry.reasoning) {
       replyBlock.insertBefore(createRestoredThinkingBlock(entry.reasoning), $(".analysis-copy", replyBlock));
     }
-    traceRows.forEach(row => row.title === "查阅公开来源"
+    if (traceRows.some(row => row.icon === "wrench")) showConversationTrace(replyBlock, entry.trace);
+    else traceRows.forEach(row => row.title === "查阅公开来源"
       ? showWebTrace($(".reply-trace", replyBlock), row)
       : appendReplyTraceRow(replyBlock, {
       icon: row.icon,
@@ -3365,6 +3368,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       </div>`);
     scroll.scrollTo({ top: scroll.scrollHeight, behavior: "smooth" });
     void streamAssistantReply(text, replyId, scroll, {
+      device: snapshotTools(composer),
       attachments: store, webSearch: !!composer?.querySelector("[data-web-search]:checked"),
     });
   }
@@ -3577,9 +3581,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       tailRows,
       handlers: {
         onMeta: meta => {
-          const row = meta.agent_trace?.find(entry => entry.title === "查阅公开来源");
-          const host = $(".reply-trace", replyBlock);
-          if (host && row) showWebTrace(host, row);
+          if (meta.agent_trace?.length) showConversationTrace(replyBlock, meta.agent_trace);
         },
         // 行⓪'：服务端在**回复结束后**执行 / 提议的运行控制动作（ADR-0018 / ADR-0020）——
         // 「继续」重试了阶段、「用方案 B」选了选项。回复说完才发生，追加在轨迹末尾，
@@ -3627,7 +3629,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         `<p class="muted reply-interrupted">${t("已暂停生成，以上为暂停前已生成的部分。")}</p>`,
       );
     }
-    traceLog.push(...(meta.agent_trace ?? []).filter(row => row.title === "查阅公开来源"), ...tailRows);
+    traceLog.push(...(meta.agent_trace ?? []), ...tailRows);
   }
 
   /** 回复失败态的统一收口：暂停安静收尾；不可用且允许移除则整块消失；否则如实说明。
@@ -3745,6 +3747,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         onTurnStarted: turn => { turnId = turn.id; },
       }, {
         attachmentContext: contextBlocks,
+        device: options.device,
         openingAnalysis: options.opening === true,
         webSearch: options.webSearch === true,
         attachmentNames: [...attachmentNames, ...references.map(reference => `@${reference.title}`)],
@@ -4504,7 +4507,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       if (action === "export-paper") popupMenu(target, [...PAPER_EXPORT_CHOICES], exportPaper);
       if (action === "source-detail") quotePaperSourceToComposer(target);
       if (action === "fake-close") toast("这是演示界面，窗口保持打开");
-      if (action === "attach") target.closest(".composer")?.querySelector(".file-input")?.click();
+      if (action === "attach") openAttachmentMenu(target, popupMenu, modal, toast);
       if (action === "reference") {
         popupMenu(target, ["赛题库", "优秀论文", "方法库"], choice => {
           void openReferencePicker(choice, target.closest(".composer"));

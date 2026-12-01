@@ -1,4 +1,5 @@
 import type { CreateProjectInput, CreateTaskRunInput, ProjectMode } from "@openmathmodel/contracts";
+import { snapshotTools, type DeviceSnapshot } from "../device-tools/runtime";
 import { attachmentsWithin } from "../attachments/composer-attachments";
 import { toDraftAttachments, uploadStateOf } from "../attachments/draft";
 import { describeFormat } from "../attachments/formats";
@@ -148,12 +149,13 @@ type SubmitOutcome =
   | { status: "created"; url: string }
   | { status: "auth-required" }
   /** 接待判定没有路由到 start（提议 / 追问 / 直接回答）：原地回应，不建项目。 */
-  | { status: "guidance"; intake: TaskIntakeResult };
+  | { status: "guidance"; intake?: TaskIntakeResult };
 
 /** 接待判定要看的首页对话状态：最近几轮原话 + 上一轮待确认的提议。 */
 type IntakeContext = () => { history: TaskIntakeTurn[]; pending_task?: TaskIntakePendingTask };
 
 interface SubmitOptions {
+  device?: DeviceSnapshot;
   signal: AbortSignal;
   /** 首页输入框的附件集合；确认页只有草稿元数据时为空 */
   attachments?: AttachmentStore;
@@ -180,6 +182,7 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
   // 401，错误路径统一 invalidateMe + 重新登录，不会漏掉。
   const me = await fetchMe();
   if (!me) return { status: "auth-required" };
+  if (options.device) return { status: "guidance" };
 
   // 接待判定（ADR-0024，轮次理解 → 路由守卫）：只有 route=start 才建任务；拿不准先在
   // 首页对话里提议、下一句确认才启动，缺题面先问，寒暄 / 问知识 / 问文件直接回答。判定
@@ -335,7 +338,7 @@ interface TaskSubmitterOptions {
   setBusy: (busy: boolean) => void;
   isDisposed: () => boolean;
   /** 接待判定没有路由到 start 时的处理；缺省把模板回应显示在状态行（确认页）。首页转对话。 */
-  onGuidance?: (intake: TaskIntakeResult, sentText: string, webSearch: boolean) => void;
+  onGuidance?: (intake: TaskIntakeResult | undefined, sentText: string, webSearch: boolean, device?: DeviceSnapshot) => void;
   /**
    * 首页的对话优先体感：点发送的瞬间先把消息落到对话区（`begin`），接待判定在后台
    * 静默进行；判定不放行时回复写进同一个占位，放行则过场遮罩接管；需要登录或出错
@@ -369,6 +372,7 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
     clearStatus(root);
     const sentText = draft.description;
     const webSearch = draft.web_search === true;
+    const device = options.onGuidance ? snapshotTools(root.querySelector(".composer")) : undefined;
     options.optimistic?.begin(sentText);
     // 过场遮罩：接待判定放行、第一个阶段真实开始时才出现（闲聊/缺题面转
     // 首页对话的路径永远看不到它）；每次提交一个实例，失败即淡出。
@@ -376,6 +380,7 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
     const hasAttachments = (options.attachments?.list().length ?? 0) > 0
       || draft.attachments.length > 0;
     void submitDraft(draft, {
+      device,
       signal: options.signal,
       attachments: options.attachments,
       intakeContext: options.intakeContext,
@@ -407,8 +412,8 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
         root.dataset.taskStartState = "guidance";
         if (options.onGuidance) {
           clearStatus(root);
-          options.onGuidance(outcome.intake, sentText, webSearch);
-        } else {
+          options.onGuidance(outcome.intake, sentText, webSearch, device);
+        } else if (outcome.intake) {
           renderStatus(root, outcome.intake.reply);
         }
         return;
@@ -531,7 +536,7 @@ function mountNewTask(root: HTMLElement): () => void {
     // @ 引用的资料与托盘里还没注入过的附件正文随本轮消息送给模型（与执行页同语义：发送
     // 成功后清空引用，失败保留以便重试；附件留在托盘作后续任务材料）。提议之后的下一句
     // 「开始」由接待判定直接启动任务。
-    onGuidance: (intake, sentText, webSearch) => {
+    onGuidance: (intake, sentText, webSearch, device) => {
       // 输入框在发送瞬间就腾出来了，这里不再碰它——用户可能已经在敲下一句；
       // 只把草稿按输入框现状重写（这句已是对话消息，不再是待办题面）。
       persistCurrent();
@@ -545,14 +550,15 @@ function mountNewTask(root: HTMLElement): () => void {
       const pending = pendingTurn;
       pendingTurn = null;
       void runHomeChatTurn(root, sentText, {
+        device,
         webSearch,
         pending,
         referenceContext: composerReferenceBlock(),
         referenceTitles: references.map(reference => reference.title),
-        intake: rememberIntake(intake),
+        ...(intake ? { intake: rememberIntake(intake) } : {}),
         ...(attachments ? { attachments } : {}),
         // 未配置模型接口：首页没有对话模型，接待的模板回应就是这一轮的回复
-        ...(intake.chat_ready === false ? { localReply: intake.reply } : {}),
+        ...(intake?.chat_ready === false ? { localReply: intake.reply } : {}),
       }).then(delivered => {
         if (delivered && references.length > 0) clearComposerReferences();
       });

@@ -18,9 +18,12 @@ import type { ChatImagePayload } from "../attachments/image-passthrough";
 import { collectTaskAttachmentContext, resetTaskAttachmentContext } from "../attachments/task-attachment-context";
 import { loadConversationLog, visibleReplyTrace, type ConversationLogEntry } from "../tasks/conversation-log";
 import { currentChatMode } from "./chat-mode";
+import type { DeviceSnapshot } from "../device-tools/runtime";
+import { newChatSessionId } from "../tasks/chat-sessions";
 import {
   ChatError,
   errorFromResponse,
+  executeDeviceCall,
   fetchChatTurn,
   listChatTurns,
   parseSseChunk,
@@ -274,6 +277,7 @@ function routeExtras(routing: { route?: string }, text: string): Record<string, 
 }
 
 export interface ChatTurnOptions {
+  device?: DeviceSnapshot;
   webSearch?: boolean;
   /** 随消息发送的附件上下文块（ADR-0010 批次三）；只进请求内容，不进气泡展示。 */
   attachmentContext?: string;
@@ -354,8 +358,9 @@ export async function sendConversationTurn(
 
   let outcome: StreamOutcome;
   try {
-    outcome = turnScope
-      ? await runHostedTurn(turnScope, text, options, body, handlers)
+    outcome = turnScope || options.device
+      ? await runHostedTurn(turnScope ?? newChatSessionId(), text, options,
+        turnScope ? body : { ...body, transient: true }, handlers)
       : await runStatelessTurn(body, handlers, options.signal);
   } catch (error) {
     rollbackUserTurn();
@@ -409,9 +414,12 @@ async function runHostedTurn(
     text,
     opening: options.openingAnalysis === true,
     attachments: options.attachmentNames ?? [],
+    ...(options.device && !options.openingAnalysis ? { client_tools: options.device.manifest } : {}),
   });
   handlers.onTurnStarted?.(turn);
-  return followTurn(turn, handlers, options.signal);
+  // A fast producer may have already published a call before POST returns its snapshot.
+  const origin = options.device && turn.status === "running" ? { ...turn, reply: "", reasoning: "", meta: {}, last_seq: 0 } : turn;
+  return followTurn(origin, handlers, options.signal, options.device);
 }
 
 /**
@@ -532,7 +540,7 @@ const FOLLOW_MAX_ATTEMPTS = 5;
 /** stop 发出后服务端应立刻收尾；超过这个时长仍没收到终态就放弃观看，按已收到的部分定格。 */
 const STOP_GRACE_MS = 3000;
 
-async function followTurn(turn: ChatTurnView, handlers: ChatHandlers, signal?: AbortSignal): Promise<StreamOutcome> {
+async function followTurn(turn: ChatTurnView, handlers: ChatHandlers, signal?: AbortSignal, device?: DeviceSnapshot): Promise<StreamOutcome> {
   const state: FollowState = {
     full: turn.reply,
     reasoning: turn.reasoning,
@@ -555,8 +563,12 @@ async function followTurn(turn: ChatTurnView, handlers: ChatHandlers, signal?: A
   // 观看用独立的中止句柄：用户的暂停不是「不看了」，而是让服务端停——服务端
   // 定格后会向所有观众发终态事件，流自然收尾；stop 送达失败才放弃观看。
   const watcher = new AbortController();
+  const execution = new AbortController();
+  const handled = new Set<string>();
+  let deviceError: Error | undefined;
   let stopTimer: number | undefined;
   const onAbort = (): void => {
+    execution.abort();
     stopTimer = window.setTimeout(() => watcher.abort(), STOP_GRACE_MS);
     void stopChatTurn(turn.id).catch(() => watcher.abort());
   };
@@ -567,7 +579,19 @@ async function followTurn(turn: ChatTurnView, handlers: ChatHandlers, signal?: A
     for (let attempt = 0; state.terminal === null && !watcher.signal.aborted; attempt += 1) {
       let gotTerminal = false;
       try {
-        gotTerminal = await readChatTurnEvents(turn.id, state.seq, event => applyEvent(event, state, handlers), watcher.signal);
+        gotTerminal = await readChatTurnEvents(turn.id, state.seq, event => {
+          const id = event.call_id;
+          if (device && event.type === "client_tool" && typeof id === "string" && !execution.signal.aborted && !handled.has(id)) {
+            handled.add(id);
+            // Continue reading the stream so a stop on another tab can cancel this operation too.
+            void executeDeviceCall(turn.id, id, device, execution.signal).catch(error => {
+              if (execution.signal.aborted || (error instanceof ChatError && ["ACTION_NOT_PENDING", "ACTION_SESSION_NOT_FOUND"].includes(error.code))) return;
+              deviceError = error instanceof Error ? error : new Error(String(error));
+              onAbort();
+            });
+          }
+          applyEvent(event, state, handlers);
+        }, watcher.signal);
       } catch (error) {
         if (watcher.signal.aborted) break;
         if (error instanceof ChatError && error.code !== "NETWORK_ERROR") throw error;
@@ -586,10 +610,12 @@ async function followTurn(turn: ChatTurnView, handlers: ChatHandlers, signal?: A
       await delay(400 * (attempt + 1));
     }
   } finally {
+    execution.abort();
     signal?.removeEventListener("abort", onAbort);
     if (stopTimer !== undefined) window.clearTimeout(stopTimer);
   }
 
+  if (deviceError) throw deviceError;
   if (state.terminal === null) {
     // stop 送达失败 / 服务端没能及时收尾：按已收到的部分定格（服务端那边的状态以它为准）
     if (!state.full) throw new ChatError("GENERATION_STOPPED", "已暂停生成");

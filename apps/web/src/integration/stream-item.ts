@@ -1,5 +1,5 @@
 import { t } from "../i18n/locale";
-import type { ConversationTraceRow, WebSource } from "../tasks/conversation-log";
+import { visibleReplyTrace, type ConversationTraceRow, type WebSource } from "../tasks/conversation-log";
 
 export type ActivityKind = "思考" | "查证" | "执行" | "产出" | "待处理";
 
@@ -50,6 +50,50 @@ export function renderWebSources(item: HTMLElement, sources: WebSource[] | undef
     if (pre.childNodes.length) pre.append("\n\n");
     pre.append(link, ` · ${label}${date}${accessed}\n${source.excerpt.slice(0, 400).replace(/\s+/g, " ").trim()}`);
   }
+}
+
+/** 同一执行行从开始到落定就地更新；刷新时从服务端的同一份快照还原。 */
+export function showConversationTrace(block: HTMLElement, rows: ConversationTraceRow[] | undefined): void {
+  if (!rows) return;
+  const visible = visibleReplyTrace(rows);
+  let trace = block.querySelector<HTMLElement>(".reply-trace");
+  if (!visible.length) {
+    trace?.remove();
+    return;
+  }
+  if (!trace) {
+    trace = document.createElement("div");
+    trace.className = "agent-stream reply-trace";
+    block.querySelector(".assistant-id")?.after(trace);
+  }
+  while (trace.children.length > visible.length) trace.lastElementChild!.remove();
+  visible.forEach((row, index) => {
+    const title = [t(row.title), row.suffix].filter(Boolean).join(" · ");
+    let item = trace.querySelector<HTMLElement>(`:scope > :nth-child(${index + 1})`);
+    if (!item || item.dataset.sourceTitle !== row.title) {
+      const next = createStreamItem(row.icon, title, row.title.endsWith("失败") ? "待处理" : ["calculator", "wrench"].includes(row.icon) ? "执行" : "查证");
+      next.dataset.sourceTitle = row.title;
+      if (item) item.replaceWith(next);
+      else trace.append(next);
+      item = next;
+    }
+    const label = item.querySelector<HTMLElement>(".stream-title")!;
+    if (label.textContent !== title) label.textContent = title;
+    const elapsed = item.querySelector("time")!;
+    elapsed.textContent = typeof row.elapsed_ms === "number" ? formatElapsed(row.elapsed_ms) : (row.elapsed ?? "");
+    if (row.detail) {
+      const pre = item.querySelector("pre") ?? attachRowDetail(item);
+      if (pre.textContent !== row.detail) pre.textContent = row.detail;
+    }
+    renderWebSources(item, row.web_sources);
+    const existingNote = item.querySelector<HTMLElement>(".stream-narration");
+    if (row.narration && row.narration !== row.detail) {
+      const paragraph = existingNote ?? document.createElement("p");
+      paragraph.className = "stream-narration";
+      paragraph.textContent = t(row.narration);
+      if (!existingNote) item.append(paragraph);
+    } else existingNote?.remove();
+  });
 }
 
 export function showWebTrace(host: HTMLElement, row: ConversationTraceRow): void {

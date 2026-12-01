@@ -6,6 +6,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from .client_actions import ClientCapabilitySet
+
 from .config import (
     DEFAULT_MAX_CONCURRENT_RUNS,
     MAX_CONCURRENT_RUNS_CEILING,
@@ -359,8 +361,15 @@ class ChatTurnStartRequest(ChatRequest):
     """
 
     scope_id: str = Field(pattern=CHAT_SCOPE_PATTERN, max_length=64)
+    client_tools: ClientCapabilitySet | None = None
+    transient: bool = False
     text: str = Field(default="", max_length=100_000)
     opening: bool = False
+
+
+class DeviceChatTurnStartRequest(ChatTurnStartRequest):
+    client_tools: ClientCapabilitySet
+    opening: Literal[False] = False
 
 
 class ChatTurnTraceRequest(BaseModel):

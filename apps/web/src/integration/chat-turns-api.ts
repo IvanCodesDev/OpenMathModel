@@ -9,6 +9,7 @@
  */
 
 import type { ConversationTraceRow } from "../tasks/conversation-log";
+import type { DeviceSnapshot } from "../device-tools/runtime";
 
 export type ChatTurnStatus = "running" | "completed" | "failed" | "stopped" | "interrupted";
 
@@ -155,6 +156,8 @@ async function turnOf(response: Response): Promise<ChatTurnView> {
 
 export interface StartChatTurnBody {
   scope_id: string;
+  client_tools?: DeviceSnapshot["manifest"];
+  transient?: boolean;
   text: string;
   opening: boolean;
   attachments: string[];
@@ -171,7 +174,7 @@ export interface StartChatTurnBody {
 
 /** 发起一轮托管对话：202 即返回视图（status=running），随后用 readChatTurnEvents 附着。 */
 export async function startChatTurn(body: StartChatTurnBody, signal?: AbortSignal): Promise<ChatTurnView> {
-  return turnOf(await request("/api/chat/turns", {
+  return turnOf(await request(body.client_tools ? "/api/chat/device-turns" : "/api/chat/turns", {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json" },
@@ -181,6 +184,31 @@ export async function startChatTurn(body: StartChatTurnBody, signal?: AbortSigna
 
 export async function fetchChatTurn(turnId: string, signal?: AbortSignal): Promise<ChatTurnView> {
   return turnOf(await request(`/api/chat/turns/${encodeURIComponent(turnId)}`, { signal }));
+}
+
+export async function executeDeviceCall(turnId: string, callId: string, device: DeviceSnapshot, signal: AbortSignal): Promise<void> {
+  const base = "/api/chat/turns/" + encodeURIComponent(turnId) + "/tools/" + encodeURIComponent(callId);
+  const headers = { "X-Action-Token": device.manifest.token, "Content-Type": "application/json" };
+  async function deliver(url: string, init: RequestInit): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      try { return await request(url, { ...init, signal, headers: { ...headers, ...init.headers } }); }
+      catch (error) {
+        if (!(error instanceof ChatError) || error.code !== "NETWORK_ERROR" || attempt >= 2) throw error;
+        await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
+        signal.throwIfAborted();
+      }
+    }
+  }
+  const claimKey = crypto.randomUUID().replaceAll("-", "");
+  const started = performance.now();
+  const response = await deliver(base + "/claim", { method: "POST", headers: { "X-Claim-Key": claimKey } });
+  const call = await response.json();
+  const remaining = Math.floor(call.remaining_ms - (performance.now() - started) - 750);
+  if (remaining <= 0) return;
+  const lease = AbortSignal.timeout(Math.min(85_000, remaining));
+  const result = await device.execute(call.tool, call.arguments, AbortSignal.any([signal, lease]));
+  const receipt = await deliver(base + "/result", { method: "PUT", body: JSON.stringify(result) });
+  await receipt.json();
 }
 
 /** scope（run_… / chat_…）下全部轮，按发起时间升序。 */

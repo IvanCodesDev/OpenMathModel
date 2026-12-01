@@ -22,11 +22,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..chat_turns import ChatTurnHub, sse_line, terminal_event_for
+from ..client_actions import ClientActionResult, ClientActionSession
 from ..conversation_agent import prepare_reply
 from omm_agent_tools.web_research import PublicWeb, research_request
 from ..db import get_db
@@ -59,6 +60,7 @@ from ..schemas import (
     ChatRequest,
     ChatTurnFeedbackRequest,
     ChatTurnStartRequest,
+    DeviceChatTurnStartRequest,
     ChatTurnTraceRequest,
     LlmTestRequest,
 )
@@ -338,7 +340,7 @@ def _usage_hooks(request: Request, user_id: str):
 def _home_steps(
     request: Request, user_id: str, prepared: PreparedCall, chain: Optional[list[LlmEndpoint]],
     intake: Optional[ChatIntakeModel], record_outcome: UsageHook, attachments: list[str], question: str,
-    *, web_only: bool = False, web_search: bool | None = None,
+    *, web_only: bool = False, web_search: bool | None = None, client: ClientActionSession | None = None,
 ) -> tuple[Iterator[dict[str, Any]], Callable[[], list[LlmEndpoint]]]:
     """每次模型调用前重查预算；保留本轮选定的接口顺序。"""
     original_chain = chain if chain is not None else prepared.gated.chain()
@@ -357,7 +359,7 @@ def _home_steps(
 
     def decide(messages: list[dict[str, str]]) -> str:
         outcome = complete_with_fallback(
-            prepared.gated, messages, model=prepared.model, max_tokens=320, chain=allowed_chain()
+            prepared.gated, messages, model=prepared.model, max_tokens=4096 if client else 320, chain=allowed_chain()
         )
         record_outcome("route", outcome, None)
         return outcome.text
@@ -365,7 +367,7 @@ def _home_steps(
     settings = request.app.state.settings
     web = PublicWeb(settings.web_research_enabled, settings.brave_search_api_key.get_secret_value())
     return prepare_reply(prepared.messages, intake, decide, attachments, question=question,
-                         web=web, web_only=web_only, web_search=web_search), allowed_chain
+                         web=web, web_only=web_only, web_search=web_search, client=client), allowed_chain
 
 
 @chat_router.post("")
@@ -480,6 +482,7 @@ def start_chat_turn(
     intake = None if body.scope_id.startswith("run_") else body.intake
     prepared = _prepare_call(body, ctx, db, intake=intake)
     home = body.scope_id.startswith("chat_")
+    client = ClientActionSession(body.client_tools) if body.client_tools and not body.opening else None
     if home and intake is None:
         prepared.messages[0]["content"] = HOME_CHAT_SYSTEM_PROMPT
     user_id = ctx.user.id
@@ -491,7 +494,7 @@ def start_chat_turn(
     # 回复 → 动作回执 → 运行的执行步骤，而不是模型还在思考运行就已经重启了。上一轮留下的
     # 待确认提案（取消任务）要在这里带过去，下一句「确认」才有所指。
     control: Optional[dict[str, Any]] = None
-    if body.scope_id.startswith("run_") and not body.opening and body.text.strip():
+    if not client and body.scope_id.startswith("run_") and not body.opening and body.text.strip():
         previous = hub.list_scope(db, ctx.user.id, body.scope_id)
         control = {
             "session_factory": request.app.state.db.session_factory,
@@ -530,10 +533,10 @@ def start_chat_turn(
                 if plan.prompt_block and prepared.messages and prepared.messages[0]["role"] == "system":
                     prepared.messages[0]["content"] = f"{prepared.messages[0]['content']}\n\n{plan.prompt_block}"
         chain, route_meta = _resolve_chain(prepared, record_outcome)
-        if home or (not body.opening and research_request(body.text, body.web_search)):
+        if client or home or (not body.opening and research_request(body.text, body.web_search)):
             steps, allowed_chain = _home_steps(request, user_id, prepared, chain, intake, record_outcome,
                                                body.attachments, body.text, web_only=not home,
-                                               web_search=False if body.opening else body.web_search)
+                                               web_search=False if body.opening else body.web_search, client=client)
             yield from steps
             chain = allowed_chain()
         yield from stream_events(
@@ -558,12 +561,42 @@ def start_chat_turn(
         text=body.text if not body.opening else "",
         opening=body.opening,
         attachments=body.attachments,
-        persist=bool(privacy_settings_of(ctx.user).get("save_history", True)),
+        persist=not body.transient and bool(privacy_settings_of(ctx.user).get("save_history", True)),
         producer=produce,
+        client_actions=client,
         on_done=record_stream_done,
         before_finish=before_finish,
     )
     return {"turn": view}
+
+
+@chat_router.post("/device-turns", status_code=202)
+def start_device_turn(body: DeviceChatTurnStartRequest, request: Request, ctx: AuthContext = Depends(get_auth_context),
+                      db: Session = Depends(get_db)):
+    """A distinct entry point prevents older servers from silently ignoring an execution request."""
+    return start_chat_turn(body, request, ctx, db)
+
+
+def _device_session(request: Request, ctx: AuthContext, turn_id: str, token: str) -> ClientActionSession:
+    live = _hub(request).live_for(ctx.user.id, turn_id)
+    if live is None or live.client_actions is None:
+        raise ApiError(404, "ACTION_SESSION_NOT_FOUND", "本轮没有已连接的设备工具")
+    live.client_actions.authorize(token)
+    return live.client_actions
+
+
+@chat_router.post("/turns/{turn_id}/tools/{call_id}/claim")
+def claim_device_tool(turn_id: str, call_id: str, request: Request, x_action_token: str = Header(),
+                      x_claim_key: str | None = Header(default=None, pattern=r"^[a-f0-9]{32}$"),
+                      ctx: AuthContext = Depends(get_auth_context)):
+    return _device_session(request, ctx, turn_id, x_action_token).claim(call_id, x_claim_key)
+
+
+@chat_router.put("/turns/{turn_id}/tools/{call_id}/result")
+def finish_device_tool(turn_id: str, call_id: str, body: ClientActionResult, request: Request,
+                       x_action_token: str = Header(), ctx: AuthContext = Depends(get_auth_context)):
+    _device_session(request, ctx, turn_id, x_action_token).complete(call_id, body)
+    return {"ok": True}
 
 
 @chat_router.get("/scopes/{scope_id}/turns")

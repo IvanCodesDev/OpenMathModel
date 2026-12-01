@@ -345,6 +345,11 @@ const apiProxy = {
 
 export default defineConfig({
   plugins: [localDevelopmentResources(), react()],
+  worker: { format: "es" },
+  optimizeDeps: {
+    include: ["@modelcontextprotocol/sdk/client/index.js", "@modelcontextprotocol/sdk/client/streamableHttp.js",
+      "quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"],
+  },
   server: {
     host: "0.0.0.0",
     // 固定独立端口，避免与本机其他 Vite 项目在默认 5173 上相互挤占。
