@@ -1,0 +1,17 @@
+# Distribution template. The builder places the workspace members alongside this file.
+[project]
+name = "openmathmodel-device-runtime"
+version = "0.1.0"
+description = "Isolated runtime for the paired OpenMathModel device worker"
+requires-python = ">=3.12,<3.13"
+dependencies = ["httpx>=0.27,<1", "pydantic>=2.5,<3", "omm-agent-tools"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["agents/core", "agents/tools"]
+
+[tool.uv.sources]
+omm-agent-tools = { workspace = true }
+omm-agent-core = { workspace = true }
