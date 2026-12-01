@@ -181,7 +181,7 @@ def approval_to_contract(row: orm.ApprovalRequestRow) -> ApprovalRequest:
         run_id=row.run_id,
         decision_type=row.decision_type,
         title=title,
-        description=None,  # 回退重做的反馈摘要（evidence.feedback）只留后台审计，不下发前端
+        description=(row.evidence or {}).get("device_baseline_note"),
         options=options,
         evidence_snapshot_id=None,  # Evidence 体系落地前允许为空（v1 契约注释）
         status=row.status,

@@ -9,20 +9,20 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Optional
 
+from omm_contracts import TaskRunStatus
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
-
-from omm_contracts import TaskRunStatus
 
 from .actions import settle_legacy_paper_gate
 from .config import Settings
 from .db import Database
 from .engine_glue import advance_run
 from .events import lock_run
-from .orm import ApprovalRequestRow, TaskRunRow
+from .orm import ApprovalRequestRow, DeviceExperimentRow, TaskRunRow
 
 logger = logging.getLogger("omm.runner")
 
@@ -146,6 +146,21 @@ class WorkflowAdvancer:
     def advanceable_run_ids(self) -> list[str]:
         session = self._db.session_factory()
         try:
+            # A sleeping device can stay offline for days. Skip dispatching threads
+            # until it returns a result, loses its lease, or the owner changes the job.
+            job = DeviceExperimentRow
+            waiting = (
+                select(job.id)
+                .where(
+                    job.run_id == TaskRunRow.id,
+                    job.workflow_wait.is_(True),
+                    or_(
+                        job.status == "queued",
+                        and_(job.status == "leased", job.lease_until > int(time.time())),
+                    ),
+                )
+                .exists()
+            )
             rows = session.execute(
                 select(TaskRunRow.id).where(
                     or_(
@@ -153,7 +168,10 @@ class WorkflowAdvancer:
                             TaskRunRow.status == TaskRunStatus.QUEUED.value,
                             TaskRunRow.auto_start.is_(True),
                         ),
-                        TaskRunRow.status == TaskRunStatus.RUNNING.value,
+                        and_(
+                            TaskRunRow.status == TaskRunStatus.RUNNING.value,
+                            or_(TaskRunRow.current_node.is_distinct_from("EXPERIMENTING"), ~waiting),
+                        ),
                         and_(
                             TaskRunRow.status == TaskRunStatus.WAITING_APPROVAL.value,
                             TaskRunRow.current_node == "PAPER_WRITING",

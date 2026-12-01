@@ -101,6 +101,11 @@ from omm_contracts import (
 from . import approval_feedback, code_identity
 from .blobstore import ArtifactBlobStore, LocalContentStore, local_content_digest
 from .config import Settings, get_settings
+from .device_experiment_store import (
+    baseline_plan, checked_experiment, enqueue_spec, find_job, paired_device, pin_baseline, retry_baseline,
+)
+from .device_leases import cancel_device_jobs
+from .device_experiment import SPEC, CompletenessReport, ViewsReport
 from .errors import ApiError
 from .events import append_event, lock_run
 from .ids import new_id
@@ -1563,6 +1568,13 @@ def _project(
         )
         return
 
+    if kind is EventType.DEVICE_BASELINE_REASSIGNED:
+        append_event(session, run.id, AgentEventType.run_log.value, {
+            "kind": "device_baseline_reassigned", **payload,
+            "message": "已改派设备基线，目标设备将使用原方案和同一版本的输入。",
+        })
+        return
+
     if kind is EventType.STATE_CHANGED:
         to_node = str(payload["to"])
         if run.status == TaskRunStatus.QUEUED.value:
@@ -1713,6 +1725,8 @@ def _project(
                 "note": str(payload.get("reason") or title),
                 "requested_by_step": str(payload.get("requested_by_step") or ""),
             }
+            if gate.get("device_baseline_note"):
+                evidence["device_baseline_note"] = gate["device_baseline_note"]
             if gate.get("gate"):
                 evidence["gate"] = str(gate.get("gate"))
             if isinstance(gate.get("impact"), dict):
@@ -1972,6 +1986,7 @@ def _project(
         return
 
     if kind is EventType.RUN_CANCELLED:
+        cancel_device_jobs(session, run_id=run.id)
         return  # 只是意图标志；终态由随后的 advance 落定
 
     if kind is EventType.RUN_COMPLETED:
@@ -2105,10 +2120,64 @@ def _load_core_events(session: Session, run_id: str) -> list[CoreEvent]:
     ]
 
 
+def _prepare_device_baseline(session: Session, run: TaskRunRow, plan: dict) -> NodeResult | None:
+    # A stage transition commits before dispatch. Recheck run and device under lock.
+    lock_run(session, run.id)
+    session.refresh(run)
+    if run.status != TaskRunStatus.RUNNING.value or run.current_node != TaskState.EXPERIMENTING.value:
+        return None
+    if baseline_plan(session, run) != plan:
+        return None  # Owner reassigned the pending work while this tick was opening.
+    try:
+        device = paired_device(session, run, plan["device_id"])
+        spec = SPEC.validate_python(plan["spec"])
+        job, created = enqueue_spec(session, run, device.id, spec)
+        job.workflow_wait = job.status in ("queued", "leased")
+        if job.spec != plan["spec"]:
+            return NodeResult.failed("作业登记与方案固定的输入不一致")
+        if created:
+            append_event(session, run.id, AgentEventType.run_log.value, {
+                "kind": "device_experiment_queued", "job_id": job.id,
+                "message": "设备基线实验已排队，等待已配对设备执行。",
+            })
+        if job.status in ("queued", "leased"):
+            return None
+        if job.status != "completed":
+            return NodeResult.failed(job.error or "设备基线实验已取消")
+        evidence = checked_experiment(get_blobstore(), session, job)
+        report = evidence.report
+    except ApiError as exc:
+        return NodeResult.failed(exc.message)
+    if isinstance(report, ViewsReport):
+        names = "、".join(v.name for v in report.spec.views)
+        summary = f"设备按原始 CSV 的行序生成 {len(report.spec.views)} 张结果表（{names}），每张 {report.rows} 行，已逐表复算。"
+    elif isinstance(report, CompletenessReport):
+        counts = "、".join(
+            f"{col} {count} 个"
+            for col, count in zip(report.spec.columns, report.missing_counts, strict=True)
+        )
+        summary = f"设备 CSV 完整性报告 {job.artifact_id}：{report.rows} 行，各列空白单元格为{counts}。"
+    else:
+        sample = "留出集" if report.spec.holdout_rows else "训练集"
+        summary = (
+            f"任务共享设备基线（报告 {job.artifact_id}）：{report.spec.x} 预测 {report.spec.y}，"
+            f"训练 {report.train_rows} 行，{sample}评估 {report.evaluated_rows} 行，"
+            f"一元回归 RMSE={report.rmse:.8g}，用训练均值预测同批样本的 RMSE={report.mean_baseline_rmse:.8g}。"
+        )
+    return NodeResult.succeeded(outputs={
+        **report.model_dump(), "device_id": device.id, "job_id": job.id,
+        "artifact_id": job.artifact_id, "sha256": job.output_sha256, "summary": summary,
+        "execution_receipt": job.execution_receipt,
+        **({"output_files": evidence.attempt.output_files} if evidence.metrics is not None else {}),
+    })
+
+
 def _build_engine(
     session: Session, run: TaskRunRow, checkpoint: bool = False
 ) -> tuple[TaskRunEngine, NodeServices, _ProjectingSink]:
     llm_port, node_overrides, extras = _llm_wiring(session, run, checkpoint=checkpoint)
+    if checkpoint and "device_baseline" in (run.params or {}):
+        extras["prepare_device_baseline"] = lambda plan: _prepare_device_baseline(session, run, plan)
     services = NodeServices(
         clock=_ApiClock(),
         ids=_ApiIds(),
@@ -2350,9 +2419,12 @@ def create_run_events(session: Session, run: TaskRunRow, goal: str, auto_start: 
     """
     session.flush()
     engine, _, _ = _build_engine(session, run)
+    inputs = {"goal": goal, "params": run.params or {}, "auto_start": auto_start}
+    if "device_baseline" in inputs["params"]:
+        inputs["device_baseline"] = pin_baseline(session, run, inputs["params"]["device_baseline"])
     engine.create_run(
         project_id=run.project_id,
-        inputs={"goal": goal, "params": run.params or {}, "auto_start": auto_start},
+        inputs=inputs,
         run_id=run.id,
     )
 
@@ -2371,6 +2443,18 @@ def advance_run(session: Session, run: TaskRunRow) -> None:
     }
     if run.status in idle:
         return
+    if run.current_node == TaskState.EXPERIMENTING.value and "device_baseline" in (run.params or {}):
+        # An offline device can wait for days. Skip history replay and workspace staging
+        # while the exact pinned job is waiting. Expired leases must reach reconciliation.
+        plan = baseline_plan(session, run)
+        if plan:
+            job = find_job(session, run, plan["device_id"], SPEC.validate_python(plan["spec"]))
+            if job and (job.status == "queued" or (
+                job.status == "leased" and job.lease_until > int(time.time())
+            )):
+                # An upgraded run acquires its scheduling hint on its first tick.
+                job.workflow_wait = True
+                return
     engine, snapshot = open_engine(session, run, checkpoint=True)
     # 进程中途死亡（开发期热重载、崩溃）会留下悬挂 RUNNING 的步骤：先按引擎的
     # 修复语义把它们落定为 STEP_FAILED（"executor lost"），事件日志与 step_runs
@@ -2452,6 +2536,9 @@ def cancel_run(session: Session, run: TaskRunRow) -> None:
 
 def retry_run(session: Session, run: TaskRunRow) -> None:
     engine, snapshot = open_engine(session, run)
+    plan = snapshot.inputs.get("device_baseline")
+    if plan and snapshot.failure and snapshot.failure.state is TaskState.EXPERIMENTING:
+        retry_baseline(session, run, plan, get_blobstore())
     engine.retry(snapshot)
 
 

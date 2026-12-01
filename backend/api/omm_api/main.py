@@ -26,6 +26,8 @@ from .routers import (
     auth,
     chat,
     delivery,
+    device_probes,
+    device_experiments,
     events,
     intake,
     paper_drafts,
@@ -155,6 +157,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(paper_drafts.router, prefix="/api")
     app.include_router(intake.router, prefix="/api")
     app.include_router(task_runs.router, prefix="/api")
+    app.include_router(device_probes.router, prefix="/api")
+    app.include_router(device_experiments.router, prefix="/api")
     app.include_router(workspace.router, prefix="/api")
     app.include_router(stage_outputs.router, prefix="/api")
     app.include_router(run_metrics.router, prefix="/api")

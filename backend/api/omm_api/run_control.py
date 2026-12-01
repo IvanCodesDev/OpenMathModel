@@ -48,6 +48,7 @@ from omm_contracts import (
     TERMINAL_TASK_RUN_STATUSES,
 )
 
+from .device_workflow_status import baseline_status
 from .actions import REJECT_OPTION_ID, execute_action
 from .engine_glue import (
     MAX_REVISION_ROUNDS,
@@ -231,6 +232,7 @@ class RunControlContext:
     goal: str = ""
     #: FAILED 时最近一次步骤失败的错误码（D2.1；没有码 = ""）。
     failure_code: str = ""
+    device_status: str = ""
 
     @property
     def awaiting_problem_supplement(self) -> bool:
@@ -321,6 +323,9 @@ def load_context(
         revision_rounds=revision_rounds(session, run.id),
         goal=run.goal or "",
     )
+    baseline = baseline_status(session, run)
+    if baseline is not None:
+        context.device_status = baseline.message
     if run.status == TaskRunStatus.FAILED.value:
         context.failure_code = last_step_error_code(session, run.id) or ""
     if run.status == TaskRunStatus.WAITING_APPROVAL.value:
@@ -1281,6 +1286,8 @@ def prompt_block(
         lines.append(f"- 状态：已完成（全部六个阶段已交付）；修订轮数已用 {context.revision_rounds}/{MAX_REVISION_ROUNDS}")
     else:
         lines.append(f"- 状态：{status_label}（{context.status}）；当前阶段：{context.stage_label}")
+    if context.device_status:
+        lines.append(f"- 设备基线：{context.device_status}")
     if context.failure_message:
         lines.append(f"- 失败原因：{context.failure_message[:400]}")
     if context.approval_id:

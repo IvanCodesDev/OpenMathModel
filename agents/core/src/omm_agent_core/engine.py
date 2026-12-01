@@ -196,10 +196,7 @@ class TaskRunEngine:
         target = self._scheduler.select_target(snapshot)
         # 影子在同一份快照上作答，所以在改动快照之前问它。
         self._shadow.compare_target(snapshot, target)
-        # 调度器是纯函数：兑现 force_rerun（重跑当前）后由引擎清标志。该标志只会在
-        # 工作态为真，且 _on_step_started 也会清一次，这里清是为了让「选中即兑现」
-        # 的语义留在引擎而不散落在各调度器里。
-        snapshot.force_rerun = False
+        plan = snapshot.inputs.get("device_baseline")
         if target is TaskState.COMPLETED:
             self._record(snapshot, EventType.RUN_COMPLETED, {}, events)
             return AdvanceOutcome(AdvanceOutcome.COMPLETED, snapshot, events)
@@ -208,15 +205,25 @@ class TaskRunEngine:
             self._record(
                 snapshot,
                 EventType.STATE_CHANGED,
-                {"from": snapshot.state.value, "to": target.value},
+                {"from": snapshot.state.value, "to": target.value,
+                 **({"force_rerun": True} if plan and target is TaskState.EXPERIMENTING else {})},
                 events,
             )
 
+        baseline = None
+        if plan and target is TaskState.EXPERIMENTING:
+            prepare = self._services.extras.get("prepare_device_baseline")
+            baseline = prepare(plan) if prepare else NodeResult.failed("执行器未配置设备实验队列")
+            if baseline is None:
+                # Waiting for an external lease does not start an interruptible local step.
+                return AdvanceOutcome(AdvanceOutcome.IDLE, snapshot, events)
+
+        snapshot.force_rerun = False
         active = snapshot.steps[-1] if snapshot.steps else None
         continuing = (active is not None and active.state is target
                       and active.status is StepStatus.RUNNING and bool(active.lane_order))
         questions: list[dict[str, Any]] = []
-        failure = None
+        failure = baseline if baseline and baseline.status == NodeResult.FAILED else None
         try:
             scheduler = self._scheduler
             # An open map keeps its semantics if the deployment's default later changes.
@@ -252,6 +259,25 @@ class TaskRunEngine:
             result = self._run_node(snapshot, target, step_id, attempt)
 
         if result.status == NodeResult.SUCCEEDED or result.status == NodeResult.NEEDS_REVIEW:
+            if plan and target is TaskState.MODEL_PLANNING:
+                spec = plan["spec"]
+                if spec.get("method") == "csv-views-v1":
+                    names = "、".join(v["name"] for v in spec["views"])
+                    note = f"设备将从原始 CSV 生成结果表：{names}。"
+                elif spec.get("method") == "csv-completeness-v1":
+                    note = f"本次方案将由设备统计 CSV 空白单元格，核对列为{'、'.join(spec['columns'])}。"
+                else:
+                    note = f"本次方案附带设备回归基线：{spec['x']} 预测 {spec['y']}，末尾留出 {spec['holdout_rows']} 行。"
+                result = replace(result, outputs={**result.outputs, "device_baseline": plan},
+                                 review_meta=({**result.review_meta, "device_baseline_note": note}
+                                              if result.review_meta else None),
+                                 review_reason=" ".join(filter(None, [result.review_reason, note])))
+            if baseline is not None:
+                summary = result.outputs.get("experiment_summary") or result.outputs.get("stdout_tail")
+                result = replace(result, outputs={
+                    **result.outputs, "device_baseline": baseline.outputs,
+                    "experiment_summary": "\n".join(filter(None, [summary, baseline.outputs["summary"]])),
+                })
             published = {ref.artifact_id for ref in step.artifacts}
             for artifact in result.artifacts:
                 if artifact.artifact_id in published:
@@ -519,6 +545,15 @@ class TaskRunEngine:
         events: list[AgentEvent] = []
         self._record(snapshot, EventType.REVISION_REQUESTED, payload, events)
         return events
+
+    def reassign_device_baseline(self, snapshot: TaskRunSnapshot, device_id: str) -> AgentEvent:
+        plan = snapshot.inputs.get("device_baseline")
+        if not plan or not device_id or device_id == plan["device_id"]:
+            raise ValueError("设备改派需要现有基线和不同的目标设备")
+        return self._record(snapshot, EventType.DEVICE_BASELINE_REASSIGNED, {
+            "from_device_id": plan["device_id"], "device_id": device_id,
+            "assignment_version": plan.get("assignment_version", 1) + 1,
+        }, [])
 
     def retry(self, snapshot: TaskRunSnapshot) -> list[AgentEvent]:
         if snapshot.state is not TaskState.FAILED or snapshot.failure is None:

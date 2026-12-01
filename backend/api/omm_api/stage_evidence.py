@@ -81,6 +81,23 @@ class StageEvidenceReader:
 
     def _selection(self, session, prior, failures):
         yield from _selected(prior, failures)
+        experiment = prior.get("EXPERIMENTING")
+        baseline = experiment.get("device_baseline") if isinstance(experiment, Mapping) else None
+        if isinstance(baseline, Mapping):
+            ident = baseline.get("artifact_id")
+            row = self._row(session, ident)
+            if row and row.sha256 and row.sha256 == baseline.get("sha256"):
+                yield "EXPERIMENTING", row.id, False, "verified_device_baseline", None
+            else:
+                failures.append(("EXPERIMENTING", "invalid_device_report", "设备报告与已复核版本不一致", ident))
+            for ref in baseline.get("output_files") or ():
+                if ref["artifact_id"] == ident:
+                    continue
+                attachment = self._row(session, ref["artifact_id"])
+                if attachment and attachment.sha256 == ref["sha256"]:
+                    yield "EXPERIMENTING", attachment.id, False, "verified_device_baseline", None
+                else:
+                    failures.append(("EXPERIMENTING", "invalid_device_output", "设备产物与已复核版本不一致", ref["artifact_id"]))
         spec = validation_snapshot(self.run_id, self.project_id, prior.get("VALIDATING"))
         if spec is None:
             return
@@ -128,6 +145,12 @@ class StageEvidenceReader:
                     continue
                 entry = {"stage": stage, "artifact_id": ident, "name": row.name, "sha256": row.sha256,
                          "included": False, "execution_status": status, "hash_verified": False}
+                if status == "verified_device_baseline":
+                    basis = prior["EXPERIMENTING"]["device_baseline"]
+                    entry["device_id"] = basis["device_id"]
+                    entry["job_id"] = basis["job_id"]
+                    if basis.get("execution_receipt"):
+                        entry["execution_receipt"] = basis["execution_receipt"]
                 if lane_id is not None:
                     entry["lane_id"] = lane_id
                 manifest.append(entry)

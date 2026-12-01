@@ -37,6 +37,7 @@ from omm_contracts import (
 
 from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
+from .device_experiment_store import withdrawn_output_ids
 from .evidence_recovery import validation_snapshot
 from .orm import (
     ApprovalRequestRow,
@@ -1595,6 +1596,19 @@ def build_stage_outputs(
             ).scalars()
         }
 
+    # Device tasks can pin an input directly without adding it to the chat attachments.
+    delivery_inputs = list(attachment_rows.values())
+    experiment = stages.get(_EXPERIMENTING)
+    baseline = experiment.outputs.get("device_baseline") if experiment else None
+    spec = baseline.get("spec") if isinstance(baseline, Mapping) else None
+    if isinstance(spec, Mapping) and isinstance(spec.get("input_id"), str):
+        source = session.get(ArtifactRow, spec["input_id"])
+        if (source and source.project_id == run.project_id and source.run_id in (None, run.id)
+                and source.sha256 == spec.get("input_sha256")):
+            delivery_inputs.append(source)
+    withdrawn = withdrawn_output_ids(session, run.id)
+    delivery_rows = [row for row in artifact_rows if row.id not in withdrawn]
+
     return StageOutputs(
         run_id=run.id,
         problem_frame=problem_frame(run.id, stages.get(_PROBLEM_ANALYSIS)),
@@ -1617,7 +1631,7 @@ def build_stage_outputs(
         document_draft=_document_draft(run.id, stages.get(_PAPER_WRITING)),
         delivery_manifest=_delivery_manifest(
             run, stages, step_nodes,
-            _delivery_artifact_rows(run, stages, artifact_rows, approvals, attachment_rows.values()),
+            _delivery_artifact_rows(run, stages, delivery_rows, approvals, delivery_inputs),
             blobs, approvals,
         ),
     )

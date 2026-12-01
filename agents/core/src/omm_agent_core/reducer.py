@@ -88,10 +88,25 @@ def _on_run_created(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     snapshot.created_at = event.created_at
 
 
+def _on_device_reassigned(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
+    plan = snapshot.inputs.get("device_baseline")
+    payload = event.payload
+    if (not plan or plan["device_id"] != payload["from_device_id"]
+            or plan.get("assignment_version", 1) + 1 != payload["assignment_version"]):
+        raise ReduceError("设备改派记录与当前指派版本不一致")
+    snapshot.inputs["device_baseline"] = {
+        **plan, "device_id": payload["device_id"], "selection": "reassigned",
+        "assignment_version": payload["assignment_version"],
+    }
+
+
 def _on_state_changed(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     target = TaskState(event.payload["to"])
     assert_transition(snapshot.state, target)
     snapshot.state = target
+    if event.payload.get("force_rerun"):
+        # External device input can keep the run here across ticks before STEP_STARTED.
+        snapshot.force_rerun = True
 
 
 def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
@@ -460,6 +475,7 @@ def _on_tool_called(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
 
 _HANDLERS = {
     EventType.RUN_CREATED: _on_run_created,
+    EventType.DEVICE_BASELINE_REASSIGNED: _on_device_reassigned,
     EventType.STATE_CHANGED: _on_state_changed,
     EventType.STEP_STARTED: _on_step_started,
     EventType.LANE_STARTED: _on_lane_event,
