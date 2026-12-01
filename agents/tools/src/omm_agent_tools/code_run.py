@@ -18,6 +18,7 @@ arguments = ``{"code": "<脚本源码>", "language": "python" | "r" | …, "time
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from omm_agent_core import ToolResult
@@ -29,6 +30,7 @@ from .runners import (
     OUTPUT_LIMIT,
     PLANNED_LANGUAGES,
     LanguageProbe,
+    ProcessLimits,
     SubprocessRunner,
     capped_timeout,
     describe_available,
@@ -68,6 +70,7 @@ class CodeRunSandbox:
         default_language: str = DEFAULT_LANGUAGE,
         output_limit: int | None = OUTPUT_LIMIT,
         should_stop: Callable[[], bool] | None = None,
+        process_limits: ProcessLimits = ProcessLimits(),
     ) -> None:
         self._workspace = workspace
         self.timeout_s = timeout_s
@@ -96,6 +99,7 @@ class CodeRunSandbox:
                 store=store,
                 output_limit=output_limit,
                 should_stop=should_stop,
+                process_limits=process_limits,
             )
         if self.default_language not in self._runners:
             raise ValueError(
@@ -158,13 +162,7 @@ class CodeRunSandbox:
         )
         output = dict(result.output)
         output["language"] = language
-        return ToolResult(
-            status=result.status,
-            output=output,
-            error=result.error,
-            duration_ms=result.duration_ms,
-            artifacts=result.artifacts,
-        )
+        return replace(result, output=output)
 
     def _routing_error(self, language: str, raw_language: Any) -> str:
         available = describe_available(list(self._runners.values()))

@@ -1996,6 +1996,7 @@ class _SandboxCapture:
         self.metrics: dict[str, Any] = {}
         self.artifacts: list[Any] = []
         self.history: dict[str, Any] = {}
+        self.artifact_paths: dict[str, str] = {}
         self.code = ""
         self._slots: dict[tuple[str, str], int] = {}
 
@@ -2018,6 +2019,7 @@ class _SandboxCapture:
 
     def observe(self, result: ToolResult) -> None:
         output = result.output or {}
+        self.artifact_paths.update(result.artifact_paths)
         self.stdout = str(output.get("stdout") or "")
         parsed: dict[str, Any] = {}
         for match in _METRICS_LINE.finditer(self.stdout):
@@ -4062,6 +4064,8 @@ class ExperimentExecutionNode(LlmSkillNode):
                 "progress_note": str(final_answer.get("progress_note") or ""),
                 # 复现与评测面：断言逐条结果/种子/环境指纹/预算用量
                 "sandbox_report": report,
+                "adopted_output_paths": {ident: capture.artifact_paths[ident] for ident in adopted_ids
+                                         if ident in capture.artifact_paths},
                 # 工作区里的最终脚本路径（写入失败为空串，下游据此判断能否复跑）
                 "script_path": script_path,
                 # 实现语言（随方案确认钉死；下游检验 / 补图按它选执行器与模板，ADR-0021）

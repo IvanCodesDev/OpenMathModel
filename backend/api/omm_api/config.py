@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     # 单次沙盒运行的时限（秒）：默认不限（2026-10-14 拍板），卡死的脚本靠取消任务杀掉；
     # 给正数恢复硬时限，0 / 负数同样视为不限。
     experiment_timeout_seconds: float | None = None
+    sandbox_cpu_seconds: int | None = Field(default=None, ge=1, le=2**31 - 1)
+    sandbox_memory_mib: int | None = Field(default=None, ge=1, le=2**31 - 1)
     # 上传大小上限（字节）；对象存储直传落地前的临时护栏
     artifact_max_bytes: int = 50 * 1024 * 1024
     # 正文抽取上限（字节）：比上传上限更严，超过的附件只保留原文件不抽正文，

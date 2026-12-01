@@ -72,7 +72,7 @@ from omm_agent_tools import (
     sandbox_workspace_specs,
     table_profile_spec,
 )
-from omm_agent_tools.runners import OUTPUT_LIMIT
+from omm_agent_tools.runners import OUTPUT_LIMIT, ProcessLimits
 
 from .code_identity import StampingSink, process_code
 from .event_store import JsonlEventStore
@@ -100,6 +100,7 @@ class WorkerConfig:
     #: 沙盒执行体配额覆盖（运行次数 / 波次 / 每波回合 / 观察长度），经 extras["sandbox_limits"]
     #: 交给节点；None 时节点按 §4.7 设计数。
     sandbox_limits: SandboxLimits | None = None
+    process_limits: ProcessLimits = ProcessLimits()
 
     @property
     def events_dir(self) -> Path:
@@ -393,6 +394,7 @@ class WorkerRuntime:
             timeout_s=self.config.python_timeout_s,
             store=services.artifacts,
             output_limit=self.config.sandbox_output_limit,
+            process_limits=self.config.process_limits,
         )
         # 多语言统一入口（ADR-0021，与 API 侧同构）：同一执行核、同一产物存储；
         # env_probe 报它真正启用的语言，节点按任务卡语言取指纹。
@@ -401,6 +403,7 @@ class WorkerRuntime:
             timeout_s=self.config.python_timeout_s,
             store=services.artifacts,
             output_limit=self.config.sandbox_output_limit,
+            process_limits=self.config.process_limits,
         )
         registry = ToolRegistry()
         registry.register(sandbox.spec())

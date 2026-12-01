@@ -26,10 +26,8 @@ and evals count on the ``python_run`` name). ``code_run`` (``code_run.py``) is
 the language-dispatching entry that will supersede it once assembly points
 migrate.
 
-Honest boundary (documented, not hidden): this is process-level isolation
-only. Network access and grandchild processes are NOT blocked here — that
-level of sandboxing (job objects / containers) belongs to the infra phase and
-must not be silently assumed by callers.
+Windows owns descendants through a Job Object. POSIX cleans up the launched
+process group. Scripts retain the account's filesystem and network access.
 """
 
 from __future__ import annotations
@@ -51,6 +49,7 @@ from .runners import (
     MAX_ARTIFACTS,
     OUTPUT_LIMIT,
     PYTHON_SPEC,
+    ProcessLimits,
     SubprocessRunner,
     artifact_kind,
     capped_timeout,
@@ -182,6 +181,7 @@ class PythonSandbox:
         *,
         output_limit: int | None = OUTPUT_LIMIT,
         should_stop: Callable[[], bool] | None = None,
+        process_limits: ProcessLimits = ProcessLimits(),
     ) -> None:
         self._workspace = workspace
         self._python = python_executable or sys.executable
@@ -197,6 +197,7 @@ class PythonSandbox:
             store=store,
             output_limit=output_limit,
             should_stop=should_stop,
+            process_limits=process_limits,
         )
 
     @property

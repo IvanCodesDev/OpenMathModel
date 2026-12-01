@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
+import threading
 import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -59,12 +61,54 @@ class TaskWorkspace:
 
     # -- io ------------------------------------------------------------------
 
+    def file_states(self) -> dict[Path, tuple[int, int]]:
+        """Snapshot regular files. Record links and special files with size -1, without traversing them."""
+        states: dict[Path, tuple[int, int]] = {}
+        pending = [self.root]
+        while pending:
+            folder = pending.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        path = Path(entry.path)
+                        try:
+                            meta = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        except PermissionError:
+                            states[path] = (-1, 0)
+                            continue
+                        if stat.S_ISLNK(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+                            states[path] = (-1, meta.st_mtime_ns)
+                        elif stat.S_ISDIR(meta.st_mode):
+                            pending.append(path)
+                        else:
+                            size = meta.st_size if stat.S_ISREG(meta.st_mode) else -1
+                            states[path] = (size, meta.st_mtime_ns)
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                states[folder] = (-1, 0)
+        return states
+
     def used_bytes(self) -> int:
-        total = 0
-        for path in self.root.rglob("*"):
-            if path.is_file():
-                total += path.stat().st_size
-        return total
+        return sum(size for size, _ in self.file_states().values() if size >= 0)
+
+    def read_snapshot_file(self, path: Path, state: tuple[int, int]) -> bytes:
+        """Read at most the size already approved for artifact capture."""
+        if state[0] < 0 or self.resolve(path.relative_to(self.root)) != path:
+            raise WorkspaceViolation("产物路径指向链接或特殊文件")
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+            raise WorkspaceViolation("产物不是普通文件")
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(meta, opened) or (opened.st_size, opened.st_mtime_ns) != state:
+                raise WorkspaceViolation("产物在采集前发生了变化")
+            data = stream.read(state[0] + 1)
+            if len(data) != state[0] or os.fstat(stream.fileno()).st_mtime_ns != state[1]:
+                raise WorkspaceViolation("产物在采集期间发生了变化")
+        return data
 
     def write_bytes(self, relative: str, content: bytes) -> Path:
         if self.used_bytes() + len(content) > self.quota_bytes:
@@ -95,9 +139,8 @@ class TaskWorkspace:
 
     def list_files(self) -> list[str]:
         return sorted(
-            str(path.relative_to(self.root)).replace("\\", "/")
-            for path in self.root.rglob("*")
-            if path.is_file()
+            path.relative_to(self.root).as_posix()
+            for path, (size, _) in self.file_states().items() if size >= 0
         )
 
     def discard(self, paths: Iterable[str]) -> list[str]:
@@ -108,14 +151,15 @@ class TaskWorkspace:
         removed: list[str] = []
         for relative in paths:
             try:
-                target = self.resolve(relative)
-            except WorkspaceViolation:
-                continue
-            if not target.is_file():
-                continue
-            try:
+                candidate = Path(relative)
+                if candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
+                    continue
+                # Unlink a file link itself. Resolving the leaf could remove its input target.
+                target = self.resolve(candidate.parent) / candidate.name
+                if not target.is_symlink() and not target.is_file():
+                    continue
                 target.unlink()
-            except OSError:
+            except (WorkspaceViolation, OSError):
                 continue
             removed.append(relative)
         return removed
@@ -201,6 +245,7 @@ class WorkspaceArtifactStore:
 
     def __init__(self, workspace: TaskWorkspace) -> None:
         self._workspace = workspace
+        self._write_lock = threading.Lock()
 
     def put(
         self,
@@ -213,9 +258,10 @@ class WorkspaceArtifactStore:
     ) -> ArtifactRef:
         artifact_id = f"art_{uuid.uuid4().hex[:12]}"
         safe_name = Path(name).name  # strip any directory part from tool input
-        stored = self._workspace.write_bytes(
-            f"artifacts/{artifact_id}/{safe_name}", content
-        )
+        # Parallel lanes publish to the same run store. The quota check and
+        # atomic write must observe the same remaining space.
+        with self._write_lock:
+            stored = self._workspace.write_bytes(f"artifacts/{artifact_id}/{safe_name}", content)
         return ArtifactRef(
             artifact_id=artifact_id,
             kind=kind,

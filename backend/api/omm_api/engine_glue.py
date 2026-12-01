@@ -72,6 +72,7 @@ from omm_agent_skills import (
     load_default_registry,
 )
 from omm_agent_tools.web_research import PublicWeb
+from omm_agent_tools.runners import ProcessLimits
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -2228,11 +2229,13 @@ def _build_tool_invoker(
     store = ApiArtifactStore(get_blobstore())
     timeout_s = _sandbox_timeout(settings)
     output_limit = _sandbox_output_limit()
+    process_limits = ProcessLimits(settings.sandbox_cpu_seconds, settings.sandbox_memory_mib)
     sandbox = PythonSandbox(
         workspace,
         timeout_s=timeout_s,
         store=store,
         output_limit=output_limit,
+        process_limits=process_limits,
         should_stop=should_stop,
     )
     # 多语言统一入口（ADR-0021）：与 python_run 同一执行核、同一产物存储；本刀启用全部
@@ -2242,6 +2245,7 @@ def _build_tool_invoker(
         timeout_s=timeout_s,
         store=store,
         output_limit=output_limit,
+        process_limits=process_limits,
         should_stop=should_stop,
     )
     registry = ToolRegistry()

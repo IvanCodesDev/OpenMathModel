@@ -12,8 +12,8 @@ cwd = 工作区根、环境白名单、超时杀进程、stdout / stderr 截断�
 本刀落地 Python 与 R；MATLAB 只登记为「已知语言、尚无执行器」，
 路由到它们**显式失败、不静默换语言**（§7.4 硬约束）。
 
-沙箱边界与 python_runner 相同（Tier0，§7.2）：进程级隔离，网络与孙进程未拦截，
-如实声明、不由调用方默认假设。R 的前端在 POSIX 上是 shell 脚本、在 Windows 上要
+沙箱边界与 python_runner 相同（Tier0，§7.2）：Windows 回收 Job 内的后代进程，
+POSIX 回收同一进程组；脚本仍使用当前账号的文件与网络权限。R 的前端在 POSIX 上是 shell 脚本、在 Windows 上要
 从 ``LOCALAPPDATA`` 推算用户库目录，所以 R 额外透传一组**路径类**环境变量
 （PATH / HOME / LOCALAPPDATA / R_LIBS_* …）——它们不是秘密；用户密钥类变量
 一律不透传。
@@ -45,7 +45,7 @@ from omm_agent_core import ArtifactRef, ToolResult
 from omm_agent_core.ports import ArtifactStore
 
 from .registry import ToolCallContext
-from .workspace import TaskWorkspace, WorkspaceArtifactStore
+from .workspace import TaskWorkspace, WorkspaceArtifactStore, WorkspaceViolation
 
 __all__ = [
     "ENV_ALLOWLIST",
@@ -55,6 +55,7 @@ __all__ = [
     "MPLCONFIGDIR",
     "PLANNED_LANGUAGES",
     "PYTHON_SPEC",
+    "ProcessLimits",
     "R_SPEC",
     "CompletedRun",
     "LanguageProbe",
@@ -540,6 +541,23 @@ def probe_language(
 
 
 @dataclass(frozen=True)
+class ProcessLimits:
+    """Aggregate user CPU seconds and committed memory for one process tree."""
+
+    cpu_seconds: int | None = None
+    memory_mib: int | None = None
+
+    def __post_init__(self) -> None:
+        for value in (self.cpu_seconds, self.memory_mib):
+            if value is not None and (type(value) is not int or not 1 <= value <= 2**31 - 1):
+                raise ValueError("Process limits require positive 32-bit integers")
+
+    @property
+    def requested(self) -> bool:
+        return self.cpu_seconds is not None or self.memory_mib is not None
+
+
+@dataclass(frozen=True)
 class CompletedRun:
     """一次子进程运行的事实。
 
@@ -551,6 +569,7 @@ class CompletedRun:
     stderr: str
     timed_out: bool
     stopped: bool = False
+    resources: dict[str, Any] | None = None
 
 
 #: 杀掉进程树后再收管道的宽限：正常情况瞬时；只有被杀漏的孤儿还握着管道才会等满。
@@ -575,115 +594,95 @@ def capped_timeout(requested: Any, ceiling: float | None) -> float | None:
     return value if ceiling is None else min(value, ceiling)
 
 
-def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
-    """杀整棵进程树，不只杀直接子进程。
+class _CapturedStream:
+    def __init__(self, limit: int | None):
+        self.limit = limit
+        self.chunks: list[str] = []
+        self.length = 0
 
-    Rscript.exe 在 Windows 上经 cmd.exe 起 Rterm.exe 才真正跑脚本；Python 脚本也可能
-    自己 spawn 子进程。只 ``proc.kill()`` 直接子进程，孙进程继续跑并握着 stdout 管道，
-    ``communicate()`` 会一直等到它自然结束——「超时」就名存实亡（实测 Rscript 超时
-    2 s 的调用等了 12 s、脚本跑完了）。Windows 用 ``taskkill /T /F``（系统自带），
-    POSIX 用新会话 + ``killpg``。
-    """
-    if sys.platform == "win32":
-        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
-        if taskkill.is_file():
-            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                subprocess.run(
-                    [str(taskkill), "/F", "/T", "/PID", str(proc.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3.0,
-                    check=False,
-                )
-    else:
-        with contextlib.suppress(OSError):  # ProcessLookupError / PermissionError 都是 OSError
-            os.killpg(proc.pid, signal.SIGKILL)
-    with contextlib.suppress(OSError):
-        proc.kill()
+    def drain(self, stream: Any) -> None:
+        # readline() would allocate the entire line before applying the budget.
+        with stream, contextlib.suppress(OSError, ValueError):
+            while chunk := stream.read(8192):
+                if self.limit is None:
+                    self.chunks.append(chunk)
+                elif self.length < self.limit:
+                    self.chunks.append(chunk[: self.limit - self.length])
+                self.length += len(chunk)
+
+    def text(self) -> str:
+        value = "".join(self.chunks)
+        if self.limit is not None and self.length > self.limit:
+            value += f"\n...(+{self.length - self.limit} chars truncated)"
+        return value
 
 
 def run_process_tree(
-    command: Sequence[str],
-    *,
-    cwd: str,
-    env: Mapping[str, str],
-    timeout_s: float | None,
-    should_stop: Callable[[], bool] | None = None,
+    command: Sequence[str], *, cwd: str, env: Mapping[str, str], timeout_s: float | None,
+    should_stop: Callable[[], bool] | None = None, output_limit: int | None = None,
+    process_limits: ProcessLimits = ProcessLimits(),
 ) -> CompletedRun:
-    """``subprocess.run(capture_output, timeout)`` 的进程树安全版。
+    """Own the launched tree through timeout, cancellation and output collection."""
+    if sys.platform == "win32":
+        from .windows_job import windows_job
 
-    超时 → 杀整棵树 → 再收一次管道拿部分输出（``communicate`` 超时后输出不丢，
-    杀完再调一次就能取回）。收管道也设宽限，孤儿握管道不至于挂死工具线程。
-    ``timeout_s=None`` 不限时；``should_stop`` 给了就每 ``_STOP_POLL_S`` 秒问一次，
-    返回真同样杀整棵树（``stopped=True``）。
-    """
-    popen_kwargs: dict[str, Any] = {}
-    if sys.platform != "win32":
-        popen_kwargs["start_new_session"] = True  # 让 pid 成为进程组组长，killpg 才杀得全
-    proc = subprocess.Popen(
-        list(command),
-        cwd=cwd,
-        env=dict(env),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **popen_kwargs,
-    )
-    stdout_chunks: list[str] = []
-    stderr_chunks: list[str] = []
+        owner = windows_job(process_limits.cpu_seconds, process_limits.memory_mib)
+    elif process_limits.requested:
+        raise OSError("当前执行器仅在 Windows 上支持进程组 CPU 和内存配额")
+    else:
+        owner = contextlib.nullcontext(None)
 
-    def drain(stream: Any, chunks: list[str]) -> None:
-        with contextlib.suppress(OSError, ValueError):
-            while line := stream.readline():
-                chunks.append(line)
-
-    readers = [
-        threading.Thread(target=drain, args=(proc.stdout, stdout_chunks), daemon=True),
-        threading.Thread(target=drain, args=(proc.stderr, stderr_chunks), daemon=True),
-    ]
-    for reader in readers:
-        reader.start()
-
-    timed_out = False
-    stopped = False
-    deadline = None if timeout_s is None else time.monotonic() + timeout_s
-    while True:
-        wait_s = _STOP_POLL_S if should_stop is not None else None
-        if deadline is not None:
-            remaining = max(deadline - time.monotonic(), 0.0)
-            wait_s = remaining if wait_s is None else min(wait_s, remaining)
+    with owner as job:
+        proc = subprocess.Popen(
+            job.command(command) if job else list(command), cwd=cwd, env=dict(env),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", start_new_session=job is None,
+        )
+        stdout, stderr = _CapturedStream(output_limit), _CapturedStream(output_limit)
+        readers = [
+            threading.Thread(target=capture.drain, args=(stream,), daemon=True)
+            for capture, stream in ((stdout, proc.stdout), (stderr, proc.stderr))
+        ]
+        timed_out = stopped = False
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         try:
-            proc.wait(timeout=wait_s)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
-            break
-        if should_stop is not None and _stop_requested(should_stop):
-            stopped = True
-            break
-    if timed_out or stopped:
-        _kill_process_tree(proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=_DRAIN_AFTER_KILL_S)
-
+            for reader in readers:
+                reader.start()
+            while True:
+                wait_s = _STOP_POLL_S if should_stop is not None else None
+                if deadline is not None:
+                    remaining = max(deadline - time.monotonic(), 0.0)
+                    wait_s = remaining if wait_s is None else min(wait_s, remaining)
+                try:
+                    proc.wait(timeout=wait_s)
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        timed_out = True
+                        break
+                    if should_stop is not None and _stop_requested(should_stop):
+                        stopped = True
+                        break
+        finally:
+            # A script may exit successfully with a background writer still holding a pipe.
+            if sys.platform != "win32":
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            if proc.poll() is None:
+                if job:
+                    job.terminate()
+                # Also stop an interpreter launcher still starting the trusted bootstrap.
+                proc.kill()
+                proc.wait(timeout=_DRAIN_AFTER_KILL_S)
+        resources = job.finish() if job else None
+    # Closing the job ends remaining Windows descendants before snapshotting files.
     deadline = time.monotonic() + _DRAIN_AFTER_KILL_S
     for reader in readers:
         reader.join(max(0.0, deadline - time.monotonic()))
-    # An escaped descendant may still own a copied pipe handle. Closing that stream
-    # from this thread can block until the descendant exits, defeating the timeout.
-    # The daemon reader owns the handle and will close naturally at EOF.
-
     return CompletedRun(
         returncode=None if timed_out or stopped else proc.returncode,
-        stdout="".join(stdout_chunks),
-        stderr="".join(stderr_chunks),
-        timed_out=timed_out,
-        stopped=stopped,
+        stdout=stdout.text(), stderr=stderr.text(), timed_out=timed_out,
+        stopped=stopped, resources=resources,
     )
 
 
@@ -691,17 +690,6 @@ def artifact_kind(name: str) -> str:
     if name.startswith("cleaned/") and name.lower().endswith((".xlsx", ".json")):
         return "table"
     return KIND_BY_SUFFIX.get(os.path.splitext(name)[1].lower(), "other")
-
-
-def _file_states(root: Path) -> dict[Path, tuple[int, int]]:
-    """``root`` 下每个文件的（大小, 修改时间 ns）：运行前后各取一次，新出现或变了的就是本次产物。"""
-    states: dict[Path, tuple[int, int]] = {}
-    for path in root.rglob("*"):
-        with contextlib.suppress(OSError):
-            if path.is_file():
-                stat = path.stat()
-                states[path] = (stat.st_size, stat.st_mtime_ns)
-    return states
 
 
 def _written_paths(
@@ -757,6 +745,7 @@ class SubprocessRunner:
         store: ArtifactStore | None = None,
         output_limit: int | None = OUTPUT_LIMIT,
         should_stop: Callable[[], bool] | None = None,
+        process_limits: ProcessLimits = ProcessLimits(),
     ) -> None:
         self.spec = spec
         self._workspace = workspace
@@ -765,6 +754,7 @@ class SubprocessRunner:
         self.timeout_s = timeout_s
         self.output_limit = output_limit
         self._should_stop = should_stop
+        self._process_limits = process_limits
 
     @property
     def language(self) -> str:
@@ -801,7 +791,7 @@ class SubprocessRunner:
         )
 
         scan_root = self._workspace.root
-        before = _file_states(scan_root)
+        before = self._workspace.file_states()
 
         check_layout = check_figure_layout in (True, "advisory") and self.language in {"python", "r"}
         command = self.spec.command(executable, str(script_path))
@@ -820,10 +810,14 @@ class SubprocessRunner:
                     R_PROFILE_USER=str(Path(__file__).with_name("figure_layout.R")),
                     OMM_R_FIGURE_LAYOUT=scratch,
                 )
-            completed = run_process_tree(
-                command, cwd=str(scan_root), env=env,
-                timeout_s=limit, should_stop=self._should_stop,
-            )
+            try:
+                completed = run_process_tree(
+                    command, cwd=str(scan_root), env=env,
+                    timeout_s=limit, should_stop=self._should_stop,
+                    output_limit=self.output_limit, process_limits=self._process_limits,
+                )
+            except OSError as exc:
+                return ToolResult(status="failed", error=f"{self.spec.label} 执行器错误：{exc}")
             if scratch is not None and not completed.timed_out and not completed.stopped:
                 if self.language == "r":
                     from .figure_layout import read_r_layouts
@@ -832,15 +826,17 @@ class SubprocessRunner:
                 elif receipt.is_file():
                     with contextlib.suppress(OSError, ValueError):
                         observations = json.loads(receipt.read_text(encoding="utf-8"))
-        after = _file_states(scan_root)
+        after = self._workspace.file_states()
         written = _written_paths(scan_root, before, after)
         streams = {
-            "stdout": clip_output(completed.stdout, self.output_limit),
-            "stderr": clip_output(completed.stderr, self.output_limit),
+            "stdout": completed.stdout,
+            "stderr": completed.stderr,
             # Explicit receipt: absence of changed-file fields in older runners
             # is not proof that a diagnostic left the accepted results intact.
             "workspace_unchanged": before == after,
         }
+        if completed.resources is not None:
+            streams["process_resources"] = completed.resources
         if completed.timed_out:
             return ToolResult(
                 status="timeout",
@@ -854,7 +850,8 @@ class SubprocessRunner:
                 output={**streams, **written},
             )
 
-        artifacts, skipped, layouts = self._collect_artifacts(before, after, ctx, observations)
+        captured, skipped, layouts = self._collect_artifacts(before, after, ctx, observations)
+        artifacts = tuple(captured.values())
         layout_errors = [row for row in layouts if row["status"] in {"overlap", "clipped"}]
         output: dict[str, Any] = {
             "exit_code": completed.returncode,
@@ -913,7 +910,10 @@ class SubprocessRunner:
                 output["figure_layout_warning"] = issue
             else:
                 return ToolResult(status="failed", error=issue, output=output, artifacts=tuple(artifacts))
-        return ToolResult(status="succeeded", output=output, artifacts=tuple(artifacts))
+        return ToolResult(
+            status="succeeded", output=output, artifacts=artifacts,
+            artifact_paths={ref.artifact_id: path for path, ref in captured.items()},
+        )
 
     def _collect_artifacts(
         self,
@@ -921,8 +921,8 @@ class SubprocessRunner:
         after: dict[Path, tuple[int, int]],
         ctx: ToolCallContext,
         observations: list[dict[str, Any]] | None,
-    ) -> tuple[list[ArtifactRef], list[str], list[dict[str, Any]]]:
-        artifacts: list[ArtifactRef] = []
+    ) -> tuple[dict[str, ArtifactRef], list[str], list[dict[str, Any]]]:
+        artifacts: dict[str, ArtifactRef] = {}
         skipped: list[str] = []
         layouts: list[dict[str, Any]] = []
         # Different devices or grob names can yield identical image bytes. A less
@@ -952,15 +952,19 @@ class SubprocessRunner:
             if len(artifacts) >= MAX_ARTIFACTS:
                 skipped.append(f"{path.name} (artifact limit {MAX_ARTIFACTS})")
                 continue
-            size = path.stat().st_size
+            size = after[path][0]
             if size > MAX_ARTIFACT_BYTES:
                 skipped.append(f"{path.name} ({size} bytes over limit)")
                 continue
             if captured_bytes + size > MAX_TOTAL_ARTIFACT_BYTES:
                 skipped.append(f"{path.name} (total artifact bytes over limit {MAX_TOTAL_ARTIFACT_BYTES})")
                 continue
-            content = path.read_bytes()
             relative = path.relative_to(self._workspace.root).as_posix()
+            try:
+                content = self._workspace.read_snapshot_file(path, after[path])
+            except (OSError, WorkspaceViolation) as exc:
+                skipped.append(f"{relative} ({exc})")
+                continue
             if observations is not None:
                 digest = hashlib.sha256(content).hexdigest() if by_digest else None
                 strongest = by_digest.get(digest)
@@ -983,15 +987,13 @@ class SubprocessRunner:
                 elif relative in observed_paths or artifact_kind(path.name) == "figure":
                     layouts.append({"path": relative, "status": "unverified"})
             media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            artifacts.append(
-                self._store.put(
-                    run_id=self._workspace.run_id,
-                    kind=artifact_kind(relative),
-                    name=path.name,
-                    content=content,
-                    media_type=media_type,
-                    producer_step=ctx.step_id,
-                )
+            artifacts[relative] = self._store.put(
+                run_id=self._workspace.run_id,
+                kind=artifact_kind(relative),
+                name=path.name,
+                content=content,
+                media_type=media_type,
+                producer_step=ctx.step_id,
             )
             captured_bytes += len(content)
         return artifacts, skipped, layouts

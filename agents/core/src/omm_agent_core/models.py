@@ -134,6 +134,8 @@ class ToolResult:
     error: str | None = None
     duration_ms: int = 0
     artifacts: tuple[ArtifactRef, ...] = ()
+    # Original workspace paths of immutable captures, for offline reproduction.
+    artifact_paths: dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
