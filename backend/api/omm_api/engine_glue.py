@@ -1299,9 +1299,7 @@ def _llm_wiring_impl(
         # 清洗沙盒执行（H3 前置刀）：数据准备节点经监督者派发沙盒执行体；
         # spawn/结果审计与模型过程事件同路落 run.log（工作台执行轨迹可见）。
         "subagents": SubagentSupervisor(audit=_process_event),
-        # 工具事件的记录（open_engine → _build_tool_invoker）也要进这把锁：三路
-        # 提议人子代理在会话里并行调用知识库工具，record_external 经 _ProjectingSink
-        # 写的是同一个 Session，不串行就会和过程事件 / 记账互相踩。
+        # 引擎事件、模型记账与子代理审计共用数据库会话；同一把锁保护写入和事件序号。
         "control_lock": control_lock,
         # 沙盒配额：运行次数 / 波次 / 每波回合 / 观察长度，默认全不设限（2026-10-14 拍板）
         "sandbox_limits": _sandbox_limits_from_env(),
@@ -2129,6 +2127,7 @@ def _build_engine(
         scheduler=scheduler,
         shadow=shadow,
         on_divergence=_divergence_logger(run.id),
+        lane_parallelism=runtime_settings().lane_parallelism,
     )
     return engine, services, sink
 
@@ -2199,7 +2198,6 @@ def _build_tool_invoker(
     engine: TaskRunEngine,
     snapshot: TaskRunSnapshot,
     run: TaskRunRow,
-    lock: Any = None,
     should_stop: Callable[[], bool] | None = None,
     extras: dict[str, Any] | None = None,
     workspace: TaskWorkspace | None = None,
@@ -2216,9 +2214,7 @@ def _build_tool_invoker(
     与其他产物同一条下载链路；工作区目录只是执行暂存。
     工具事件走引擎 record_external（序列分配必须留在引擎单路径上），
     随 _ProjectingSink 投影成 v1 run.log，工作台执行轨迹可见每次调用。
-    ``lock`` 是控制面写入锁（_llm_wiring_impl 的 control_lock）：方案阶段三路
-    提议人从各自线程调用 knowledge_search / knowledge_read，记录必须与过程
-    事件、记账串行在同一把锁下（与 worker 侧 record_lock 同构）。
+    引擎在分配序号、持久化和更新快照时持有控制面写入锁，与模型用量及过程事件互斥。
     """
     settings = runtime_settings()
     if workspace is None:
@@ -2266,10 +2262,9 @@ def _build_tool_invoker(
         registry.register(spec)
 
     def record(event_type: EventType, payload: dict[str, Any]) -> CoreEvent:
-        if lock is None:
-            return engine.record_external(snapshot, event_type, payload)
-        with lock:
-            return engine.record_external(snapshot, event_type, payload)
+        if extras and "lane_id" in extras:
+            payload = {**payload, "lane_id": extras["lane_id"]}
+        return engine.record_external(snapshot, event_type, payload)
 
     return RecordingInvoker(
         registry.with_allowlist(
@@ -2311,7 +2306,6 @@ def open_engine(
             snapshot,
             run,
             extras=services.extras,
-            lock=services.extras.get("control_lock"),
             should_stop=services.extras.get("run_cancelled"),
         )
         governor = services.extras.get("budget_governor")
@@ -2322,13 +2316,26 @@ def open_engine(
         services.extras["discard_workspace_files"] = shared.discard
 
         def lane_services(
-            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *, paper: bool = False
+            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *,
+            paper: bool = False, lane_id: str | None = None,
         ) -> NodeServices:
             workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256), paper=paper)
             extras = {**services.extras, "discard_workspace_files": workspace.discard}
+            llm = services.llm
+            if lane_id is not None:
+                extras["lane_id"] = lane_id
+                if isinstance(llm, EngineLlmPort):
+                    llm = llm.for_lane(lane_id)
+                if progress := extras.get("progress"):
+                    def lane_progress(payload: dict[str, Any]) -> None:
+                        progress({**payload, "lane_id": lane_id})
+
+                    extras["progress"] = lane_progress
+                    if supervisor := extras.get("subagents"):
+                        extras["subagents"] = supervisor.with_audit(lane_progress)
             scoped = _build_tool_invoker(session, engine, snapshot, run, extras=extras,
-                lock=extras.get("control_lock"), should_stop=extras.get("run_cancelled"), workspace=workspace)
-            return replace(services, tools=_BudgetedInvoker(scoped, governor) if governor else scoped, extras=extras)
+                should_stop=extras.get("run_cancelled"), workspace=workspace)
+            return replace(services, llm=llm, tools=_BudgetedInvoker(scoped, governor) if governor else scoped, extras=extras)
 
         services.extras["lane_services"] = lane_services
     return engine, snapshot

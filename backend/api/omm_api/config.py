@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from pydantic import Field, SecretStr
+from pydantic import Field, PositiveInt, SecretStr
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # 放慢到 5s 让六阶段推进可以被逐页跟随（真实节点接入后此参数退役）。
     runner_enabled: bool = True
     runner_tick_seconds: float = 5.0
+    lane_parallelism: PositiveInt = 2
 
     # SSE 轮询与心跳间隔（秒）。事件表是事实来源，Redis 通知后续批次引入。
     sse_poll_seconds: float = 0.5

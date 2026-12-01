@@ -1,4 +1,4 @@
-"""Serial subquestion execution under a shared experiment/validation stage."""
+"""Isolated subquestion inputs and deterministic experiment/validation stage joins."""
 
 from __future__ import annotations
 
@@ -40,6 +40,10 @@ def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, A
             f"子问题 {key} {question['text']}",
             str(experiment.get("experiment_summary") or experiment.get("stdout_tail") or ""),
         ]
+        baseline = prior["EXPERIMENTING"].get("device_baseline")
+        if baseline:
+            experiment["device_baseline"] = baseline
+            material.append(baseline["summary"])
         for dep, out in dependencies.items():
             material.append(
                 f"依赖 {dep} {out.get('validation_summary', '')}\n"

@@ -21,6 +21,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Mapping
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -147,6 +148,12 @@ class SubagentSupervisor:
         self._gate = threading.Semaphore(max_concurrency)
         self._audit = audit
         self._clock = clock
+
+    def with_audit(self, audit: AuditListener) -> SubagentSupervisor:
+        """Use a branch's audit callback while sharing the run's concurrency limit."""
+        scoped = copy(self)
+        scoped._audit = audit
+        return scoped
 
     def spawn(
         self,

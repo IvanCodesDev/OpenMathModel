@@ -26,6 +26,7 @@ limit outwards (``snapshot``, the supervisor's spawn audit) maps them to
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -129,6 +130,7 @@ class BudgetGovernor:
         self._default_node_budget = default_node_budget or NodeBudget()
         self._clock = clock
         self._started = clock()
+        self._sandbox_lock = threading.Lock()
         self._total_tokens = 0
         self._llm_calls = 0
         self._sandbox_runs = 0
@@ -165,6 +167,13 @@ class BudgetGovernor:
             self._node_tokens[node_id] = max(int(tokens), 0)
 
     # -- checks & charges --------------------------------------------------------
+
+    def has_llm_limit(self, node_id: str | None) -> bool:
+        """A concurrent caller needs the previous reply's charge before admission."""
+        node_budget = self._node_budgets.get(node_id, self._default_node_budget) if node_id else None
+        return (not is_unlimited(self._budget.max_total_tokens)
+                or not is_unlimited(self._budget.max_llm_calls)
+                or (node_budget is not None and not is_unlimited(node_budget.max_tokens)))
 
     def check_llm_call(self, node_id: str | None = None) -> None:
         """Pre-flight: raise E310/E320 rather than spend over the line.
@@ -209,13 +218,14 @@ class BudgetGovernor:
         """Charged up front; the run that crosses the line never starts."""
         self._check_wall_clock()
         max_runs = self._budget.max_sandbox_runs
-        if not is_unlimited(max_runs) and self._sandbox_runs + 1 > max_runs:
-            raise AgentError(
-                ErrorCode.BUDGET_RUN,
-                f"沙箱运行次数将超过上限 {max_runs}",
-                context=self.snapshot(),
-            )
-        self._sandbox_runs += 1
+        with self._sandbox_lock:
+            if not is_unlimited(max_runs) and self._sandbox_runs + 1 > max_runs:
+                raise AgentError(
+                    ErrorCode.BUDGET_RUN,
+                    f"沙箱运行次数将超过上限 {max_runs}",
+                    context=self.snapshot(),
+                )
+            self._sandbox_runs += 1
 
     def _check_wall_clock(self) -> None:
         limit = self._budget.max_wall_clock_s

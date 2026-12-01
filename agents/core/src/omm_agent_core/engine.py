@@ -20,7 +20,9 @@ control-flow event sequence, so the shadow must not touch it).
 
 from __future__ import annotations
 
+import threading
 import traceback
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -75,7 +77,13 @@ class TaskRunEngine:
         scheduler: Scheduler | None = None,
         shadow: Scheduler | None = None,
         on_divergence: DivergenceHook | None = None,
+        lane_parallelism: int = 1,
     ) -> None:
+        if lane_parallelism < 1:
+            raise ValueError("lane_parallelism must be positive")
+        self._lane_parallelism = lane_parallelism
+        # The API also uses this lock for usage and progress writes on its session.
+        self._event_lock = services.extras.get("control_lock") or threading.RLock()
         self._sink = sink
         self._clock = clock
         self._ids = ids
@@ -103,17 +111,18 @@ class TaskRunEngine:
         payload: dict[str, Any],
         collected: list[AgentEvent],
     ) -> AgentEvent:
-        event = AgentEvent(
-            run_id=snapshot.run_id,
-            seq=snapshot.last_event_seq + 1,
-            event_type=event_type,
-            payload=payload,
-            created_at=self._clock.now_iso(),
-        )
-        self._sink.emit(event)  # persist first ...
-        apply_event(snapshot, event)  # ... then advance the materialized state
-        collected.append(event)
-        return event
+        with self._event_lock:
+            event = AgentEvent(
+                run_id=snapshot.run_id,
+                seq=snapshot.last_event_seq + 1,
+                event_type=event_type,
+                payload=payload,
+                created_at=self._clock.now_iso(),
+            )
+            self._sink.emit(event)  # persist first ...
+            apply_event(snapshot, event)  # ... then advance the materialized state
+            collected.append(event)
+            return event
 
     def record_external(
         self,
@@ -172,6 +181,12 @@ class TaskRunEngine:
         # A crash between publishing the join and dispatching its review/redo leaves
         # the completed lane records as the durable description of the pending gate.
         last = snapshot.steps[-1] if snapshot.steps else None
+        if (last and last.lane_order and last.status is StepStatus.FAILED
+                and last.state is snapshot.state and not snapshot.force_rerun):
+            # STEP_FAILED and RUN_FAILED have separate durable checkpoints.
+            self._record(snapshot, EventType.RUN_FAILED,
+                         {"failed_state": last.state.value, "error": last.error or "step failed"}, events)
+            return AdvanceOutcome(AdvanceOutcome.FAILED, snapshot, events)
         if (last and last.lane_order and last.status is StepStatus.SUCCEEDED
                 and last.state is snapshot.state and not snapshot.force_rerun
                 and last.state.value not in snapshot.review_decisions
@@ -229,7 +244,7 @@ class TaskRunEngine:
         if failure is not None:
             result = failure
         elif questions:
-            joined = self._advance_lane(snapshot, step, questions, events)
+            joined = self._advance_lanes(snapshot, step, questions, events)
             if joined is None:
                 return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
             result = joined
@@ -262,15 +277,11 @@ class TaskRunEngine:
             return self._after_success(snapshot, step, result, events)
 
         # failure path
-        failed_payload: dict[str, Any] = {
-            "step_id": step_id,
-            "error": result.error or "step failed",
-        }
-        if step.lane_order and result.error_code == ErrorCode.GRAPH_JOIN_FAILED.value:
-            failed_payload["lane_id"] = next((key for key in step.lane_order if key not in step.lanes), None)
-        if result.error_code:
-            failed_payload["error_code"] = result.error_code
-        self._record(snapshot, EventType.STEP_FAILED, failed_payload, events)
+        if step.status is not StepStatus.FAILED:
+            self._record(snapshot, EventType.STEP_FAILED, {
+                "step_id": step_id, "error": result.error or "step failed",
+                **({"error_code": result.error_code} if result.error_code else {}),
+            }, events)
         self._record(
             snapshot,
             EventType.RUN_FAILED,
@@ -599,17 +610,92 @@ class TaskRunEngine:
             return {}
         return dict(budget(snapshot, source) or {})
 
-    def _advance_lane(
+    def _advance_lanes(
         self, snapshot: TaskRunSnapshot, step: StepRun, questions: list[dict[str, Any]],
         events: list[AgentEvent],
     ) -> NodeResult | None:
-        question = next((q for q in questions if q["id"] not in step.lanes), None)
-        if question is None:
+        """Checkpoint ready questions as they finish and publish only a complete join."""
+        remaining = {q["id"]: q for q in questions if q["id"] not in step.lanes}
+        identity = {"node_id": step.state.value.lower(), "step_id": step.step_id}
+
+        def can_dispatch() -> bool:
+            return step.status is StepStatus.RUNNING and not snapshot.paused
+
+        def ready(slots: int) -> list[dict[str, Any]]:
+            return [
+                question for question in remaining.values()
+                if all(dep in step.lanes for dep in question["depends_on"])
+            ][:slots]
+
+        def start(key: str) -> str | None:
+            with self._event_lock:
+                if not can_dispatch():
+                    return None
+                del remaining[key]
+                started = self._record(snapshot, EventType.LANE_STARTED, {**identity, "lane_id": key}, events)
+                return f"{step.step_id}/{started.seq}/{self._ids.new_id('lane')}"
+
+        def checkpoint(key: str, workspace: str, result: NodeResult) -> NodeResult | None:
+            with self._event_lock:
+                # A concurrent cancel or redo has already closed this attempt.
+                if step.status is not StepStatus.RUNNING:
+                    return None
+                if result.status not in (NodeResult.SUCCEEDED, NodeResult.NEEDS_REVIEW):
+                    failure = NodeResult.failed(
+                        f"[E440] 子问题 {key} 的{step.state.value}失败：{result.error}",
+                        error_code=ErrorCode.GRAPH_JOIN_FAILED.value,
+                    )
+                    # Persist the failed join before waiting for in-flight siblings.
+                    self._record(snapshot, EventType.STEP_FAILED, {
+                        "step_id": step.step_id, "lane_id": key, "error": failure.error,
+                        "error_code": failure.error_code,
+                    }, events)
+                    return failure
+                record = {
+                    "outputs": result.outputs, "workspace": workspace, "review_meta": result.review_meta,
+                    "review_reason": result.review_reason, "artifacts": [a.to_dict() for a in result.artifacts],
+                }
+                self._record(snapshot, EventType.LANE_SUCCEEDED, {**identity, "lane_id": key, "result": record}, events)
+                return None
+
+        available = ready(self._lane_parallelism)
+        if len(available) == 1:
+            question = available[0]
+            key = question["id"]
+            workspace = start(key)
+            if workspace is None:
+                return None
+            failure = checkpoint(key, workspace, self._run_lane(snapshot, step, question, workspace))
+            if failure is not None:
+                return failure
+        elif available:
+            pending: dict[Future[NodeResult], tuple[str, str]] = {}
+            with ThreadPoolExecutor(max_workers=self._lane_parallelism, thread_name_prefix="omm-lane") as pool:
+                while available or pending:
+                    for question in available:
+                        key = question["id"]
+                        workspace = start(key)
+                        if workspace is None:
+                            break
+                        future = pool.submit(self._run_lane, snapshot, step, question, workspace)
+                        pending[future] = (key, workspace)
+                    if not pending:
+                        break
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        key, workspace = pending.pop(future)
+                        failure = checkpoint(key, workspace, future.result())
+                        if failure is not None:
+                            return failure
+                    available = ready(self._lane_parallelism - len(pending))
+        if can_dispatch() and len(step.lanes) == len(questions):
             return join_lanes(step)
+        return None
+
+    def _run_lane(
+        self, snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, Any], workspace: str,
+    ) -> NodeResult:
         key = question["id"]
-        workspace = f"{step.step_id}/{snapshot.last_event_seq + 1}/{self._ids.new_id('lane')}"
-        identity = {"node_id": step.state.value.lower(), "step_id": step.step_id, "lane_id": key}
-        self._record(snapshot, EventType.LANE_STARTED, identity, events)
         services = self._services
         try:
             ctx = lane_context(snapshot, step, question)
@@ -617,19 +703,12 @@ class TaskRunEngine:
             if factory is not None:
                 source = snapshot.outputs.get("EXPERIMENTING", {}).get("lane_workspaces", {}).get(key)
                 deps = {dep: lane_tables(step.lanes[dep], step.state) for dep in question["depends_on"]}
-                services = factory(workspace, source if step.state is TaskState.VALIDATING else None, deps)
+                services = factory(workspace, source if step.state is TaskState.VALIDATING else None, deps, lane_id=key)
             elif services.tools is not None:
                 raise ValueError("分支未绑定独立工作区")
-            result = self._invoke(ctx, services)
+            return self._invoke(ctx, services)
         except Exception as exc:
-            result = NodeResult.failed(str(exc))
-        if result.status not in (NodeResult.SUCCEEDED, NodeResult.NEEDS_REVIEW):
-            return NodeResult.failed(f"[E440] 子问题 {key} 的{step.state.value}失败：{result.error}",
-                                     error_code=ErrorCode.GRAPH_JOIN_FAILED.value)
-        checkpoint = {"outputs": result.outputs, "workspace": workspace, "review_meta": result.review_meta,
-                      "review_reason": result.review_reason, "artifacts": [a.to_dict() for a in result.artifacts]}
-        self._record(snapshot, EventType.LANE_SUCCEEDED, {**identity, "result": checkpoint}, events)
-        return join_lanes(step) if len(step.lanes) == len(questions) else None
+            return NodeResult.failed(str(exc))
 
     def _run_node(
         self, snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int

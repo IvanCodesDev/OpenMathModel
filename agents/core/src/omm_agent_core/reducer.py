@@ -126,11 +126,15 @@ def _on_artifact_produced(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
 def _on_lane_event(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     payload = event.payload
     step = _require_step(snapshot, payload["step_id"])
-    pending = next((key for key in step.lane_order if key not in step.lanes), None)
-    if pending is None or step.status is not StepStatus.RUNNING or payload["lane_id"] != pending:
+    key = payload["lane_id"]
+    if step.status is not StepStatus.RUNNING or key not in step.lane_order or key in step.lanes:
+        raise ReduceError("lane event outside the active step or already completed")
+    questions = snapshot.outputs.get(TaskState.PROBLEM_ANALYSIS.value, {}).get("subquestions", [])
+    question = next((q for q in questions if q["id"] == key), None)
+    if question is None or any(dep not in step.lanes for dep in question["depends_on"]):
         raise ReduceError("lane event outside the active step or dependency order")
     if event.event_type is EventType.LANE_SUCCEEDED:
-        step.lanes[pending] = dict(payload["result"])
+        step.lanes[key] = dict(payload["result"])
 
 
 def _on_step_succeeded(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:

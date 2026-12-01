@@ -11,11 +11,45 @@ import hashlib
 import os
 import re
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO, Protocol, runtime_checkable
 
+from .file_sharing import retry_shared_file
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _open_blob(path: Path) -> BinaryIO | None:
+    try:
+        return retry_shared_file(lambda: path.open("rb"))
+    except FileNotFoundError:
+        return None
+
+
+def _matches_digest(path: Path, digest: str) -> bool:
+    handle = _open_blob(path)
+    if handle is None:
+        return False
+    with handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest() == digest
+
+
+def _publish_blob(temporary: str, target: Path, digest: str) -> None:
+    if os.name == "nt":
+        # Windows rename creates the name only if absent. Concurrent publishers
+        # reuse the winner without replacing a file currently being read.
+        try:
+            os.rename(temporary, target)
+            return
+        except (FileExistsError, PermissionError):
+            if _matches_digest(target, digest):
+                return
+    try:
+        os.replace(temporary, target)
+    except PermissionError:
+        if not _matches_digest(target, digest):
+            raise
 
 
 @runtime_checkable
@@ -42,15 +76,8 @@ class LocalContentStore:
     def put(self, content: bytes) -> tuple[str, int]:
         digest = hashlib.sha256(content).hexdigest()
         target = self._path(digest)
-        try:
-            with target.open("rb") as existing:
-                actual = hashlib.sha256()
-                for chunk in iter(lambda: existing.read(1024 * 1024), b""):
-                    actual.update(chunk)
-                if actual.hexdigest() == digest:
-                    return digest, len(content)
-        except FileNotFoundError:
-            pass
+        if _matches_digest(target, digest):
+            return digest, len(content)
         # 文件存在不等于内容仍正确；重跑产出相同的正确字节时也要修复损坏对象。
         # 新字节已按目标摘要计算，仍通过原子替换发布，读者不会看到半份内容。
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,20 +85,14 @@ class LocalContentStore:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(content)
-            os.replace(tmp_name, target)
-        except BaseException:
-            try:
+            retry_shared_file(lambda: _publish_blob(tmp_name, target, digest))
+        finally:
+            with suppress(OSError):
                 os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
         return digest, len(content)
 
     def open(self, sha256: str) -> BinaryIO | None:
-        target = self._path(sha256)
-        if not target.exists():
-            return None
-        return target.open("rb")
+        return _open_blob(self._path(sha256))
 
     def exists(self, sha256: str) -> bool:
         return self._path(sha256).exists()

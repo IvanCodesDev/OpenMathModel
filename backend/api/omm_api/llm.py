@@ -27,6 +27,8 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, nullcontext
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -1660,6 +1662,21 @@ class EngineLlmPort:
         # 下一次节点执行自然生效（§11.3「下一次节点执行注入」的落点）。
         self._user_notes = tuple(user_notes)
         self._lock = lock if lock is not None else threading.RLock()
+        self._lane_id: str | None = None
+        self._llm_admission = threading.Lock()
+
+    def for_lane(self, lane_id: str) -> EngineLlmPort:
+        """Scope event attribution while sharing the session lock and budget ledger."""
+        scoped = copy(self)
+        scoped._lane_id = lane_id
+        return scoped
+
+    def _lane_admission(self, node_id: str | None) -> AbstractContextManager[Any]:
+        # A finite token limit can be checked again only after the preceding reply
+        # is charged. Keep DB writes and sandbox work free to proceed meanwhile.
+        if self._lane_id is not None and self._budget is not None and self._budget.has_llm_limit(node_id):
+            return self._llm_admission
+        return nullcontext()
 
     @property
     def lock(self) -> threading.RLock:
@@ -1671,7 +1688,7 @@ class EngineLlmPort:
             return
         try:
             with self._lock:
-                self._on_event(payload)
+                self._on_event({**payload, "lane_id": self._lane_id} if self._lane_id is not None else payload)
         except Exception:  # noqa: BLE001 - 过程展示事件绝不允许影响执行本身
             logger.exception("llm 过程事件回调失败")
 
@@ -1767,10 +1784,11 @@ class EngineLlmPort:
                 "请修正以上问题，重新只输出一个符合输出要求的 JSON 对象。"
             )
         messages = [{"role": "user", "content": prompt}]
-        outcome = self._complete_with_transport_retry(
-            prompt_id, node_id, messages, repair=bool(repair_error)
-        )
-        return self._account_and_emit(prompt_id, node_id, outcome, prompt_text=prompt)
+        with self._lane_admission(node_id):
+            outcome = self._complete_with_transport_retry(
+                prompt_id, node_id, messages, repair=bool(repair_error)
+            )
+            return self._account_and_emit(prompt_id, node_id, outcome, prompt_text=prompt)
 
     def chat_text(self, messages: list[dict[str, str]], *, label: str) -> str:
         """会话式调用（skills 侧 chat_adapter 的鸭子契约）：沙盒执行体的多轮
@@ -1794,14 +1812,15 @@ class EngineLlmPort:
                     break
             else:
                 wire.insert(0, {"role": "system", "content": notes.strip()})
-        outcome = self._complete_with_transport_retry(label, node_id, wire, repair=False)
         # 会话没有单条 prompt 文本：指纹与用量粗估都以整个消息序列的规范化
         # 序列化为准（与 ContextAssembler 的 prompt_hash 同一构造思路）。
         canonical = json.dumps(
             [[str(m.get("role") or ""), str(m.get("content") or "")] for m in wire],
             ensure_ascii=False,
         )
-        text = self._account_and_emit(label, node_id, outcome, prompt_text=canonical)
+        with self._lane_admission(node_id):
+            outcome = self._complete_with_transport_retry(label, node_id, wire, repair=False)
+            text = self._account_and_emit(label, node_id, outcome, prompt_text=canonical)
         note = lead_in_note(text)
         if note:
             self._emit({"kind": "agent_note", "prompt_id": label, "text": note})

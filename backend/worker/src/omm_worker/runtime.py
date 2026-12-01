@@ -100,6 +100,7 @@ class WorkerConfig:
     #: 沙盒执行体配额覆盖（运行次数 / 波次 / 每波回合 / 观察长度），经 extras["sandbox_limits"]
     #: 交给节点；None 时节点按 §4.7 设计数。
     sandbox_limits: SandboxLimits | None = None
+    lane_parallelism: int = 2
     process_limits: ProcessLimits = ProcessLimits()
 
     @property
@@ -348,6 +349,7 @@ class WorkerRuntime:
             scheduler=scheduler,
             shadow=shadow,
             on_divergence=on_divergence,
+            lane_parallelism=self.config.lane_parallelism,
         )
         return engine, services
 
@@ -362,7 +364,8 @@ class WorkerRuntime:
         self._bind_workspace(engine, snapshot, services, workspace)
 
         def lane_services(
-            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *, paper: bool = False
+            key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *,
+            paper: bool = False, lane_id: str | None = None,
         ) -> NodeServices:
             scoped = replace(services, extras=dict(services.extras))
 
@@ -372,14 +375,14 @@ class WorkerRuntime:
                 return path.open("rb") if path.is_file() else None
 
             branch = workspace.for_lane(key, experiment, deps, read_artifact, paper=paper)
-            self._bind_workspace(engine, snapshot, scoped, branch)
+            self._bind_workspace(engine, snapshot, scoped, branch, lane_id=lane_id)
             return scoped
 
         services.extras["lane_services"] = lane_services
         return engine, snapshot
 
     def _bind_workspace(self, engine: TaskRunEngine, snapshot: TaskRunSnapshot,
-                        services: NodeServices, workspace: TaskWorkspace) -> None:
+                        services: NodeServices, workspace: TaskWorkspace, *, lane_id: str | None = None) -> None:
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件；
         # 与 API 侧 open_engine 同构）
         services.extras["discard_workspace_files"] = workspace.discard
@@ -426,14 +429,10 @@ class WorkerRuntime:
             registry.register(spec)
         # 最小授权：允许列表与调用方层级封顶 execute；工具事件
         # 经引擎 record_external 落日志（序列分配必须留在引擎单路径上）。
-        # 方案阶段的三路 Proposer 子代理并行（H3 fan-out），审计与知识库工具调用
-        # 会从多个线程到达：引擎的 emit→apply 单路径不是线程安全的，外部记录
-        # 一律经同一把锁串行。
-        record_lock = threading.Lock()
-
         def record(event_type: EventType, payload: dict[str, Any]) -> None:
-            with record_lock:
-                engine.record_external(snapshot, event_type, payload)
+            if lane_id is not None:
+                payload = {**payload, "lane_id": lane_id}
+            engine.record_external(snapshot, event_type, payload)
 
         services.tools = RecordingInvoker(
             registry.with_allowlist(
@@ -455,9 +454,11 @@ class WorkerRuntime:
         # 沙盒执行体（H3）：清洗/实验节点经监督者派发子代理；spawn 与结果
         # 审计走 record_external 落 TOOL_CALLED（payload.tool="subagent:<kind>"，
         # §8.3），与工具调用同一条事件序列（与 API 侧落 run.log 的定位同构）。
-        services.extras["subagents"] = SubagentSupervisor(
-            audit=lambda payload: record(EventType.TOOL_CALLED, payload)
-        )
+        def audit(payload: dict[str, Any]) -> None:
+            record(EventType.TOOL_CALLED, payload)
+
+        supervisor = services.extras.get("subagents")
+        services.extras["subagents"] = supervisor.with_audit(audit) if supervisor else SubagentSupervisor(audit=audit)
 
 
 class WorkerLoop:
