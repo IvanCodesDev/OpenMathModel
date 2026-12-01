@@ -724,6 +724,29 @@
         "title": "ArtifactText",
         "type": "object"
       },
+      "Assigned": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeAssignment"
+              },
+              {
+                "$ref": "#/components/schemas/ExperimentAssignment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "Assigned",
+        "type": "object"
+      },
       "Assumption": {
         "additionalProperties": false,
         "properties": {
@@ -845,6 +868,139 @@
           "text"
         ],
         "title": "AttachmentParseResult",
+        "type": "object"
+      },
+      "AttemptView": {
+        "properties": {
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "claimed_at": {
+            "title": "Claimed At",
+            "type": "integer"
+          },
+          "delivery": {
+            "title": "Delivery",
+            "type": "integer"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "execution_events": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReceivedEvent"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Events"
+          },
+          "execution_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OutputFile"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Files"
+          },
+          "output_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Sha256"
+          },
+          "status": {
+            "enum": [
+              "leased",
+              "completed",
+              "expired",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "delivery",
+          "claimed_at",
+          "ended_at",
+          "status",
+          "execution_receipt",
+          "artifact_id",
+          "output_sha256",
+          "error",
+          "last_verification"
+        ],
+        "title": "AttemptView",
         "type": "object"
       },
       "AuditFinding": {
@@ -1351,6 +1507,16 @@
             "title": "Attachments",
             "type": "array"
           },
+          "client_tools": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientCapabilitySet"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "endpoint_id": {
             "anyOf": [
               {
@@ -1476,6 +1642,11 @@
             "title": "Text",
             "type": "string"
           },
+          "transient": {
+            "default": false,
+            "title": "Transient",
+            "type": "boolean"
+          },
           "web_search": {
             "anyOf": [
               {
@@ -1510,6 +1681,117 @@
           }
         },
         "title": "ChatTurnTraceRequest",
+        "type": "object"
+      },
+      "Checkpoint": {
+        "properties": {
+          "next_offset": {
+            "title": "Next Offset",
+            "type": "integer"
+          },
+          "prefix_sha256": {
+            "title": "Prefix Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "next_offset",
+          "prefix_sha256"
+        ],
+        "title": "Checkpoint",
+        "type": "object"
+      },
+      "ClaimResponse": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimedProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "ClaimResponse",
+        "type": "object"
+      },
+      "Claimed": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimedExperiment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "Claimed",
+        "type": "object"
+      },
+      "ClaimedExperiment": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegressionSpec"
+              },
+              {
+                "$ref": "#/components/schemas/CompletenessSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ViewsSpec"
+              }
+            ],
+            "title": "Spec"
+          }
+        },
+        "required": [
+          "lease",
+          "id",
+          "spec"
+        ],
+        "title": "ClaimedExperiment",
+        "type": "object"
+      },
+      "ClaimedProbe": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "id"
+        ],
+        "title": "ClaimedProbe",
         "type": "object"
       },
       "CleaningDecision": {
@@ -1787,6 +2069,87 @@
         "title": "CleaningStatus",
         "type": "string"
       },
+      "ClientActionResult": {
+        "properties": {
+          "halt": {
+            "default": false,
+            "title": "Halt",
+            "type": "boolean"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "output": {
+            "maxLength": 24000,
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "output"
+        ],
+        "title": "ClientActionResult",
+        "type": "object"
+      },
+      "ClientCapabilitySet": {
+        "properties": {
+          "token": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ClientTool"
+            },
+            "maxItems": 96,
+            "minItems": 1,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "token",
+          "tools"
+        ],
+        "title": "ClientCapabilitySet",
+        "type": "object"
+      },
+      "ClientTool": {
+        "properties": {
+          "description": {
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "name": {
+            "pattern": "^client_[a-zA-Z0-9_]{1,64}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "input_schema"
+        ],
+        "title": "ClientTool",
+        "type": "object"
+      },
       "CodeRequest": {
         "properties": {
           "code": {
@@ -1800,6 +2163,141 @@
           "code"
         ],
         "title": "CodeRequest",
+        "type": "object"
+      },
+      "CompletenessReport": {
+        "additionalProperties": false,
+        "properties": {
+          "missing_counts": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Missing Counts",
+            "type": "array"
+          },
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/CompletenessSpec"
+          }
+        },
+        "required": [
+          "spec",
+          "rows",
+          "missing_counts"
+        ],
+        "title": "CompletenessReport",
+        "type": "object"
+      },
+      "CompletenessRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "method": {
+            "const": "csv-completeness-v1",
+            "title": "Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "input_id",
+          "columns"
+        ],
+        "title": "CompletenessRequest",
+        "type": "object"
+      },
+      "CompletenessSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "input_size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 4194304.0,
+            "title": "Input Size",
+            "type": "integer"
+          },
+          "method": {
+            "const": "csv-completeness-v1",
+            "title": "Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "input_id",
+          "columns",
+          "input_sha256",
+          "input_size"
+        ],
+        "title": "CompletenessSpec",
+        "type": "object"
+      },
+      "Computed": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "computation_finished",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "default": "computed",
+            "enum": [
+              "computed",
+              "local_cache"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Computed",
         "type": "object"
       },
       "CreatePaperExportInput": {
@@ -2539,6 +3037,499 @@
         "title": "DeliveryRecord",
         "type": "object"
       },
+      "DeviceBaselineStatus": {
+        "properties": {
+          "adopted_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adopted Version"
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "assignment_version": {
+            "title": "Assignment Version",
+            "type": "integer"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_state": {
+            "enum": [
+              "online",
+              "offline",
+              "unreported",
+              "revoked",
+              "missing",
+              "pairing",
+              "expired"
+            ],
+            "title": "Device State",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "last_verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "planned",
+              "queued",
+              "leased",
+              "lease_expired",
+              "returned",
+              "verified",
+              "adopted",
+              "verification_failed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "report_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Sha256"
+          },
+          "selection": {
+            "enum": [
+              "specified",
+              "compatible",
+              "reassigned"
+            ],
+            "title": "Selection",
+            "type": "string"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegressionSpec"
+              },
+              {
+                "$ref": "#/components/schemas/CompletenessSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ViewsSpec"
+              }
+            ],
+            "title": "Spec"
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceTransferStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "device_state",
+          "selection",
+          "assignment_version",
+          "spec",
+          "phase",
+          "message"
+        ],
+        "title": "DeviceBaselineStatus",
+        "type": "object"
+      },
+      "DeviceChatTurnStartRequest": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "client_tools": {
+            "$ref": "#/components/schemas/ClientCapabilitySet"
+          },
+          "endpoint_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint Id"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/ChatImageModel"
+            },
+            "maxItems": 4,
+            "title": "Images",
+            "type": "array"
+          },
+          "intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatIntakeModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessageModel"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "opening": {
+            "const": false,
+            "default": false,
+            "title": "Opening",
+            "type": "boolean"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "route_context": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Context"
+          },
+          "route_question": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Question"
+          },
+          "route_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatRouteStateModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_id": {
+            "maxLength": 64,
+            "pattern": "^(run|chat)_[A-Za-z0-9]{6,40}$",
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 100000,
+            "title": "Text",
+            "type": "string"
+          },
+          "transient": {
+            "default": false,
+            "title": "Transient",
+            "type": "boolean"
+          },
+          "web_search": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本轮联网选择。省略时兼容旧客户端的文本触发规则。",
+            "title": "Web Search"
+          }
+        },
+        "required": [
+          "messages",
+          "scope_id",
+          "client_tools"
+        ],
+        "title": "DeviceChatTurnStartRequest",
+        "type": "object"
+      },
+      "DeviceCredential": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "token"
+        ],
+        "title": "DeviceCredential",
+        "type": "object"
+      },
+      "DeviceInventoryItem": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutorProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "pairing",
+              "expired",
+              "revoked",
+              "unreported",
+              "online",
+              "offline"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "state",
+          "last_seen_at",
+          "profile"
+        ],
+        "title": "DeviceInventoryItem",
+        "type": "object"
+      },
+      "DeviceTaskManifest": {
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/TaskInput"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "method": {
+            "enum": [
+              "csv-completeness-v1",
+              "linear-regression-v1",
+              "csv-views-v1"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "anyOf": [
+                {
+                  "const": "report.json",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                  "type": "string"
+                }
+              ]
+            },
+            "title": "Outputs",
+            "type": "array"
+          },
+          "version": {
+            "enum": [
+              1,
+              2,
+              3,
+              4
+            ],
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "method",
+          "inputs",
+          "outputs"
+        ],
+        "title": "DeviceTaskManifest",
+        "type": "object"
+      },
+      "DeviceTransferStatus": {
+        "properties": {
+          "attempt_id": {
+            "title": "Attempt Id",
+            "type": "integer"
+          },
+          "complete_files": {
+            "title": "Complete Files",
+            "type": "integer"
+          },
+          "delivery": {
+            "title": "Delivery",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/TransferFileStatus"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "published": {
+            "title": "Published",
+            "type": "boolean"
+          },
+          "received_bytes": {
+            "title": "Received Bytes",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "delivery",
+          "files",
+          "complete_files",
+          "received_bytes",
+          "total_bytes",
+          "published"
+        ],
+        "title": "DeviceTransferStatus",
+        "type": "object"
+      },
       "DocumentDraft": {
         "additionalProperties": false,
         "description": "论文编辑页正文投影：PAPER_WRITING 阶段真实 LLM 节点的最新成功输出（结构化论文草稿）。version/updated_at 支撑后续论文编辑的版本演进；markdown 产物本体沿 Artifact 下载链路获取。",
@@ -2652,6 +3643,222 @@
           "updated_at"
         ],
         "title": "DocumentDraft",
+        "type": "object"
+      },
+      "EventBatch": {
+        "properties": {
+          "events": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "computation_finished": "#/components/schemas/Computed",
+                  "input_verified": "#/components/schemas/InputVerified",
+                  "output_transferred": "#/components/schemas/OutputTransferred"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/InputVerified"
+                },
+                {
+                  "$ref": "#/components/schemas/Computed"
+                },
+                {
+                  "$ref": "#/components/schemas/OutputTransferred"
+                }
+              ]
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Events",
+            "type": "array"
+          },
+          "first_seq": {
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "First Seq",
+            "type": "integer"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "first_seq",
+          "events"
+        ],
+        "title": "EventBatch",
+        "type": "object"
+      },
+      "ExecutionReceipt": {
+        "properties": {
+          "claimed_at": {
+            "title": "Claimed At",
+            "type": "integer"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ExecutorProfile"
+          },
+          "profile_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Profile Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "claimed_at",
+          "profile_sha256",
+          "profile"
+        ],
+        "title": "ExecutionReceipt",
+        "type": "object"
+      },
+      "ExecutorProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "architecture": {
+            "maxLength": 64,
+            "title": "Architecture",
+            "type": "string"
+          },
+          "languages": {
+            "maxProperties": 16,
+            "patternProperties": {
+              "^[a-z][a-z0-9_+-]{0,31}$": {
+                "$ref": "#/components/schemas/ProfileRuntime"
+              }
+            },
+            "title": "Languages",
+            "type": "object"
+          },
+          "logical_cpus": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logical Cpus"
+          },
+          "methods": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Methods",
+            "type": "array"
+          },
+          "os": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Os",
+            "type": "string"
+          },
+          "physical_memory_mib": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 17592186044416.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Memory Mib"
+          },
+          "version": {
+            "const": 1,
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "worker_python": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Worker Python",
+            "type": "string"
+          }
+        },
+        "required": [
+          "methods",
+          "languages",
+          "os",
+          "architecture",
+          "worker_python"
+        ],
+        "title": "ExecutorProfile",
+        "type": "object"
+      },
+      "ExperimentAssignment": {
+        "properties": {
+          "execution_events": {
+            "default": false,
+            "title": "Execution Events",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "experiment",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegressionSpec"
+              },
+              {
+                "$ref": "#/components/schemas/CompletenessSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ViewsSpec"
+              }
+            ],
+            "title": "Spec"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceTaskManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "lease",
+          "id",
+          "spec",
+          "kind"
+        ],
+        "title": "ExperimentAssignment",
         "type": "object"
       },
       "ExperimentFigure": {
@@ -2789,7 +3996,118 @@
         "title": "ExperimentSummary",
         "type": "object"
       },
-      "Failure": {
+      "ExperimentView": {
+        "properties": {
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "execution_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "output_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Sha256"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegressionSpec"
+              },
+              {
+                "$ref": "#/components/schemas/CompletenessSpec"
+              },
+              {
+                "$ref": "#/components/schemas/ViewsSpec"
+              }
+            ],
+            "title": "Spec"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "device_id",
+          "status",
+          "attempts",
+          "spec",
+          "artifact_id",
+          "output_sha256",
+          "error"
+        ],
+        "title": "ExperimentView",
+        "type": "object"
+      },
+      "Failure-Input": {
+        "properties": {
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "message"
+        ],
+        "title": "Failure",
+        "type": "object"
+      },
+      "Failure-Output": {
         "additionalProperties": false,
         "properties": {
           "failure_class": {
@@ -2890,6 +4208,34 @@
         "title": "Impact",
         "type": "string"
       },
+      "InputVerified": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "input_verified",
+            "title": "Kind",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 4194304.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "InputVerified",
+        "type": "object"
+      },
       "Kind1": {
         "enum": [
           "dataset",
@@ -2940,6 +4286,21 @@
           "updated_at"
         ],
         "title": "LatestRun",
+        "type": "object"
+      },
+      "Lease": {
+        "properties": {
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "title": "Lease",
         "type": "object"
       },
       "LlmConfigUpdateRequest": {
@@ -3166,6 +4527,31 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "ManifestReceipt": {
+        "properties": {
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/NamedFile"
+            },
+            "maxItems": 6,
+            "minItems": 2,
+            "title": "Outputs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "lease",
+          "outputs"
+        ],
+        "title": "ManifestReceipt",
+        "type": "object"
+      },
       "Mode": {
         "description": "产品模式，见规划文档 §1.2。",
         "enum": [
@@ -3295,6 +4681,41 @@
           "updated_at"
         ],
         "title": "ModelingWorkspaceView",
+        "type": "object"
+      },
+      "NamedFile": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "const": "report.json",
+                "type": "string"
+              },
+              {
+                "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                "type": "string"
+              }
+            ],
+            "title": "Name"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 33554432.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size_bytes",
+          "name"
+        ],
+        "title": "NamedFile",
         "type": "object"
       },
       "NavigateAgentAction": {
@@ -3435,6 +4856,118 @@
         "title": "Option",
         "type": "object"
       },
+      "OutputFile": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "const": "report.json",
+                "type": "string"
+              },
+              {
+                "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                "type": "string"
+              }
+            ],
+            "title": "Name"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "artifact_id",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "OutputFile",
+        "type": "object"
+      },
+      "OutputTransferred": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "output_transferred",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "const": "report.json",
+                "type": "string"
+              },
+              {
+                "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                "type": "string"
+              }
+            ],
+            "title": "Name"
+          },
+          "reused_bytes": {
+            "maximum": 33554432.0,
+            "minimum": 0.0,
+            "title": "Reused Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 33554432.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "sha256",
+          "size_bytes",
+          "reused_bytes"
+        ],
+        "title": "OutputTransferred",
+        "type": "object"
+      },
+      "OutputUpload": {
+        "properties": {
+          "name": {
+            "const": "metrics.csv",
+            "title": "Name",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4096,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "text",
+          "sha256"
+        ],
+        "title": "OutputUpload",
+        "type": "object"
+      },
       "PageKey": {
         "enum": [
           "running",
@@ -3523,6 +5056,46 @@
       "Pages": {
         "properties": {},
         "title": "Pages",
+        "type": "object"
+      },
+      "Pairing": {
+        "properties": {
+          "code": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "Pairing",
+        "type": "object"
+      },
+      "PairingIssued": {
+        "properties": {
+          "code": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "device_id",
+          "expires_at"
+        ],
+        "title": "PairingIssued",
         "type": "object"
       },
       "PaperCitation": {
@@ -4130,6 +5703,58 @@
         "title": "PlanProposal",
         "type": "object"
       },
+      "PollRequest": {
+        "properties": {
+          "chunked_outputs": {
+            "default": false,
+            "title": "Chunked Outputs",
+            "type": "boolean"
+          },
+          "chunked_rows": {
+            "default": false,
+            "title": "Chunked Rows",
+            "type": "boolean"
+          },
+          "execution_events": {
+            "default": false,
+            "title": "Execution Events",
+            "type": "boolean"
+          },
+          "multi_output": {
+            "default": false,
+            "title": "Multi Output",
+            "type": "boolean"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ExecutorProfile"
+          },
+          "wait_seconds": {
+            "default": 20,
+            "maximum": 25.0,
+            "minimum": 0.0,
+            "title": "Wait Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "title": "PollRequest",
+        "type": "object"
+      },
+      "Position": {
+        "properties": {
+          "next_offset": {
+            "title": "Next Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "next_offset"
+        ],
+        "title": "Position",
+        "type": "object"
+      },
       "PreferencesUpdateRequest": {
         "description": "高级设置里需要服务端生效的用户偏好；纯本机偏好仍走 localStorage。",
         "properties": {
@@ -4216,6 +5841,119 @@
         "title": "PrivacySettingsUpdateRequest",
         "type": "object"
       },
+      "ProbeAssignment": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "probe",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "kind",
+          "id"
+        ],
+        "title": "ProbeAssignment",
+        "type": "object"
+      },
+      "ProbeReport": {
+        "properties": {
+          "languages": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RuntimeInfo"
+            },
+            "maxProperties": 16,
+            "minProperties": 1,
+            "title": "Languages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "languages"
+        ],
+        "title": "ProbeReport",
+        "type": "object"
+      },
+      "ProbeResult": {
+        "properties": {
+          "languages": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RuntimeInfo"
+            },
+            "maxProperties": 16,
+            "minProperties": 1,
+            "title": "Languages",
+            "type": "object"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "languages"
+        ],
+        "title": "ProbeResult",
+        "type": "object"
+      },
+      "ProbeView": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "device_id",
+          "status",
+          "attempts",
+          "result"
+        ],
+        "title": "ProbeView",
+        "type": "object"
+      },
       "ProblemFrame": {
         "additionalProperties": false,
         "description": "读题结果正文投影：PROBLEM_ANALYSIS 阶段真实 LLM 节点的最新成功输出（run_domain_events 的 STEP_SUCCEEDED）。subquestions 是后续子问题并行（map lane）的展开依据。模拟链或阶段未完成时该投影整体为 null，由 stage-outputs 端点表达。",
@@ -4289,6 +6027,31 @@
           "updated_at"
         ],
         "title": "ProblemFrame",
+        "type": "object"
+      },
+      "ProfileRuntime": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "deps_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Deps Hash",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 200,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "version",
+          "deps_hash"
+        ],
+        "title": "ProfileRuntime",
         "type": "object"
       },
       "ProfileUpdateRequest": {
@@ -4533,6 +6296,68 @@
         "title": "ProjectUpdateInput",
         "type": "object"
       },
+      "Reassignment": {
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "expected_version"
+        ],
+        "title": "Reassignment",
+        "type": "object"
+      },
+      "ReceivedEvent": {
+        "properties": {
+          "event": {
+            "discriminator": {
+              "mapping": {
+                "computation_finished": "#/components/schemas/Computed",
+                "input_verified": "#/components/schemas/InputVerified",
+                "output_transferred": "#/components/schemas/OutputTransferred"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InputVerified"
+              },
+              {
+                "$ref": "#/components/schemas/Computed"
+              },
+              {
+                "$ref": "#/components/schemas/OutputTransferred"
+              }
+            ],
+            "title": "Event"
+          },
+          "received_at": {
+            "title": "Received At",
+            "type": "integer"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "received_at",
+          "event"
+        ],
+        "title": "ReceivedEvent",
+        "type": "object"
+      },
       "RegisterRequest": {
         "properties": {
           "code": {
@@ -4563,6 +6388,152 @@
           "name"
         ],
         "title": "RegisterRequest",
+        "type": "object"
+      },
+      "RegressionReport": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_rows": {
+            "minimum": 1.0,
+            "title": "Evaluated Rows",
+            "type": "integer"
+          },
+          "intercept": {
+            "title": "Intercept",
+            "type": "number"
+          },
+          "mean_baseline_rmse": {
+            "minimum": 0.0,
+            "title": "Mean Baseline Rmse",
+            "type": "number"
+          },
+          "rmse": {
+            "minimum": 0.0,
+            "title": "Rmse",
+            "type": "number"
+          },
+          "slope": {
+            "title": "Slope",
+            "type": "number"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/RegressionSpec"
+          },
+          "train_rows": {
+            "minimum": 2.0,
+            "title": "Train Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "spec",
+          "train_rows",
+          "evaluated_rows",
+          "slope",
+          "intercept",
+          "rmse",
+          "mean_baseline_rmse"
+        ],
+        "title": "RegressionReport",
+        "type": "object"
+      },
+      "RegressionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "holdout_rows": {
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Holdout Rows",
+            "type": "integer"
+          },
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "method": {
+            "const": "linear-regression-v1",
+            "default": "linear-regression-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "x": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "X",
+            "type": "string"
+          },
+          "y": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Y",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input_id",
+          "x",
+          "y",
+          "holdout_rows"
+        ],
+        "title": "RegressionRequest",
+        "type": "object"
+      },
+      "RegressionSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "holdout_rows": {
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Holdout Rows",
+            "type": "integer"
+          },
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "input_size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 4194304.0,
+            "title": "Input Size",
+            "type": "integer"
+          },
+          "method": {
+            "const": "linear-regression-v1",
+            "default": "linear-regression-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "x": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "X",
+            "type": "string"
+          },
+          "y": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Y",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input_id",
+          "x",
+          "y",
+          "holdout_rows",
+          "input_sha256",
+          "input_size"
+        ],
+        "title": "RegressionSpec",
         "type": "object"
       },
       "Resolution": {
@@ -5095,6 +7066,75 @@
         "title": "Route",
         "type": "string"
       },
+      "RowChunk": {
+        "properties": {
+          "chunk_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Chunk Sha256",
+            "type": "string"
+          },
+          "data": {
+            "maxLength": 87384,
+            "minLength": 1,
+            "title": "Data",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "offset": {
+            "exclusiveMaximum": 33554432.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 33554432.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size_bytes",
+          "lease",
+          "offset",
+          "data",
+          "chunk_sha256"
+        ],
+        "title": "RowChunk",
+        "type": "object"
+      },
+      "RowFile": {
+        "properties": {
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 33554432.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "RowFile",
+        "type": "object"
+      },
       "RunId": {
         "pattern": "^run_[0-9a-f]{32}$",
         "title": "RunId",
@@ -5311,6 +7351,30 @@
         ],
         "title": "RunStatus",
         "type": "string"
+      },
+      "RuntimeInfo": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "deps_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Deps Hash",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "version",
+          "deps_hash"
+        ],
+        "title": "RuntimeInfo",
+        "type": "object"
       },
       "SendEmailCodeRequest": {
         "properties": {
@@ -5763,6 +7827,33 @@
         "title": "Symbol",
         "type": "object"
       },
+      "TableView": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "columns"
+        ],
+        "title": "TableView",
+        "type": "object"
+      },
       "TaskAgentAction": {
         "additionalProperties": false,
         "properties": {
@@ -5795,6 +7886,32 @@
           "option_id"
         ],
         "title": "TaskAgentAction",
+        "type": "object"
+      },
+      "TaskInput": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 4194304.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "TaskInput",
         "type": "object"
       },
       "TaskIntakeAttachment": {
@@ -6164,7 +8281,7 @@
           "failure": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Failure"
+                "$ref": "#/components/schemas/Failure-Output"
               },
               {
                 "type": "null"
@@ -6343,6 +8460,55 @@
         "title": "Timestamp",
         "type": "string"
       },
+      "TransferFileStatus": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "const": "report.json",
+                "type": "string"
+              },
+              {
+                "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                "type": "string"
+              }
+            ],
+            "title": "Name"
+          },
+          "received_bytes": {
+            "default": 0,
+            "title": "Received Bytes",
+            "type": "integer"
+          },
+          "reused_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused Bytes"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TransferFileStatus",
+        "type": "object"
+      },
       "TwoFaLoginRequest": {
         "properties": {
           "challenge_token": {
@@ -6380,6 +8546,91 @@
         ],
         "title": "Type",
         "type": "string"
+      },
+      "Upload": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/OutputUpload"
+            },
+            "maxItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "report_json": {
+            "maxLength": 16384,
+            "title": "Report Json",
+            "type": "string"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "report_json",
+          "sha256"
+        ],
+        "title": "Upload",
+        "type": "object"
+      },
+      "UploadPosition": {
+        "properties": {
+          "discard_prefix_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discard Prefix Sha256"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 33554432.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size_bytes",
+          "lease"
+        ],
+        "title": "UploadPosition",
+        "type": "object"
       },
       "UsageSettingsUpdateRequest": {
         "description": "设置中心「用量监控」的三个预算项；硬限制的闸门在服务端执行。",
@@ -6545,6 +8796,135 @@
         ],
         "title": "Verification",
         "type": "string"
+      },
+      "VerificationCheck": {
+        "properties": {
+          "checked_at": {
+            "title": "Checked At",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checked_at",
+          "status"
+        ],
+        "title": "VerificationCheck",
+        "type": "object"
+      },
+      "ViewsReport": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "minimum": 0.0,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ViewsSpec"
+          }
+        },
+        "required": [
+          "spec",
+          "rows"
+        ],
+        "title": "ViewsReport",
+        "type": "object"
+      },
+      "ViewsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "method": {
+            "const": "csv-views-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/TableView"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Views",
+            "type": "array"
+          }
+        },
+        "required": [
+          "method",
+          "input_id",
+          "views"
+        ],
+        "title": "ViewsRequest",
+        "type": "object"
+      },
+      "ViewsSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "input_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Input Id",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "input_size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 4194304.0,
+            "title": "Input Size",
+            "type": "integer"
+          },
+          "method": {
+            "const": "csv-views-v1",
+            "title": "Method",
+            "type": "string"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/TableView"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Views",
+            "type": "array"
+          }
+        },
+        "required": [
+          "method",
+          "input_id",
+          "views",
+          "input_sha256",
+          "input_size"
+        ],
+        "title": "ViewsSpec",
+        "type": "object"
       },
       "omm_contracts__v1__approval_request__Status": {
         "enum": [
@@ -6919,6 +9299,12 @@
         ],
         "title": "Status",
         "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "ExecutorDevice": {
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },
@@ -7700,6 +10086,46 @@
         ]
       }
     },
+    "/api/chat/device-turns": {
+      "post": {
+        "description": "A distinct entry point prevents older servers from silently ignoring an execution request.",
+        "operationId": "start_device_turn_api_chat_device_turns_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceChatTurnStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Device Turn",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
     "/api/chat/scopes/{scope_id}": {
       "delete": {
         "description": "清空 scope 下的对话记录（删除首页对话 / 清除任务对话）；进行中的轮先停。",
@@ -8050,6 +10476,149 @@
           }
         },
         "summary": "Stop Chat Turn",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/chat/turns/{turn_id}/tools/{call_id}/claim": {
+      "post": {
+        "operationId": "claim_device_tool_api_chat_turns__turn_id__tools__call_id__claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "call_id",
+            "required": true,
+            "schema": {
+              "title": "Call Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-action-token",
+            "required": true,
+            "schema": {
+              "title": "X-Action-Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-claim-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Claim-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Claim Device Tool",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/chat/turns/{turn_id}/tools/{call_id}/result": {
+      "put": {
+        "operationId": "finish_device_tool_api_chat_turns__turn_id__tools__call_id__result_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "call_id",
+            "required": true,
+            "schema": {
+              "title": "Call Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-action-token",
+            "required": true,
+            "schema": {
+              "title": "X-Action-Token",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientActionResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish Device Tool",
         "tags": [
           "chat"
         ]
@@ -8592,6 +11161,935 @@
         "summary": "Read Artifact Text",
         "tags": [
           "artifacts"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/claim": {
+      "post": {
+        "operationId": "claim_api_v1_device_experiments_claim_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ExecutorProfile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Profile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Claimed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Claim",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/events": {
+      "post": {
+        "operationId": "report_events_api_v1_device_experiments__job_id__events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Report Events",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/failure": {
+      "post": {
+        "operationId": "fail_api_v1_device_experiments__job_id__failure_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Failure-Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Fail",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_device_experiments__job_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Heartbeat",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/input": {
+      "post": {
+        "operationId": "fetch_input_api_v1_device_experiments__job_id__input_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "入队时固定的原始 CSV",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Fetch Input",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/outputs/{name}/chunks": {
+      "post": {
+        "operationId": "output_chunk_api_v1_device_experiments__job_id__outputs__name__chunks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "report.json",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                  "type": "string"
+                }
+              ],
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowChunk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Position"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Output Chunk",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/outputs/{name}/position": {
+      "post": {
+        "operationId": "output_position_api_v1_device_experiments__job_id__outputs__name__position_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "report.json",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{0,55}\\.csv$",
+                  "type": "string"
+                }
+              ],
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Checkpoint"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Output Position",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/result": {
+      "post": {
+        "operationId": "finish_api_v1_device_experiments__job_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Upload"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ManifestReceipt"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Finish",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/rows/chunks": {
+      "post": {
+        "operationId": "row_chunk_api_v1_device_experiments__job_id__rows_chunks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowChunk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Position"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Row Chunk",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-experiments/{job_id}/rows/position": {
+      "post": {
+        "operationId": "row_position_api_v1_device_experiments__job_id__rows_position_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Checkpoint"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Row Position",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-probes/claim": {
+      "post": {
+        "operationId": "claim_api_v1_device_probes_claim_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Claim",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-probes/{job_id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_device_probes__job_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Heartbeat",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-probes/{job_id}/result": {
+      "post": {
+        "operationId": "finish_api_v1_device_probes__job_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Finish",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices": {
+      "get": {
+        "operationId": "list_devices_api_v1_executor_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceInventoryItem"
+                  },
+                  "title": "Response List Devices Api V1 Executor Devices Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Devices",
+        "tags": [
+          "device-execution"
+        ]
+      },
+      "post": {
+        "operationId": "pair_device_api_v1_executor_devices_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Pair Device",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices/activate": {
+      "post": {
+        "operationId": "activate_device_api_v1_executor_devices_activate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Pairing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceCredential"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Activate Device",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices/self/claim": {
+      "post": {
+        "operationId": "poll_api_v1_executor_devices_self_claim_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assigned"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Poll",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices/self/profile": {
+      "put": {
+        "operationId": "update_profile_api_v1_executor_devices_self_profile_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutorProfile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceInventoryItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Update Profile",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices/{device_id}": {
+      "delete": {
+        "operationId": "revoke_device_api_v1_executor_devices__device_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Device",
+        "tags": [
+          "device-execution"
         ]
       }
     },
@@ -9523,6 +13021,519 @@
         "summary": "Download Delivery Package",
         "tags": [
           "delivery"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-baseline": {
+      "get": {
+        "operationId": "read_baseline_api_v1_task_runs__run_id__device_baseline_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DeviceBaselineStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Read Baseline Api V1 Task Runs  Run Id  Device Baseline Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Baseline",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-baseline/reassign": {
+      "post": {
+        "operationId": "change_baseline_device_api_v1_task_runs__run_id__device_baseline_reassign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reassignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBaselineStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Baseline Device",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-experiments": {
+      "get": {
+        "operationId": "experiments_api_v1_task_runs__run_id__device_experiments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExperimentView"
+                  },
+                  "title": "Response Experiments Api V1 Task Runs  Run Id  Device Experiments Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Experiments",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-experiments/{device_id}": {
+      "post": {
+        "operationId": "enqueue_api_v1_task_runs__run_id__device_experiments__device_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RegressionRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CompletenessRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ViewsRequest"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-experiments/{job_id}/attempts": {
+      "get": {
+        "operationId": "attempts_api_v1_task_runs__run_id__device_experiments__job_id__attempts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AttemptView"
+                  },
+                  "title": "Response Attempts Api V1 Task Runs  Run Id  Device Experiments  Job Id  Attempts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Attempts",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-experiments/{job_id}/reproduction-package": {
+      "get": {
+        "operationId": "download_reproduction_package_api_v1_task_runs__run_id__device_experiments__job_id__reproduction_package_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "已复核的设备实验复现包",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Reproduction Package",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-experiments/{job_id}/verify": {
+      "post": {
+        "operationId": "reproduce_api_v1_task_runs__run_id__device_experiments__job_id__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RegressionReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CompletenessReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ViewsReport"
+                    }
+                  ],
+                  "title": "Response Reproduce Api V1 Task Runs  Run Id  Device Experiments  Job Id  Verify Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reproduce",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-probes/{device_id}": {
+      "get": {
+        "operationId": "read_probe_api_v1_task_runs__run_id__device_probes__device_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Probe",
+        "tags": [
+          "device-execution"
+        ]
+      },
+      "put": {
+        "operationId": "enqueue_api_v1_task_runs__run_id__device_probes__device_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue",
+        "tags": [
+          "device-execution"
         ]
       }
     },
