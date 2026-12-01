@@ -44,6 +44,24 @@ CPMCM = {
 
 #: 逐篇登记。award 用来源自己写明的奖项等级；写不明的一律不收，宁缺毋滥。
 ENTRIES: tuple[dict[str, Any], ...] = (
+    {
+        "contest": CUMCM,
+        "repository": "LYHqwq123/cumcm-2026-liaoning",
+        "commit": "930c57db40c5aa941d979d44c0d99849163a8079",
+        "path": "paper.pdf",
+        "git_blob_sha": "ab8fa0fe14b1e814c85e1e987287b90bfe911f77",
+        "year": 2026, "letter": "A", "award": "省级三等奖",
+        "distinctions": ["辽宁省三等奖（作者说明）"],
+    },
+    {
+        "contest": CUMCM,
+        "repository": "LXYHBU/2025-CUMCM-ProblemC-Provincial-1st",
+        "commit": "6898c67e8e504456aab89afb2010e82ea3b45ebc",
+        "path": "doc/report.pdf",
+        "git_blob_sha": "595edd63c917acc16cbc365bbdcce716a7fd955e",
+        "year": 2025, "letter": "C", "award": "省级一等奖",
+        "distinctions": ["省级一等奖（作者说明）"],
+    },
     # 国赛 2021–2024：社区汇编仓库，一题一篇。
     *(
         {
@@ -218,6 +236,10 @@ def build() -> dict[str, Any]:
         contest = entry["contest"]
         year, letter = entry["year"], entry["letter"]
         payload = path.read_bytes()
+        expected_blob = entry.get("git_blob_sha")
+        actual_blob = hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" + payload).hexdigest()
+        if expected_blob and actual_blob != expected_blob:
+            raise ValueError(f"Git blob checksum mismatch: {path}")
         paper_id = f"{contest['problem_prefix']}-paper-{year}-{letter.lower()}-{slug(entry).lower()}"
         papers[paper_id] = {
             "title": fields["title"],

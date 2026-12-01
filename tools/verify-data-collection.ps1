@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$RequireRuntimeData
 )
 
@@ -76,16 +76,16 @@ foreach ($source in $registry.sources) {
 $library = Get-Content -LiteralPath 'apps/web/src/data/knowledge-library.json' -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($library.stats.problem_count -ne $library.problems.Count) { throw 'Problem count does not match frontend data' }
 if ($library.stats.paper_count -ne $library.papers.Count) { throw 'Paper count does not match frontend data' }
-if ($library.problems.Count -ne 189) { throw "Expected 189 complete problems, found $($library.problems.Count)" }
-if ($library.papers.Count -lt 1608) { throw "Expected at least 1608 structured paper records, found $($library.papers.Count)" }
+if ($library.problems.Count -ne 194) { throw "Expected 194 complete problems, found $($library.problems.Count)" }
+if ($library.papers.Count -lt 1610) { throw "Expected at least 1610 structured paper records, found $($library.papers.Count)" }
 # 第二批赛事的论文：国赛 283 + 近年 17、泰迪杯 95、MathorCup 50、亚太赛 24、华数杯 18、
 # 华为杯近两届 2（后三项与国赛近年论文同属逐篇登记的社区来源）。
-foreach ($expected in @(@('github_personqianduixue_math_model', 283), @('tipdm_cup_official', 95), @('github_community_award_papers', 19))) {
+foreach ($expected in @(@('github_personqianduixue_math_model', 283), @('tipdm_cup_official', 95), @('github_community_award_papers', 21))) {
     $actual = @($library.papers | Where-Object { $_.source_id -eq $expected[0] }).Count
     if ($actual -ne $expected[1]) { throw "Expected $($expected[1]) award papers for $($expected[0]), found $actual" }
 }
 $stagedPapers = @($library.papers | Where-Object { $_.local_pdf_path })
-if ($stagedPapers.Count -ne 489) { throw "Expected 489 locally staged award papers, found $($stagedPapers.Count)" }
+if ($stagedPapers.Count -ne 491) { throw "Expected 491 locally staged award papers, found $($stagedPapers.Count)" }
 # 国赛与华为杯的近年缺口必须真的被补上，而不是只多了几条记录。
 foreach ($year in 2021..2025) {
     if (-not @($library.papers | Where-Object { $_.competition -eq '全国大学生数学建模竞赛' -and $_.year -eq $year }).Count) {
@@ -106,12 +106,12 @@ if (($library.papers.id | Sort-Object -Unique).Count -ne $library.papers.Count) 
 $repositoryPapers = @($library.papers | Where-Object { $_.source_id -eq 'github_zhanwen_mathmodel' })
 if ($repositoryPapers.Count -ne 685) { throw "Expected 685 repository paper records, found $($repositoryPapers.Count)" }
 $fullProblems = @($library.problems | Where-Object { $_.content_status -eq 'complete' })
-if ($fullProblems.Count -ne 189) { throw "Expected every frontend problem to be complete, found $($fullProblems.Count)" }
+if ($fullProblems.Count -ne 194) { throw "Expected every frontend problem to be complete, found $($fullProblems.Count)" }
 # Layout-aware extraction excludes page numbers, running heads and footer boilerplate,
 # so the published character total sits below the raw text-layer length.
 if (($fullProblems | Measure-Object content_character_count -Sum).Sum -lt 555000) { throw 'Complete problem text is unexpectedly short' }
 if (($fullProblems | Measure-Object content_block_count -Sum).Sum -lt 4350) { throw 'Complete problem block count is unexpectedly low' }
-foreach ($expected in @(@('comap_mcm_icm',44), @('apmcm_problems',32), @('cumcm_official',51), @('mathorcup_official',9), @('huashu_cup_official',21), @('github_zhanwen_mathmodel',12), @('tipdm_cup_official',12), @('tjjmds_official',8))) {
+foreach ($expected in @(@('comap_mcm_icm',44), @('apmcm_problems',32), @('cumcm_official',56), @('mathorcup_official',9), @('huashu_cup_official',21), @('github_zhanwen_mathmodel',12), @('tipdm_cup_official',12), @('tjjmds_official',8))) {
     $actual = @($fullProblems | Where-Object { $_.source_id -eq $expected[0] }).Count
     if ($actual -ne $expected[1]) { throw "Expected $($expected[1]) complete problems for $($expected[0]), found $actual" }
 }
@@ -141,7 +141,7 @@ if (@($cumcmProblems | Where-Object { $_.category -ne '国赛' }).Count -ne 0) {
 # 2015-2025 must all be present, and with the letters the competition actually ran
 # that year -- an E problem only appears from 2019 on. Counting alone would let a
 # dropped legacy year hide behind a duplicate elsewhere.
-foreach ($year in 2015..2025) {
+foreach ($year in 2015..2026) {
     $letters = if ($year -le 2018) { @('a','b','c','d') } else { @('a','b','c','d','e') }
     foreach ($letter in $letters) {
         if (-not ($cumcmProblems.id -contains "cumcm-$year-$letter")) { throw "Missing complete problem cumcm-$year-$letter" }

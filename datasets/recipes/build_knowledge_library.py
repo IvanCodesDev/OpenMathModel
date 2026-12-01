@@ -436,6 +436,10 @@ def archive_full_problems() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 def build() -> dict[str, Any]:
+    supplement_path = ROOT / "datasets/interim/cumcm_2026/supplement.json"
+    if not supplement_path.exists():
+        raise FileNotFoundError("Run datasets/recipes/refresh_cumcm_2026.py first")
+    supplement = json.loads(supplement_path.read_text(encoding="utf-8"))
     manifests: list[dict[str, Any]] = []
     source_records: dict[str, list[dict[str, Any]]] = {}
     for source_id in ("comap_mcm_icm", "cmathc_cpmcm", "apmcm_problems"):
@@ -444,7 +448,7 @@ def build() -> dict[str, Any]:
         source_records[source_id] = records
     full_problem_data, full_problems = repository_full_problems()
     archive_problem_data, archive_problems = archive_full_problems()
-    problems = archive_problems + full_problems
+    problems = archive_problems + full_problems + supplement["problems"]
     problems.sort(key=lambda item: (-item["year"], item["category"], item["code"]))
     problem_titles = {item["id"]: item["title"] for item in problems}
     papers = comap_papers(source_records["comap_mcm_icm"], problem_titles)
@@ -456,12 +460,18 @@ def build() -> dict[str, Any]:
     print(f"MCM_FULLTEXT_UPGRADED {upgraded_count} APPENDED {appended_count}")
     second_wave = award_papers(problem_titles)
     papers += second_wave
+    # Organiser image galleries remain in the source catalog: the existing
+    # reader requires a PDF and must not silently advertise unreadable records.
+    for kind, records in (("problem", problems), ("paper", papers)):
+        identifiers = [record["id"] for record in records]
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError(f"Duplicate {kind} IDs in knowledge library")
     print(f"AWARD_PAPERS_APPENDED {len(second_wave)}")
     # 列表页按数组顺序渲染并标注“按年份从新到旧”；多来源拼接后统一排序兑现该承诺。
     papers.sort(key=lambda item: (-item["year"], item["problem_code"], str(item.get("team_id") or ""), item["id"]))
     latest_time = max(
         [item.get("finished_at", "") for item in manifests if item]
-        + [full_problem_data.get("generated_at", ""), archive_problem_data.get("generated_at", "")],
+        + [full_problem_data.get("generated_at", ""), archive_problem_data.get("generated_at", ""), supplement["generated_at"]],
         default=datetime.now(timezone.utc).isoformat(),
     )
     fingerprint_input = json.dumps({"problems": problems, "papers": papers}, ensure_ascii=False, sort_keys=True).encode("utf-8")

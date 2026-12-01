@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0.0",
-  "updated_at": "2026-09-08",
+  "updated_at": "2026-12-01",
   "sources": [
     {
       "id": "huashu_cup_official",
@@ -534,12 +534,14 @@
         "/firstlove-one/CUMCM-2025-Problem-C/",
         "/Yipintianxia-MiddleRingRoad/2025CUMCM_Provincial_first_prize_YYL_ZCY_LJT/",
         "/LY-zhang-yi-hao/Huawei_Mathcup_OpenAccess/",
-        "/HaoyuZhao31415/MathModel/"
+        "/HaoyuZhao31415/MathModel/",
+        "/LYHqwq123/cumcm-2026-liaoning/",
+        "/LXYHBU/2025-CUMCM-ProblemC-Provincial-1st/"
       ],
       "denied_paths": [],
       "year_range": {
         "from": 2021,
-        "to": 2025
+        "to": 2026
       },
       "crawl_policy": {
         "requests_per_minute": 30,
@@ -560,7 +562,7 @@
         "notes": "Each paper is pinned to a specific commit and file path; only the parsed index is published and the file itself is never redistributed."
       },
       "contact": "https://github.com/IvanCodesDev/OpenMathModel/issues",
-      "notes": "Covers the years no public collection reaches: CUMCM 2021-2024 come from a community compilation, CUMCM 2025 and CPMCM 2024-2025 from the teams' own repositories. Every record carries the award level the source itself states (全国一等奖 / 全国二等奖 / 省级一等奖 / 华为专项二等奖); repositories that publish a paper without naming an award are not collected."
+      "notes": "Covers the years no public collection reaches: CUMCM 2021-2024 come from a community compilation, CUMCM 2025 and CPMCM 2024-2025 from the teams' own repositories. Every record carries the award level the source itself states (全国一等奖 / 全国二等奖 / 省级一等奖 / 华为专项二等奖); repositories that publish a paper without naming an award are not collected. 2026-12-01: added LYHqwq123/cumcm-2026-liaoning and LXYHBU/2025-CUMCM-ProblemC-Provincial-1st; pinned commits and Git blob hashes in recipe; awards are author-reported."
     },
     {
       "id": "cumcm_official",
@@ -571,23 +573,34 @@
       "competition": "高教社杯全国大学生数学建模竞赛",
       "domains": [
         "www.mcm.edu.cn",
-        "mcm.edu.cn"
+        "mcm.edu.cn",
+        "dxs.moe.gov.cn"
       ],
       "entrypoints": [
         {
           "kind": "problems",
           "url": "https://www.mcm.edu.cn/html_cn/block/018500ec1a6bd8c7e9997133def2b590.html"
+        },
+        {
+          "kind": "problems",
+          "url": "https://www.mcm.edu.cn/html_cn/node/27b6e148f8113f09b0269f64a02629fb.html"
+        },
+        {
+          "kind": "results",
+          "url": "https://dxs.moe.gov.cn/zx/hd/sxjm/sxjmlw/2026qgdxssxjmjslwzs/"
         }
       ],
       "allowed_paths": [
         "/html_cn/node/",
         "/html_cn/block/",
-        "/upload_cn/node/"
+        "/upload_cn/node/",
+        "/zx/hd/sxjm/sxjmlw/2026qgdxssxjmjslwzs/",
+        "/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_"
       ],
       "denied_paths": [],
       "year_range": {
         "from": 2015,
-        "to": 2025
+        "to": 2026
       },
       "crawl_policy": {
         "requests_per_minute": 10,
@@ -608,7 +621,7 @@
         "notes": "Official annual problem archive pages and immutable local snapshots."
       },
       "contact": "https://www.mcm.edu.cn/",
-      "notes": "2015–2025 complete official problem statements rendered from archived PDFs (A–D through 2018, A–E from 2019 on)."
+      "notes": "2015–2025 complete official problem statements rendered from archived PDFs (A–D through 2018, A–E from 2019 on). 2026-12-01: added the 2026 official problem archive and eight organiser paper galleries hosted by China University Students Online. Galleries prohibit reproduction: index links only, no paper images or PDF copies."
     },
     {
       "id": "mathorcup_official",

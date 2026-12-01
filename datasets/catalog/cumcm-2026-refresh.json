@@ -1,0 +1,43 @@
+{
+  "generated_at": "2026-12-01T00:00:00+00:00",
+  "notice_url": "https://www.mcm.edu.cn/html_cn/node/27b6e148f8113f09b0269f64a02629fb.html",
+  "archive_url": "https://www.mcm.edu.cn/upload_cn/CUMCM2026Problems.zip",
+  "archive_sha256": "a54c0e6b552d31e2dbd41aba4a07769943433cb9317927514c2d39ec6442e241",
+  "paper_index_url": "https://dxs.moe.gov.cn/zx/hd/sxjm/sxjmlw/2026qgdxssxjmjslwzs/",
+  "papers": [
+    {
+      "code": "A20",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026atlw/261108/2060080.shtml"
+    },
+    {
+      "code": "B091",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026btlw/261108/2060082.shtml"
+    },
+    {
+      "code": "B141",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026btlw/261108/2060084.shtml"
+    },
+    {
+      "code": "B020",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026btlw/261111/2060186.shtml"
+    },
+    {
+      "code": "C119",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026ctlw/261108/2060087.shtml"
+    },
+    {
+      "code": "C084",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026ctlw/261108/2060085.shtml"
+    },
+    {
+      "code": "D049",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026dtlw/261108/2060088.shtml"
+    },
+    {
+      "code": "E130",
+      "url": "https://dxs.moe.gov.cn/zx/a/hd_sxjm_sxjmlw_2026qgdxssxjmjslwzs_2026etlw/261108/2060089.shtml"
+    }
+  ],
+  "paper_index_sha256": "f35329a99705cdc83079a664af2f0831b9410fddc27b6ed6feede4109e18af30",
+  "paper_policy": "Discovery links only; official image galleries prohibit reproduction. Not published as readable PDF records."
+}

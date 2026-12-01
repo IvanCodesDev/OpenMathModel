@@ -59,6 +59,29 @@ node datasets/recipes/compile_method_cards.mjs compare-release scikit-learn/scik
 
 ## 官方赛题采集（Wave A）
 
+### 2026-12-01 增量更新
+
+新增 2026 国赛 A–E 五道完整赛题（原题 PDF、结构化正文与逐题附件），以及两篇
+参赛队公开论文：2026 A《圆柱形中药材热湿耦合烘干与收缩边界模型》、
+2025 C《NIPT 的时点选择与胎儿的异常判定》。论文奖项按作者说明登记为辽宁省三等奖、
+省级一等奖，均固定 Git commit 与文件 blob SHA，原件仅保存在本地。
+当前发布快照为 **194 道赛题、1,610 条论文记录**；既有记录保持不变。
+
+```powershell
+python datasets/recipes/refresh_cumcm_2026.py
+python datasets/recipes/ingest_community_award_papers.py all
+python datasets/recipes/build_knowledge_library.py
+```
+
+来源与国赛包 SHA-256 固定在 `catalog/cumcm-2026-refresh.json`。同一清单另登记
+中国大学生在线的 8 篇 2026 官方论文展示入口；这些是禁止转载的图片展览，
+不下载页图、不转制 PDF，也不计入阅读器论文数。2026 美赛官方论文需要会员，未采集。
+本批没有更新美赛题面：该来源台账尚未允许索引。
+
+本批检查：增量 ID、原有记录不变、PDF 去重、原件与附件哈希、附件 ZIP 完整性、
+原始 PDF 首页渲染及 Web 生产构建。全量 `-RequireRuntimeData` 校验另发现本地缺少
+`tipdm_cup_official` 的历史运行 manifest；这是全量来源运行记录的缺口，本批未补造记录。
+
 首批来源、抓取边界、频率和许可状态集中维护在
 [`catalog/source-registry.json`](./catalog/source-registry.json)。任何 Adapter 开始抓取前必须先通过注册表校验和
 `robots.txt` 检查；许可未完成人工复核的内容只进入本地不可变原始层，不进入产品索引或再分发包。
