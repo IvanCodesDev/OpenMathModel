@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -69,6 +70,93 @@ class TaskRunRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class ExecutorDeviceRow(Base):
+    __tablename__ = "executor_devices"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    pairing_hash: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    pairing_until: Mapped[int] = mapped_column(BigInteger)
+    token_hash: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    profile: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+    last_seen_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+
+
+class DeviceLeaseFields:
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("task_runs.id", ondelete="CASCADE"))
+    device_id: Mapped[str] = mapped_column(ForeignKey("executor_devices.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(Integer)
+    lease_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    lease_until: Mapped[int] = mapped_column(BigInteger)
+
+
+class DeviceProbeRow(DeviceLeaseFields, Base):
+    """One durable environment snapshot per run and explicitly selected device."""
+
+    __tablename__ = "device_probes"
+    __table_args__ = (
+        UniqueConstraint("run_id", "device_id", name="uq_probe_run_device"),
+        Index("ix_probe_claim", "device_id", "status", "created_at"),
+    )
+
+    result: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+
+
+class DeviceExperimentRow(DeviceLeaseFields, Base):
+    __tablename__ = "device_experiments"
+    __table_args__ = (
+        UniqueConstraint("run_id", "device_id", "spec_hash", name="uq_device_experiment_spec"),
+        Index("ix_experiment_claim", "device_id", "status", "created_at"),
+    )
+
+    execution_receipt: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+    # Set only when the modeling workflow is waiting for this exact job.
+    workflow_wait: Mapped[Optional[bool]] = mapped_column(Boolean)
+    spec_hash: Mapped[str] = mapped_column(String(64))
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON)
+    artifact_id: Mapped[Optional[str]] = mapped_column(String(64))
+    output_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+
+
+class DeviceExperimentAttemptRow(Base):
+    """One delivery of a pinned job. Retained after a retry replaces the current result."""
+    __tablename__ = "device_experiment_attempts"
+    __table_args__ = (Index("ix_device_attempt_job_id", "job_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("device_experiments.id", ondelete="CASCADE"))
+    delivery: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20))
+    claimed_at: Mapped[int] = mapped_column(BigInteger)
+    ended_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+    execution_receipt: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+    artifact_id: Mapped[Optional[str]] = mapped_column(String(64))
+    output_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+    last_verification: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+    # NULL for legacy receipts, [] while waiting, populated atomically on completion.
+    output_files: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON(none_as_null=True))
+    chunked_rows: Mapped[Optional[bool]] = mapped_column(Boolean)
+    chunked_outputs: Mapped[Optional[bool]] = mapped_column(Boolean)
+    execution_events: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON(none_as_null=True))
+
+
+class DeviceOutputChunkRow(Base):
+    __tablename__ = "device_output_chunks"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("device_experiments.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    offset: Mapped[int] = mapped_column(Integer, primary_key=True)
+    file_sha256: Mapped[str] = mapped_column(String(64))
+    total_size: Mapped[int] = mapped_column(Integer)
+    lease_hash: Mapped[str] = mapped_column(String(64))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class StepRunRow(Base):
@@ -281,6 +369,7 @@ class DomainEventRow(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "seq", name="uq_run_domain_events_run_seq"),
         Index("ix_run_domain_events_run_seq", "run_id", "seq"),
+        Index("ix_run_domain_events_run_type_seq", "run_id", "event_type", "seq"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

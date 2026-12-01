@@ -41,6 +41,10 @@ from .orm import (
     ArtifactTextRow,
     ChatTurnRow,
     DomainEventRow,
+    DeviceExperimentAttemptRow,
+    DeviceOutputChunkRow,
+    DeviceExperimentRow,
+    DeviceProbeRow,
     PaperEditorDraftRow,
     PaperExportRow,
     ProjectRow,
@@ -158,7 +162,12 @@ def _delete_runs(session: Session, run_ids: list[str], blobs: Optional[LocalCont
         select(ArtifactRow.id, ArtifactRow.sha256).where(ArtifactRow.run_id.in_(run_ids))
     ).all()
     _delete_artifacts(session, list(artifact_rows), blobs)
+    jobs = select(DeviceExperimentRow.id).where(DeviceExperimentRow.run_id.in_(run_ids))
+    for dependent in (DeviceOutputChunkRow, DeviceExperimentAttemptRow):
+        session.execute(delete(dependent).where(dependent.job_id.in_(jobs)))
     for model in (
+        DeviceExperimentRow,
+        DeviceProbeRow,
         StageOutputRow,
         RunNoteRow,
         ApprovalRequestRow,
