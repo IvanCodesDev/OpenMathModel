@@ -14,6 +14,7 @@ const {
   paperProgressText,
   paperRewriteTitle,
   isQuietTool,
+  modelCallKey,
   processGroupTitle,
   reprField,
   reprList,
@@ -22,6 +23,15 @@ const {
   subagentOutcome,
   thinkingStage,
 } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(outputText)}`);
+
+test("interleaved model deltas keep their lane's pending row on live updates and replay", () => {
+  const prompt_id = "experiment_code.sandbox";
+  const key = (lane_id, kind) => modelCallKey({ lane_id, kind, prompt_id });
+  assert.equal(modelCallKey({ prompt_id }), "llm:experiment_code.sandbox");
+  assert.equal(key("q1", "llm_call_started"), key("q1", "llm_delta"));
+  assert.notEqual(key("q1", "llm_delta"), key("q2", "llm_delta"));
+  assert.equal(key("q2", "thinking"), key("q2", "llm_call"));
+});
 
 test("reprField reads string values out of a Python repr summary", () => {
   assert.equal(reprField("{'path': 'data/clean.csv'}", "path"), "data/clean.csv");

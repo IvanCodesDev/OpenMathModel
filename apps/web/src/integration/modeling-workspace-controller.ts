@@ -39,6 +39,7 @@ import {
 import { mountTaskStartFlow } from "./task-start-controller";
 import {
   describeToolCall,
+  modelCallKey,
   isQuietTool,
   paperProgressText,
   paperRewriteTitle,
@@ -1380,7 +1381,7 @@ function ingestStreamEvent(
         // 调用开始即出走秒行：一次模型调用动辄一两分钟，没有这行的话调用期间
         // 活动流完全静默、结束时整批闪现。结束事件到达时被 thinking 行整体
         // 替换（推理模型）或就地落定（无思考内容的模型）。
-        const key = `llm:${String(payload.prompt_id)}`;
+        const key = modelCallKey(payload);
         const stage = thinkingStage(String(payload.prompt_id ?? ""));
         // repair = 上次输出没过结构校验、这次带着错误反馈重生成：如实标注
         const title = `深度思考${stage ? ` · ${stage}` : ""}`;
@@ -1418,7 +1419,7 @@ function ingestStreamEvent(
         // 模型生成的实时增量：流入走秒行的可展开详情（默认折叠）。实时逐字
         // 打上屏；历史回放直接批量归位——已落定调用的增量随 thinking 行整体
         // 替换不重复，在途调用刷新前已生成的内容则原样找回（不再整段丢失）。
-        const entry = state.pending.get(`llm:${String(payload.prompt_id)}`);
+        const entry = state.pending.get(modelCallKey(payload));
         if (!entry) return;
         const channel = String(payload.channel ?? "");
         // 思考与正文之间空一行，阅读时能分清两段
@@ -1435,7 +1436,7 @@ function ingestStreamEvent(
         return;
       }
       if (kind === "thinking") {
-        const key = `llm:${String(payload.prompt_id)}`;
+        const key = modelCallKey(payload);
         dropPendingStreamRow(root, key);
         const promptId = String(payload.prompt_id ?? "");
         const stage = thinkingStage(promptId);
@@ -1464,7 +1465,7 @@ function ingestStreamEvent(
         // 对话页不显示模型/接口等信息（与聊天回复的既有政策一致）：llm_call 过程事件
         // 本身不进活动流；用量透明度只体现在设置中心的本机用量记录。早退避免落入下方
         // 通用 run.log 兜底把 payload（含模型名）原样展示出来。
-        settleStreamRow(root, `llm:${String(payload.prompt_id)}`, eventMs);
+        settleStreamRow(root, modelCallKey(payload), eventMs);
         return;
       }
       if (kind === "materials_ingested") {

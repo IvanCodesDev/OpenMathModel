@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
@@ -29,7 +30,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import model_catalog
-from .orm import AgentEventRow, DomainEventRow, TaskRunRow
+from .orm import (
+    AgentEventRow,
+    DeviceExperimentAttemptRow,
+    DeviceExperimentRow,
+    DomainEventRow,
+    TaskRunRow,
+)
 
 
 def _domain_events(session: Session, run_id: str) -> list[dict[str, Any]]:
@@ -83,6 +90,79 @@ def catalog_prices(
     return prices or None
 
 
+def _device_experiment_metrics(session: Session, run_id: str) -> dict[str, Any]:
+    """Count recorded device deliveries, with timings independent of model and sandbox use."""
+    job, attempt = DeviceExperimentRow, DeviceExperimentAttemptRow
+    jobs = {
+        row.id: row
+        for row in session.execute(
+            select(job.id, job.created_at, job.status).where(job.run_id == run_id)
+        )
+    }
+    counts: Counter[str] = Counter()
+    checks: Counter[str] = Counter()
+    computations: Counter[str] = Counter()
+    first_claim: dict[str, int] = {}
+    measured = profiled = elapsed = 0
+    journaled = reported_files = reported_bytes = reused_bytes = 0
+    if jobs:
+        rows = session.execute(
+            select(
+                attempt.job_id,
+                attempt.status,
+                attempt.claimed_at,
+                attempt.ended_at,
+                attempt.execution_events,
+                attempt.execution_receipt["profile_sha256"].as_string().label("fingerprint"),
+                attempt.last_verification["status"].as_string().label("verification"),
+            )
+            .join(job, job.id == attempt.job_id)
+            .where(job.run_id == run_id)
+            .order_by(attempt.id)
+        )
+        for row in rows:
+            counts[row.status] += 1
+            first_claim.setdefault(row.job_id, row.claimed_at)
+            profiled += int(bool(row.fingerprint))
+            if row.execution_events is not None:
+                journaled += 1
+                for entry in row.execution_events:
+                    event = entry["event"]
+                    if event["kind"] == "output_transferred":
+                        reported_files += 1
+                        reported_bytes += event["size_bytes"]
+                        reused_bytes += event["reused_bytes"]
+                    elif event["kind"] == "computation_finished":
+                        computations[event.get("source", "computed")] += 1
+            if row.verification:
+                checks[row.verification] += 1
+            if row.ended_at is not None and row.ended_at >= row.claimed_at:
+                measured += 1
+                elapsed += row.ended_at - row.claimed_at
+    waits = [
+        stamp - jobs[key].created_at
+        for key, stamp in first_claim.items()
+        if stamp >= jobs[key].created_at
+    ]
+    return {
+        "jobs": len(jobs),
+        "jobs_by_status": dict(sorted(Counter(j.status for j in jobs.values()).items())),
+        "attempts": sum(counts.values()),
+        "attempts_by_status": dict(sorted(counts.items())),
+        "attempts_with_profile": profiled,
+        "attempts_with_event_protocol": journaled,
+        "reported_computations_by_source": dict(computations) if journaled else None,
+        "reported_completed_transfers": reported_files,
+        "reported_output_bytes": reported_bytes if journaled else None,
+        "reported_reused_bytes": reused_bytes if journaled else None,
+        "last_verifications": dict(sorted(checks.items())),
+        "timed_attempts": measured,
+        "lease_wall_s": elapsed if measured else None,
+        "jobs_with_first_claim": len(waits),
+        "first_recorded_claim_wait_s": sum(waits) if waits else None,
+    }
+
+
 def run_metrics_report(session: Session, run: TaskRunRow) -> dict[str, Any]:
     """一条运行的 E6 报告：harness ``aggregate_run`` 的分节字典（结构见该函数）。
 
@@ -92,6 +172,7 @@ def run_metrics_report(session: Session, run: TaskRunRow) -> dict[str, Any]:
     report = aggregate_run(
         _domain_events(session, run.id), process, prices=catalog_prices(process)
     )
+    report["tools"]["device_experiments"] = _device_experiment_metrics(session, run.id)
     section = report["run"]
     section["run_id"] = run.id
     section["project_id"] = section.get("project_id") or run.project_id

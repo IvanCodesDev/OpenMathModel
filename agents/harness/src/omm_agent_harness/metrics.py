@@ -312,6 +312,89 @@ def _run_section(events: Sequence[_Ev]) -> dict[str, Any]:
     }
 
 
+def _lane_sample(events: list[_Ev], step: _Step, order: list[str]) -> dict[str, Any]:
+    """Coverage and observed occupancy of one mapped step, measured from persisted events."""
+    starts: dict[str, list[_Ev]] = {}
+    finishes: dict[str, list[_Ev]] = {}
+    for event in events:
+        lane = event.payload.get("lane_id")
+        if isinstance(lane, str):
+            bucket = starts if event.type == EventType.LANE_STARTED.value else finishes
+            bucket.setdefault(lane, []).append(event)
+    sample = {
+        "step_id": step.step_id,
+        "attempt": step.attempt,
+        "status": step.status,
+        "lanes": len(order),
+        "completed_lanes": len(finishes),
+        "restarts": sum(len(items) - 1 for items in starts.values()),
+        "stage_wall_ms": None,
+        "lane_work_ms": None,
+        "peak_concurrency": None,
+        "observed_parallelism": None,
+    }
+    # A crash can leave an open interval of unknown length. A partial join,
+    # inconsistent wall clocks or replayed starts cannot produce a timing sample.
+    if (
+        step.status != "SUCCEEDED"
+        or len(set(order)) != len(order)
+        or set(starts) != set(order)
+        or set(finishes) != set(order)
+        or sample["restarts"]
+        or any(len(items) != 1 for items in finishes.values())
+    ):
+        return sample
+    start, end = _parse_time(step.started_at), _parse_time(step.ended_at)
+    if start is None or end is None:
+        return sample
+    boundaries = []
+    work_s = 0.0
+    try:
+        wall_s = (end - start).total_seconds()
+        if wall_s <= 0:
+            return sample
+        for lane in order:
+            left = _parse_time(starts[lane][0].created_at)
+            right = _parse_time(finishes[lane][0].created_at)
+            if left is None or right is None or not start <= left < right <= end:
+                return sample
+            work_s += (right - left).total_seconds()
+            boundaries.extend(((left, 1), (right, -1)))
+    except TypeError:  # timestamps in different clock conventions
+        return sample
+    active = peak = 0
+    for _, delta in sorted(boundaries):  # release before acquire at the same instant
+        active += delta
+        peak = max(active, peak)
+    sample.update(
+        stage_wall_ms=round(wall_s * 1000, 3),
+        lane_work_ms=round(work_s * 1000, 3),
+        peak_concurrency=peak,
+        observed_parallelism=_rate(work_s, wall_s),
+    )
+    return sample
+
+
+def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str, list[dict]]:
+    orders = {}
+    activity: dict[str, list[_Ev]] = {}
+    for event in events:
+        key = event.payload.get("step_id")
+        if not isinstance(key, str) or not key:
+            continue
+        if event.type == EventType.STEP_STARTED.value:
+            order = event.payload.get("lane_order")
+            if isinstance(order, list) and order and all(isinstance(name, str) for name in order):
+                orders[key] = order
+        elif event.type in (EventType.LANE_STARTED.value, EventType.LANE_SUCCEEDED.value):
+            activity.setdefault(key, []).append(event)
+    result: dict[str, list[dict]] = {}
+    for key, order in orders.items():
+        step = steps[key]
+        result.setdefault(step.state, []).append(_lane_sample(activity.get(key, []), step, order))
+    return result
+
+
 def _stage_section(steps: Mapping[str, _Step]) -> dict[str, Any]:
     """阶段面：每个工作态的尝试数（STEP_STARTED）、成败（STEP_SUCCEEDED / STEP_FAILED）与节点自报
     用量——``metrics.llm_attempts``（方案节点写在 ``outputs.llm_attempts``，两处都认）、
@@ -961,10 +1044,13 @@ def aggregate_run(
     failures = _failure_section(normalized, steps)
     schema_row = _mapping(failures["by_code"].get(ErrorCode.LLM_SCHEMA_VIOLATION.value))
     schema_failures = _int(schema_row.get("count"))
+    stages = _stage_section(steps)
+    for stage, samples in _lane_samples(normalized, steps).items():
+        stages[stage]["lane_execution"] = samples
     return {
         "version": REPORT_VERSION,
         "run": _run_section(normalized),
-        "stages": _stage_section(steps),
+        "stages": stages,
         "gates": gates,
         "iterations": _iteration_section(normalized, gates),
         "failures": failures,
@@ -1005,6 +1091,11 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "stale_steps": 0, "unstamped_steps": 0,
         "duration_s": None,
     }
+    device_runs = device_jobs = device_attempts = device_expired = 0
+    device_checks = device_failed_checks = 0
+    device_timed = device_wall = device_claims = device_wait = 0
+    parallel_work_ms = parallel_wall_ms = 0.0
+    parallel_samples = partial_lane_steps = 0
     recommended_followed = recommended_available = 0
     started = repair_calls = schema_failures = 0
     audits = audits_clean = 0
@@ -1015,6 +1106,27 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     tokens: list[float] = []
     llm_calls: list[float] = []
     for report in reports:
+        device = _mapping(_mapping(report.get("tools")).get("device_experiments"))
+        if device:
+            device_runs += 1
+            device_jobs += _int(device.get("jobs"))
+            device_attempts += _int(device.get("attempts"))
+            device_expired += _int(_mapping(device.get("attempts_by_status")).get("expired"))
+            checked = _mapping(device.get("last_verifications"))
+            device_checks += _int(checked.get("passed")) + _int(checked.get("failed"))
+            device_failed_checks += _int(checked.get("failed"))
+            device_timed += _int(device.get("timed_attempts"))
+            device_wall += _int(device.get("lease_wall_s"))
+            device_claims += _int(device.get("jobs_with_first_claim"))
+            device_wait += _int(device.get("first_recorded_claim_wait_s"))
+        for stage in _mapping(report.get("stages")).values():
+            for sample in _mapping(stage).get("lane_execution", []):
+                if sample.get("observed_parallelism") is None:
+                    partial_lane_steps += 1
+                else:
+                    parallel_samples += 1
+                    parallel_work_ms += sample["lane_work_ms"]
+                    parallel_wall_ms += sample["stage_wall_ms"]
         run = _mapping(report.get("run"))
         outcome = str(run.get("outcome") or "in_progress")
         outcomes[outcome if outcome in outcomes else "in_progress"] += 1
@@ -1074,6 +1186,13 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         totals["unstamped_steps"] += _int(code_versions.get("unstamped_steps"))
     totals["cost_usd"] = round(sum(costs), 6) if costs else None
     totals["duration_s"] = round(sum(durations), 3) if durations else None
+    totals.update(timed_lane_steps=parallel_samples, untimed_lane_steps=partial_lane_steps,
+                  lane_work_ms=round(parallel_work_ms, 3) if parallel_samples else None,
+                  mapped_stage_wall_ms=round(parallel_wall_ms, 3) if parallel_samples else None)
+    if device_runs:
+        totals.update(device_jobs=device_jobs, device_attempts=device_attempts,
+                      device_expired_attempts=device_expired, device_checked_attempts=device_checks,
+                      device_failed_checks=device_failed_checks)
     runs = len(reports)
     return {
         "version": REPORT_VERSION,
@@ -1093,10 +1212,14 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 totals["sandbox_failed"], totals["sandbox_runs"] - totals["sandbox_interrupted"]
             ),
             "audit_clean_rate": _rate(audits_clean, audits),
+            "observed_lane_parallelism": _rate(parallel_work_ms, parallel_wall_ms),
         },
         "failures_by_code": _sorted_dict(failures_by_code),
         "tools_by_tool": _sorted_dict(tools_by_tool),
         "means": {
+            **({"device_lease_wall_s": _rate(device_wall, device_timed),
+                "device_first_recorded_claim_wait_s": _rate(device_wait, device_claims)}
+               if device_runs else {}),
             "duration_s": _mean(durations),
             "total_tokens": _mean(tokens),
             "llm_calls": _mean(llm_calls),
@@ -1195,13 +1318,22 @@ def _md_run(run: Mapping[str, Any]) -> list[str]:
 
 
 def _md_stages(stages: Mapping[str, Any]) -> list[str]:
-    return _table(
+    lines = _table(
         ["阶段", "尝试", "成功", "失败", "LLM 调用", "沙盒轮", "波", "审稿轮", "质量告警"],
         _rows(
             stages, "attempts", "succeeded", "failed", "llm_attempts", "code_rounds", "waves",
             "review_rounds", "quality_warnings",
         ),
     )
+    samples = [
+        [stage, s["attempt"], s["completed_lanes"], s["lanes"], s["restarts"],
+         s["stage_wall_ms"], s["lane_work_ms"], s["peak_concurrency"], s["observed_parallelism"]]
+        for stage, row in stages.items() for s in _mapping(row).get("lane_execution", [])
+    ]
+    if samples:
+        lines += ["", *_table(["阶段", "尝试", "已完成分支", "总分支", "重新领取分支次数", "阶段时长 ms",
+                              "分支时长合计 ms", "峰值并发", "实测平均并行度"], samples)]
+    return lines
 
 
 def _md_gates(gates: Mapping[str, Any]) -> list[str]:
@@ -1285,6 +1417,19 @@ def _md_tools(tools: Mapping[str, Any]) -> list[str]:
             f"知识库检索 {knowledge.get('calls')}",
         )
     ]
+    device = _mapping(tools.get("device_experiments"))
+    if device.get("jobs"):
+        lines.append(_bullet(
+            f"设备作业 {device['jobs']} 个", f"领取 {device['attempts']} 次",
+            f"有环境指纹 {device['attempts_with_profile']} 次",
+            f"领取过期 {_mapping(device.get('attempts_by_status')).get('expired', 0)} 次",
+        ))
+        lines.append(_bullet(
+            f"首次登记领取等待合计 {device['first_recorded_claim_wait_s']} 秒"
+            if device["jobs_with_first_claim"] else "尚无首次领取记录",
+            f"已关闭租约时长合计 {device['lease_wall_s']} 秒"
+            if device["timed_attempts"] else "尚无已关闭的租约计时",
+        ))
     by_tool = _mapping(tools.get("by_tool"))
     if by_tool:
         headers = ["工具", "调用", "失败", "被打断", "累计时长 ms"]

@@ -30,6 +30,13 @@ export interface ReviewText {
   summary: string;
 }
 
+export function modelCallKey(payload: Record<string, unknown>): string {
+  const prompt = String(payload.prompt_id ?? "");
+  return typeof payload.lane_id === "string"
+    ? `llm:${JSON.stringify([payload.lane_id, prompt])}`
+    : `llm:${prompt}`;
+}
+
 // ── 提示词 id → 思考行的阶段名 / 过程组在做的事 ─────────────────────────────
 
 const THINKING_STAGE_BY_PROMPT: Record<string, string> = {
