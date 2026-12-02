@@ -19,6 +19,8 @@ export type ParseRoute =
   | "server";
 
 export interface FormatDescriptor {
+  readonly artwork?: "word" | "excel" | "powerpoint" | "markdown" | "text" | "pdf" | "csv"
+    | "tex" | "python" | "jupyter" | "json" | "image" | "zip";
   /** 卡片副标题里显示的格式名 */
   readonly label: string;
   /** Phosphor 图标名，不带 `ph-` 前缀 */
@@ -31,6 +33,7 @@ export interface FormatDescriptor {
 }
 
 const TEXT: Omit<FormatDescriptor, "label"> = {
+  artwork: "text",
   icon: "file-text",
   route: "text",
   artifactKind: "other",
@@ -43,79 +46,85 @@ const CODE: Omit<FormatDescriptor, "label"> = {
 };
 
 const TABLE_TEXT: Omit<FormatDescriptor, "label"> = {
+  artwork: "csv",
   icon: "file-csv",
   route: "text",
   artifactKind: "dataset",
 };
 
 const IMAGE: Omit<FormatDescriptor, "label"> = {
+  artwork: "image",
   icon: "file-image",
   route: "server",
   artifactKind: "figure",
-  serverReason: "图片需要 OCR，已排队交由服务端识别",
+  serverReason: "图片文字需要服务端识别",
 };
 
 const FORMATS: Readonly<Record<string, FormatDescriptor>> = {
-  pdf: { label: "PDF", icon: "file-pdf", route: "pdf", artifactKind: "paper" },
+  pdf: { label: "PDF", artwork: "pdf", icon: "file-pdf", route: "pdf", artifactKind: "paper" },
 
-  docx: { label: "Word", icon: "file-doc", route: "ooxml-word", artifactKind: "paper" },
-  docm: { label: "Word", icon: "file-doc", route: "ooxml-word", artifactKind: "paper" },
+  docx: { label: "Word", artwork: "word", icon: "file-doc", route: "ooxml-word", artifactKind: "paper" },
+  docm: { label: "Word", artwork: "word", icon: "file-doc", route: "ooxml-word", artifactKind: "paper" },
   doc: {
     label: "Word 97-2003",
+    artwork: "word",
     icon: "file-doc",
     route: "server",
     artifactKind: "paper",
-    serverReason: "旧版 .doc 是二进制格式，已排队交由服务端解析",
+    serverReason: "旧版 .doc 是二进制格式，需要服务端解析",
   },
   rtf: {
     label: "RTF",
+    artwork: "word",
     icon: "file-doc",
     route: "server",
     artifactKind: "paper",
     serverReason: "RTF 的中文转义依赖代码页，交由服务端解析更可靠",
   },
-  odt: { label: "ODF 文档", icon: "file-doc", route: "opendocument", artifactKind: "paper" },
+  odt: { label: "ODF 文档", artwork: "word", icon: "file-doc", route: "opendocument", artifactKind: "paper" },
 
-  xlsx: { label: "Excel", icon: "file-xls", route: "ooxml-sheet", artifactKind: "dataset" },
-  xlsm: { label: "Excel", icon: "file-xls", route: "ooxml-sheet", artifactKind: "dataset" },
+  xlsx: { label: "Excel", artwork: "excel", icon: "file-xls", route: "ooxml-sheet", artifactKind: "dataset" },
+  xlsm: { label: "Excel", artwork: "excel", icon: "file-xls", route: "ooxml-sheet", artifactKind: "dataset" },
   xls: {
     label: "Excel 97-2003",
+    artwork: "excel",
     icon: "file-xls",
     route: "server",
     artifactKind: "dataset",
-    serverReason: "旧版 .xls 是二进制格式，已排队交由服务端解析",
+    serverReason: "旧版 .xls 是二进制格式，需要服务端解析",
   },
-  ods: { label: "ODF 表格", icon: "file-xls", route: "opendocument", artifactKind: "dataset" },
+  ods: { label: "ODF 表格", artwork: "excel", icon: "file-xls", route: "opendocument", artifactKind: "dataset" },
 
-  pptx: { label: "PowerPoint", icon: "file-ppt", route: "ooxml-slides", artifactKind: "report" },
+  pptx: { label: "PowerPoint", artwork: "powerpoint", icon: "file-ppt", route: "ooxml-slides", artifactKind: "report" },
   ppt: {
     label: "PowerPoint 97-2003",
+    artwork: "powerpoint",
     icon: "file-ppt",
     route: "server",
     artifactKind: "report",
-    serverReason: "旧版 .ppt 是二进制格式，已排队交由服务端解析",
+    serverReason: "旧版 .ppt 是二进制格式，需要服务端解析",
   },
-  odp: { label: "ODF 演示", icon: "file-ppt", route: "opendocument", artifactKind: "report" },
+  odp: { label: "ODF 演示", artwork: "powerpoint", icon: "file-ppt", route: "opendocument", artifactKind: "report" },
 
-  md: { label: "Markdown", ...TEXT, icon: "file-md" },
-  markdown: { label: "Markdown", ...TEXT, icon: "file-md" },
-  mdx: { label: "Markdown", ...TEXT, icon: "file-md" },
+  md: { label: "Markdown", ...TEXT, artwork: "markdown", icon: "file-md" },
+  markdown: { label: "Markdown", ...TEXT, artwork: "markdown", icon: "file-md" },
+  mdx: { label: "Markdown", ...TEXT, artwork: "markdown", icon: "file-md" },
   txt: { label: "纯文本", ...TEXT },
   log: { label: "日志", ...TEXT },
   rst: { label: "reStructuredText", ...TEXT },
-  tex: { label: "LaTeX", ...TEXT, artifactKind: "paper" },
-  bib: { label: "BibTeX", ...TEXT, artifactKind: "paper" },
+  tex: { label: "LaTeX", ...TEXT, artwork: "tex", artifactKind: "paper" },
+  bib: { label: "BibTeX", ...TEXT, artwork: "tex", artifactKind: "paper" },
 
   csv: { label: "CSV", ...TABLE_TEXT },
   tsv: { label: "TSV", ...TABLE_TEXT },
 
-  json: { label: "JSON", ...TEXT, icon: "brackets-curly" },
-  jsonl: { label: "JSON Lines", ...TEXT, icon: "brackets-curly" },
-  ndjson: { label: "JSON Lines", ...TEXT, icon: "brackets-curly" },
-  geojson: { label: "GeoJSON", ...TEXT, icon: "brackets-curly", artifactKind: "dataset" },
+  json: { label: "JSON", ...TEXT, artwork: "json", icon: "brackets-curly" },
+  jsonl: { label: "JSON Lines", ...TEXT, artwork: "json", icon: "brackets-curly" },
+  ndjson: { label: "JSON Lines", ...TEXT, artwork: "json", icon: "brackets-curly" },
+  geojson: { label: "GeoJSON", ...TEXT, artwork: "json", icon: "brackets-curly", artifactKind: "dataset" },
 
-  ipynb: { label: "Jupyter", icon: "file-code", route: "notebook", artifactKind: "code" },
-  py: { label: "Python", ...CODE },
+  ipynb: { label: "Jupyter", artwork: "jupyter", icon: "file-code", route: "notebook", artifactKind: "code" },
+  py: { label: "Python", ...CODE, artwork: "python" },
   m: { label: "MATLAB", ...CODE },
   r: { label: "R", ...CODE },
   jl: { label: "Julia", ...CODE },
@@ -146,20 +155,22 @@ const FORMATS: Readonly<Record<string, FormatDescriptor>> = {
   tif: { label: "TIFF 图片", ...IMAGE },
   tiff: { label: "TIFF 图片", ...IMAGE },
 
-  zip: { label: "ZIP 压缩包", icon: "file-zip", route: "archive", artifactKind: "other" },
+  zip: { label: "ZIP 压缩包", artwork: "zip", icon: "file-zip", route: "archive", artifactKind: "other" },
   rar: {
     label: "RAR 压缩包",
+    artwork: "zip",
     icon: "file-zip",
     route: "server",
     artifactKind: "other",
-    serverReason: "RAR 需要专用解码器，已排队交由服务端展开",
+    serverReason: "RAR 需要专用解码器",
   },
   "7z": {
     label: "7z 压缩包",
+    artwork: "zip",
     icon: "file-zip",
     route: "server",
     artifactKind: "other",
-    serverReason: "7z 需要专用解码器，已排队交由服务端展开",
+    serverReason: "7z 需要专用解码器",
   },
 };
 
@@ -168,7 +179,7 @@ const UNKNOWN: FormatDescriptor = {
   icon: "file",
   route: "server",
   artifactKind: "other",
-  serverReason: "浏览器无法识别该格式，已排队交由服务端尝试解析",
+  serverReason: "浏览器无法识别该格式",
 };
 
 /** MIME 兜底：扩展名缺失或不认识时，用浏览器给的类型再试一次。 */

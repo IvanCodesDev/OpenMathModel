@@ -2,7 +2,7 @@ import type { CreateProjectInput, CreateTaskRunInput, ProjectMode } from "@openm
 import { snapshotTools, type DeviceSnapshot } from "../device-tools/runtime";
 import { attachmentsWithin } from "../attachments/composer-attachments";
 import { toDraftAttachments, uploadStateOf } from "../attachments/draft";
-import { describeFormat } from "../attachments/formats";
+import { createFileIcon } from "../attachments/file-icon";
 import { formatBytes } from "../attachments/limits";
 import type { AttachmentStore } from "../attachments/store";
 import { persistTaskAttachmentExcerpts } from "../attachments/task-attachment-context";
@@ -663,7 +663,7 @@ function mountNewTask(root: HTMLElement): () => void {
 const PARSE_STATE_TEXT: Record<NonNullable<TaskAttachmentDraft["parse_status"]>, string> = {
   ready: "已解析",
   partial: "已部分解析",
-  "server-pending": "等待服务端解析",
+  "server-pending": "已添加",
   empty: "未提取到文字",
   failed: "解析失败",
 };
@@ -700,10 +700,7 @@ function renderAttachments(root: HTMLElement, attachments: TaskAttachmentDraft[]
     row.className = "file-read-row";
     const name = document.createElement("span");
     name.className = "file-name";
-    const icon = document.createElement("i");
-    icon.className = `ph ph-${describeFormat(attachment.name, attachment.type).icon}`;
-    icon.setAttribute("aria-hidden", "true");
-    name.append(icon, attachment.name);
+    name.append(createFileIcon(attachment.name, attachment.type), attachment.name);
     const size = document.createElement("span");
     size.className = "size";
     size.textContent = formatBytes(attachment.size);

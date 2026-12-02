@@ -16,6 +16,7 @@ import { hydrateAccountUi, initSecurityPane } from "../auth/account-security";
 import { applyLocale, currentLocale, t } from "../i18n/locale";
 import { hydrateMaxConcurrency, persistMaxConcurrency } from "../preferences/account-preferences";
 import { ApiError, authApi } from "../auth/api";
+import { createFileIcon } from "../attachments/file-icon";
 import { attachmentsOf } from "../attachments/composer-attachments";
 import { collectConversationAttachments } from "../attachments/conversation-context";
 import { encodePassthroughImages, planImagePassthrough } from "../attachments/image-passthrough";
@@ -532,8 +533,8 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     ];
     const attachments = `<section class="focused-attachments" data-demo-only${active === "data" ? "" : " hidden"}>
       <h3>附件</h3>
-      <button type="button" class="focused-attachment" data-action="download-data"><span class="attachment-file-icon xls">X.</span><span><strong>历史供需数据_2024Q4.xlsx</strong><small>24.7 MB</small></span>${icon("download-simple")}</button>
-      <button type="button" class="focused-attachment" data-action="download-data"><span class="attachment-file-icon csv">csv</span><span><strong>字段说明草稿.csv</strong><small>8.3 KB</small></span>${icon("download-simple")}</button>
+      <button type="button" class="focused-attachment" data-action="download-data"><span class="attachment-file-icon file-icon-slot">${createFileIcon("历史供需数据_2024Q4.xlsx", "", 30).outerHTML}</span><span><strong>历史供需数据_2024Q4.xlsx</strong><small>24.7 MB</small></span>${icon("download-simple")}</button>
+      <button type="button" class="focused-attachment" data-action="download-data"><span class="attachment-file-icon file-icon-slot">${createFileIcon("字段说明草稿.csv", "", 30).outerHTML}</span><span><strong>字段说明草稿.csv</strong><small>8.3 KB</small></span>${icon("download-simple")}</button>
     </section>`;
     const demoSteps = `${steps.map(([text, time]) => `<div class="focused-step"><span class="focused-step-dot done">${icon("check-circle")}</span><span>${text}</span><time>${time}</time>${icon("caret-down", "chev")}</div>`).join("")}
           <div class="focused-step current"><span class="focused-step-dot ${active === "complete" ? "done" : ""}">${active === "complete" ? icon("check-circle") : ""}</span><span>${stage.current}</span><span class="focused-loading">${active === "complete" ? "完成" : "·····"}</span>${icon("caret-up", "chev")}</div>`;
@@ -893,7 +894,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       <div class="result-summary"></div>`}
       <section class="deliverable-section result-detail-deliverables"><h2>${page.section}</h2>
         <div class="deliverables"><div class="deliverable-head"><span>文件名称</span><span>类型</span><span>大小</span><span>操作</span></div>
-          ${demo ? page.files.map(item => `<div class="deliverable"><span class="deliverable-name">${icon(item[0])}${item[1]}</span><span>${item[2]}</span><span>${item[3]}</span><button class="open-file" data-file="${item[1]}" aria-label="下载 ${item[1]}">${icon("download-simple")}</button></div>`).join("") : `<div class="deliverable" data-artifact-empty="true"><span class="deliverable-name">该阶段尚未发布产物</span><span>—</span><span>—</span><span></span></div>`}
+          ${demo ? page.files.map(item => `<div class="deliverable"><span class="deliverable-name">${createFileIcon(item[1]).outerHTML}${item[1]}</span><span>${item[2]}</span><span>${item[3]}</span><button class="open-file" data-file="${item[1]}" aria-label="下载 ${item[1]}">${icon("download-simple")}</button></div>`).join("") : `<div class="deliverable" data-artifact-empty="true"><span class="deliverable-name">该阶段尚未发布产物</span><span>—</span><span>—</span><span></span></div>`}
         </div>
       </section>
       <div class="stage-actions complete-actions result-detail-actions">${actions.map(([label, attributes, primary]) => `<button ${primary ? 'class="primary"' : ""} ${attributes}>${label}</button>`).join("")}</div>
@@ -1268,7 +1269,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
                 <td><div class="paper-primary-cell"><strong>${escapeHtml(displayTitle)}</strong><span>论文编号 ${escapeHtml(paperIdentifier(p))}　·　${escapeHtml(p.problem_code)}</span></div></td>
                 <td><div class="paper-topic-cell"><span class="paper-competition-badge">${escapeHtml(competition)}</span>${group === "—" ? "" : `<span class="paper-group-badge">${escapeHtml(paperGroupLabel(competition, group))}</span>`}<span>${escapeHtml(problem?.problem_type || "")}</span></div></td>
                 <td><span class="paper-award-badge">${escapeHtml(award)}</span></td>
-                <td><div class="paper-access-cell">${icon("file-pdf")}<span><strong>完整 PDF</strong><small>${escapeHtml(formatFileSize(p.source_file_bytes) || "在线阅读")}</small></span></div></td>
+                <td><div class="paper-access-cell">${createFileIcon("paper.pdf").outerHTML}<span><strong>完整 PDF</strong><small>${escapeHtml(formatFileSize(p.source_file_bytes) || "在线阅读")}</small></span></div></td>
                 <td><button class="row-star" data-action="resource-bookmark" aria-label="收藏 ${escapeHtml(displayTitle)}">${icon("star")}</button></td>
               </tr>`).join("")}
               <tr class="paper-empty-row" data-paper-empty hidden><td colspan="5">${icon("magnifying-glass")}<strong>没有符合条件的论文</strong><span>调整比赛、年份、题组或搜索词后再试。</span></td></tr>
@@ -1415,7 +1416,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
           <div class="resource-detail-rule"></div>
           <section class="paper-fulltext-section" aria-label="完整论文正文">
             <div class="paper-fulltext-toolbar">
-              <div><strong>${icon("file-pdf")} 完整论文正文</strong><span data-paper-page-copy>${paper.page_count ? `${paper.page_count} 页` : "正在读取页数"}${escapeHtml(sizeCopy)}</span></div>
+              <div><strong>${createFileIcon("paper.pdf").outerHTML} 完整论文正文</strong><span data-paper-page-copy>${paper.page_count ? `${paper.page_count} 页` : "正在读取页数"}${escapeHtml(sizeCopy)}</span></div>
               <a href="${escapeHtml(pdfUrl)}" target="_blank" rel="noreferrer">在新窗口打开 ${icon("arrow-square-out")}</a>
             </div>
             <div class="paper-pdf-reader" data-paper-pdf-reader data-paper-pdf-sources="${escapeHtml(JSON.stringify(pdfSources))}" aria-live="polite" aria-busy="true">
@@ -3165,7 +3166,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   function appendRestoredUserBubble(scroll, text, attachments = [], createdAt = "") {
     const chips = attachments.length
       ? `<div class="user-attachment-chips">${attachments.map(name =>
-        `<span class="user-attachment-chip">${icon("paperclip")}${escapeHtml(name)}</span>`).join("")}</div>`
+        `<span class="user-attachment-chip">${name.startsWith("@") ? icon("at") : createFileIcon(name).outerHTML}${escapeHtml(name)}</span>`).join("")}</div>`
       : "";
     const stamp = createdAt ? ` data-turn-at="${escapeHtml(createdAt)}"` : "";
     scroll.insertAdjacentHTML("beforeend", `<div class="user-message"${stamp}><div class="user-bubble">${escapeHtml(text)}${chips}</div></div>`);
@@ -3351,7 +3352,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     const chipNames = [...attachmentNames, ...referenceNames];
     const chips = chipNames.length
       ? `<div class="user-attachment-chips">${chipNames.map(name =>
-        `<span class="user-attachment-chip">${icon("paperclip")}${escapeHtml(name)}</span>`).join("")}</div>`
+        `<span class="user-attachment-chip">${name.startsWith("@") ? icon("at") : createFileIcon(name).outerHTML}${escapeHtml(name)}</span>`).join("")}</div>`
       : "";
     const replyId = `reply-${Date.now()}`;
     // 每条回复的结构：执行过程区（.reply-trace，本轮真实发生的附件解析/
@@ -4581,7 +4582,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       // 真实运行的附件由 task-header-actions 用运行快照重建这个按钮与弹层
       if (action === "files") {
         modal("附件", demoMode()
-          ? '<div class="attachment-chip">2026国赛A题题目.pdf</div><div class="attachment-chip">共享单车数据集.csv</div><div class="attachment-chip">城市区域划分示意图.png</div>'
+          ? `<div class="attachment-chip">${createFileIcon("2026国赛A题题目.pdf").outerHTML}2026国赛A题题目.pdf</div><div class="attachment-chip">${createFileIcon("共享单车数据集.csv").outerHTML}共享单车数据集.csv</div><div class="attachment-chip">${createFileIcon("城市区域划分示意图.png").outerHTML}城市区域划分示意图.png</div>`
           : "<p>本次任务还没有附件。</p>");
       }
       if (action === "more" || action === "row-menu") popupMenu(target, ["重命名", "复制", "归档"]);

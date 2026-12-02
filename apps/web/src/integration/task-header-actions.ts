@@ -12,6 +12,7 @@
  * 演示弹层，互不打扰。视觉全部复用既有类（.menu / .modal / .focused-attachment）。
  */
 
+import { createFileIcon } from "../attachments/file-icon";
 import type { ModelingWorkspaceView } from "@openmathmodel/contracts";
 import { copyTextToClipboard } from "../diagnostics/system-diagnostics";
 import { t } from "../i18n/locale";
@@ -65,9 +66,9 @@ export function renderHeaderAttachments(root: HTMLElement, view: ModelingWorkspa
 }
 
 function attachmentRowHtml(artifact: WorkspaceArtifact): string {
-  const rawExt = artifact.name.includes(".") ? artifact.name.split(".").pop() ?? "" : "";
-  const ext = rawExt.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4);
-  const badge = `<span class="attachment-file-icon ${ext}">${escapeHtml(ext || "doc")}</span>`;
+  const badgeIcon = createFileIcon(artifact.name, artifact.media_type, 30);
+  badgeIcon.classList.add("attachment-file-icon");
+  const badge = badgeIcon.outerHTML;
   const copy = `<span><strong>${escapeHtml(artifact.name)}</strong><small>${formatBytes(artifact.size_bytes)}</small></span>`;
   if (artifact.download_url) {
     return `<a class="focused-attachment" href="${escapeHtml(artifact.download_url)}" download

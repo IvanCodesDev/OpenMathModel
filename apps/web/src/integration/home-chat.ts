@@ -19,6 +19,8 @@
  */
 
 import { collectConversationAttachments } from "../attachments/conversation-context";
+import { createFileIcon } from "../attachments/file-icon";
+import { describeFormat } from "../attachments/formats";
 import type { DeviceSnapshot } from "../device-tools/runtime";
 import { showConversationTrace } from "./stream-item";
 import type { AttachmentStore } from "../attachments/store";
@@ -112,25 +114,30 @@ function ensureThread(root: HTMLElement): HTMLElement | null {
   return thread;
 }
 
-function appendUserBubble(thread: HTMLElement, text: string, referenceTitles: string[]): HTMLElement {
+function appendBubbleChips(bubble: HTMLElement, names: string[], kind: "file" | "reference" | "history"): void {
+  if (!names.length) return;
+  const chips = bubble.querySelector(".user-attachment-chips") ?? document.createElement("div");
+  chips.className = "user-attachment-chips";
+  for (const name of names) {
+    const chip = document.createElement("span");
+    chip.className = "user-attachment-chip";
+    // Older home-chat turns stored reference titles and file names in one untagged list.
+    const file = kind === "file" || (kind === "history" && !name.startsWith("@") && describeFormat(name, "").icon !== "file");
+    if (file) chip.append(createFileIcon(name));
+    else chip.innerHTML = '<i class="ph ph-at" aria-hidden="true"></i>';
+    chip.append(kind === "history" && !file && name.startsWith("@") ? name.slice(1) : name);
+    chips.append(chip);
+  }
+  bubble.append(chips);
+}
+
+function appendUserBubble(thread: HTMLElement, text: string, names: string[], kind: "reference" | "history" = "reference"): HTMLElement {
   const message = document.createElement("div");
   message.className = "user-message";
   const bubble = document.createElement("div");
   bubble.className = "user-bubble";
   bubble.textContent = text;
-  // 与执行页同语义：引用内容只进请求正文，气泡下方以 @ 徽标如实标注引用了什么
-  if (referenceTitles.length > 0) {
-    const chips = document.createElement("div");
-    chips.className = "user-attachment-chips";
-    for (const title of referenceTitles) {
-      const chip = document.createElement("span");
-      chip.className = "user-attachment-chip";
-      chip.innerHTML = '<i class="ph ph-at" aria-hidden="true"></i>';
-      chip.append(title);
-      chips.append(chip);
-    }
-    bubble.append(chips);
-  }
+  appendBubbleChips(bubble, names, kind);
   message.append(bubble);
   thread.append(message);
   return message;
@@ -361,11 +368,11 @@ export async function restoreHomeChat(root: HTMLElement, chatId: string): Promis
   thread.replaceChildren();
   root.dataset.homeChat = "on";
   for (const entry of legacyEntries) {
-    if (entry.role === "user") appendUserBubble(thread, entry.text, entry.attachments ?? []);
+    if (entry.role === "user") appendUserBubble(thread, entry.text, entry.attachments ?? [], "history");
     else appendSettledReply(thread, entry);
   }
   for (const turn of turns) {
-    appendUserBubble(thread, turn.text, turn.attachments);
+    appendUserBubble(thread, turn.text, turn.attachments, "history");
     if (turn.status === "running") {
       const block = appendAssistantBlock(thread);
       void presentReply(root, thread, block, (handlers, signal) => attachConversationTurn(turn, handlers, signal))
@@ -416,6 +423,7 @@ function setSendButtonGenerating(root: HTMLElement, on: boolean): void {
  * 随后跳转，占位无需处置；需要登录 / 出错 → discard() 撤回，页面回到发送前的样子。
  */
 export interface PendingHomeTurn {
+  readonly message: HTMLElement;
   readonly thread: HTMLElement;
   readonly block: HTMLElement;
   discard(): void;
@@ -436,6 +444,7 @@ export function beginHomeChatTurn(
   const block = appendAssistantBlock(thread);
   scrollIntoView(block);
   return {
+    message,
     thread,
     block,
     discard() {
@@ -610,8 +619,10 @@ export async function runHomeChatTurn(
   // 归属要在发送前定下：有归属这一轮才走服务端托管（生成与记录都在服务端）。
   const startedNewSession = await ensureChatSession(text);
   const files = options.attachments ? await collectFreshAttachments(options.attachments) : null;
+  const bubble = pending.message.querySelector<HTMLElement>(".user-bubble");
+  if (files && bubble) appendBubbleChips(bubble, files.names, "file");
   const attachmentContext = [options.referenceContext, files?.block].filter(Boolean).join("\n\n");
-  const attachmentNames = [...(options.referenceTitles ?? []), ...(files?.names ?? [])];
+  const attachmentNames = [...(options.referenceTitles ?? []).map(title => `@${title}`), ...(files?.names ?? [])];
   const reply = await presentReply(root, thread, block, (handlers, signal) => sendConversationTurn(
     text,
     handlers,

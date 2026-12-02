@@ -18,6 +18,7 @@ export interface Attachment {
   readonly descriptor: FormatDescriptor;
   phase: AttachmentPhase;
   parse?: ParseOutcome;
+  readingOnServer?: boolean;
   artifactId?: string;
   uploadError?: string;
 }

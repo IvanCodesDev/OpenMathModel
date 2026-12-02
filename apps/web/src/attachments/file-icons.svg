@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs>
+  <path id="page" d="M10.87 1.82h5.36c2.24 0 3.82.48 5.47 1.85l4.65 3.93c1.81 1.53 2.55 3.2 2.55 5.48v9.16c0 5.43-2.53 7.99-7.96 7.99H10.87c-5.43 0-7.96-2.56-7.96-7.99V9.79c0-5.42 2.53-7.97 7.96-7.97Z"/>
+  <clipPath id="page-clip"><path d="M10.87 1.82h5.36c2.24 0 3.82.48 5.47 1.85l4.65 3.93c1.81 1.53 2.55 3.2 2.55 5.48v9.16c0 5.43-2.53 7.99-7.96 7.99H10.87c-5.43 0-7.96-2.56-7.96-7.99V9.79c0-5.42 2.53-7.97 7.96-7.97Z"/></clipPath>
+  <path id="crease" d="M18.05-.5H33v10.96c-2.59.91-5.56 1.25-9.18 1.25-4.15 0-6.24-1.88-6.24-5.69 0-2.42.18-4.54.47-6.52Z"/>
+  <path id="turn" d="M18.35-.5H33v11.04c-2.81.23-5.59.04-8.93.04-3.42 0-5.12-1.54-5.18-4.68-.04-2.03-.21-4.31-.54-6.4Z"/>
+  <g id="glyph-word"><path d="M-7.37-5.02-4.78 4.67c.17.64.78.65.99.04l3.05-8.27c.25-.66.71-.66.96 0l3.01 8.27c.22.61.84.59 1-.04l2.62-9.69" fill="none" stroke="#fff" stroke-width="2.65" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-excel"><path d="m-4.61-5.08 9.22 10.16m0-10.16L-4.61 5.08" fill="none" stroke="#fff" stroke-width="2.83" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-markdown"><path d="M-8.34 3.91v-6.18m.03 2.12c0-1.31.88-2.28 2.14-2.28 1.25 0 1.94.87 1.94 2.28v4.06m0-4.11c.03-1.3.88-2.23 2.14-2.23 1.27 0 2.02.87 2.02 2.28v4.06m8.24-8.85v8.85m-.06-3.13c0-1.92-1-3.21-2.62-3.21-1.58 0-2.67 1.25-2.67 3.21 0 1.91 1.07 3.17 2.67 3.17 1.62 0 2.62-1.27 2.62-3.17" fill="none" stroke="#fff" stroke-width="2.02" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-text"><path d="M-5.93-3.81H5.93M-5.93.05h9.7m-9.7 3.87H.45" fill="none" stroke="#fff" stroke-width="2.28" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-powerpoint"><path d="M-3.82 5.39V-5.28H.63c2.39 0 3.87 1.35 3.87 3.42 0 2.09-1.51 3.48-3.87 3.48h-4.45" fill="none" stroke="#fff" stroke-width="2.64" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-pdf"><path d="M-8.43 3.97v-7.94h2.28c1.53 0 2.44.81 2.44 2.1 0 1.3-.92 2.17-2.43 2.17h-2.29m7.32-4.27H.17C2.33-3.97 3.59-2.56 3.59 0S2.33 3.97.17 3.97h-1.28Zm7.53 7.94v-7.94h3.54M6.42-.16h2.71" fill="none" stroke="#fff" stroke-width="1.76" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-csv"><rect x="-6.3" y="-5.12" width="12.6" height="2.65" rx="1.12" fill="#fff"/><rect x="-6.3" y="-0.98" width="5.45" height="2.29" rx="0.94" fill="#fff"/><rect x="0.85" y="-0.98" width="5.45" height="2.29" rx="0.94" fill="#fff"/><rect x="-6.3" y="2.85" width="5.45" height="2.29" rx="0.94" fill="#fff"/><rect x="0.85" y="2.85" width="5.45" height="2.29" rx="0.94" fill="#fff"/></g>
+  <g id="glyph-tex"><path d="M-8.5-4.12h6.09m-3.04.02v7.5m6.67-4.53h-3.45v6.36h3.7m-3.47-3.27H.99m2.04-6.08L8.51 3.5m0-7.65L3.03 3.5" fill="none" stroke="#fff" stroke-width="1.74" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-python"><path d="M-6.21 5.47V-3.35m.05 3.1c0-1.79 1.02-3.1 2.67-3.1 1.66 0 2.71 1.25 2.71 3.1 0 1.82-1.06 3.1-2.71 3.1-1.62 0-2.67-1.26-2.67-3.1m8.02-3.1 2.56 5.81m2.73-5.81L3.15 5.47" fill="none" stroke="#fff" stroke-width="2.16" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-jupyter"><path d="M-6.55 4.02v-6.51m.05 2.53c.18-1.56 1.19-2.57 2.62-2.57 1.62 0 2.55 1.05 2.55 2.79v3.76m4.14 0v-9.39m.03 6.19c0-1.91 1.01-3.18 2.63-3.18 1.65 0 2.67 1.24 2.67 3.18 0 1.92-1.05 3.2-2.67 3.2s-2.63-1.27-2.63-3.2" fill="none" stroke="#fff" stroke-width="2.07" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-json"><path d="M-2.25-5.72c-1.97 0-2.51.69-2.54 2.29v1.03c0 1.34-.55 2.02-1.79 2.4 1.24.38 1.79 1.06 1.79 2.4v1.03c.03 1.6.57 2.29 2.54 2.29m4.5-11.44c1.97 0 2.51.69 2.54 2.29v1.03c0 1.34.55 2.02 1.79 2.4-1.24.38-1.79 1.06-1.79 2.4v1.03c-.03 1.6-.57 2.29-2.54 2.29" fill="none" stroke="#fff" stroke-width="2.19" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g id="glyph-image"><circle cx="3.85" cy="-3.44" r="1.92" fill="#fff"/><path d="M-7.02 3.77-3.01-1.55c.76-.97 1.57-.97 2.35-.06L1.82 1.4l1.29-1.41c.66-.75 1.42-.73 2 .08L7.67 3.7c.58.85.13 1.61-.89 1.61H-6.18c-1.01 0-1.37-.73-.84-1.54Z" fill="#fff"/></g>
+  <g id="glyph-zip"><rect x="-2.09" y="-6.55" width="2.64" height="1.9" rx="0.56" fill="#fff"/><rect x="-0.07" y="-4.9" width="2.59" height="1.9" rx="0.56" fill="#fff"/><rect x="-2.09" y="-3.24" width="2.64" height="1.9" rx="0.56" fill="#fff"/><rect x="-0.07" y="-1.6" width="2.59" height="1.9" rx="0.56" fill="#fff"/><path fill="#fff" fill-rule="evenodd" d="M-.59.81H.88c.77 0 1.28.36 1.55 1.08l.79 2.12c.76 2.02-.65 3.36-3.08 3.36-2.47 0-3.85-1.35-3.1-3.36l.79-2.12c.27-.72.8-1.08 1.58-1.08Zm.72 2.62a1.12 1.12 0 1 0 0 2.24 1.12 1.12 0 0 0 0-2.24Z"/></g>
+</defs>
+  <symbol id="file-word" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#3675EC"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#90B9FF"/>
+    </g></g>
+    <use xlink:href="#glyph-word" transform="translate(15.92 19.18)"/>
+  </symbol>
+  <symbol id="file-excel" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#139F70"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#76D6AE"/>
+    </g></g>
+    <use xlink:href="#glyph-excel" transform="translate(15.9 19.04)"/>
+  </symbol>
+  <symbol id="file-markdown" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#119EA9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#74D3D6"/>
+    </g></g>
+    <use xlink:href="#glyph-markdown" transform="translate(15.85 18.85)"/>
+  </symbol>
+  <symbol id="file-text" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#4A85DC"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#A0C6F7"/>
+    </g></g>
+    <use xlink:href="#glyph-text" transform="translate(15.88 18.69)"/>
+  </symbol>
+  <symbol id="file-powerpoint" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#E77843"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#FFC69F"/>
+    </g></g>
+    <use xlink:href="#glyph-powerpoint" transform="translate(15.74 18.29)"/>
+  </symbol>
+  <symbol id="file-pdf" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#DF565E"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#F8A1A4"/>
+    </g></g>
+    <use xlink:href="#glyph-pdf" transform="translate(15.3 18.5)"/>
+  </symbol>
+  <symbol id="file-csv" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#209875"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#80D5AF"/>
+    </g></g>
+    <use xlink:href="#glyph-csv" transform="translate(15.87 18.51)"/>
+  </symbol>
+  <symbol id="file-tex" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#7165BE"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#B9B1E7"/>
+    </g></g>
+    <use xlink:href="#glyph-tex" transform="translate(15.83 18.56)"/>
+  </symbol>
+  <symbol id="file-python" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#477AB9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#A1C0E6"/>
+    </g></g>
+    <use xlink:href="#glyph-python" transform="translate(15.65 18.09)"/>
+  </symbol>
+  <symbol id="file-jupyter" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#CE8437"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#F1C68C"/>
+    </g></g>
+    <use xlink:href="#glyph-jupyter" transform="translate(15.61 18.65)"/>
+  </symbol>
+  <symbol id="file-json" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#8B63BD"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#C6A9E2"/>
+    </g></g>
+    <use xlink:href="#glyph-json" transform="translate(15.84 18.83)"/>
+  </symbol>
+  <symbol id="file-image" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#398BB9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#8BC8E3"/>
+    </g></g>
+    <use xlink:href="#glyph-image" transform="translate(15.82 18.44)"/>
+  </symbol>
+  <symbol id="file-zip" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#B58C38"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(1.16 .10) scale(.96)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#EDCF88"/>
+    </g></g>
+    <use xlink:href="#glyph-zip" transform="translate(15.77 18.15)"/>
+  </symbol>
+  <symbol id="micro-word" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#3675EC"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#90B9FF"/>
+    </g></g>
+    <use xlink:href="#glyph-word" transform="translate(15.92 18.96) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-excel" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#139F70"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#76D6AE"/>
+    </g></g>
+    <use xlink:href="#glyph-excel" transform="translate(15.9 18.82) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-markdown" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#119EA9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#74D3D6"/>
+    </g></g>
+    <use xlink:href="#glyph-markdown" transform="translate(15.85 18.63) scale(1.035)"/>
+  </symbol>
+  <symbol id="micro-text" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#4A85DC"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#A0C6F7"/>
+    </g></g>
+    <use xlink:href="#glyph-text" transform="translate(15.88 18.47) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-powerpoint" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#E77843"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#FFC69F"/>
+    </g></g>
+    <use xlink:href="#glyph-powerpoint" transform="translate(15.74 18.07) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-pdf" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#DF565E"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#F8A1A4"/>
+    </g></g>
+    <use xlink:href="#glyph-pdf" transform="translate(15.3 18.28) scale(1.035)"/>
+  </symbol>
+  <symbol id="micro-csv" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#209875"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#80D5AF"/>
+    </g></g>
+    <use xlink:href="#glyph-csv" transform="translate(15.87 18.29) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-tex" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#7165BE"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#B9B1E7"/>
+    </g></g>
+    <use xlink:href="#glyph-tex" transform="translate(15.83 18.34) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-python" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#477AB9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#A1C0E6"/>
+    </g></g>
+    <use xlink:href="#glyph-python" transform="translate(15.65 17.87) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-jupyter" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#CE8437"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#F1C68C"/>
+    </g></g>
+    <use xlink:href="#glyph-jupyter" transform="translate(15.61 18.43) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-json" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#8B63BD"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#C6A9E2"/>
+    </g></g>
+    <use xlink:href="#glyph-json" transform="translate(15.84 18.61) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-image" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#398BB9"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#8BC8E3"/>
+    </g></g>
+    <use xlink:href="#glyph-image" transform="translate(15.82 18.22) scale(1.055)"/>
+  </symbol>
+  <symbol id="micro-zip" viewBox="0 0 32 32">
+    <use xlink:href="#page" fill="#B58C38"/>
+    <g clip-path="url(#page-clip)"><g transform="translate(2.87 .20) scale(.90)">
+      <use xlink:href="#crease" fill="#fff" opacity=".94"/>
+      <use xlink:href="#turn" fill="#EDCF88"/>
+    </g></g>
+    <use xlink:href="#glyph-zip" transform="translate(15.77 17.93) scale(1.055)"/>
+  </symbol>
+</svg>

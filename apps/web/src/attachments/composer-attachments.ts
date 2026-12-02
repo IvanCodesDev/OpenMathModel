@@ -7,6 +7,7 @@
  */
 
 import { modalityNotice, resolveSelectedModality } from "../integration/model-modality";
+import { createFileIcon } from "./file-icon";
 import { ACCEPT_ATTRIBUTE } from "./formats";
 import { MAX_FILE_COUNT, formatBytes } from "./limits";
 import type { ParseStatus } from "./parse";
@@ -66,63 +67,97 @@ async function collectDroppedFiles(transfer: DataTransfer): Promise<File[]> {
 const PARSE_STATUS_TEXT: Record<ParseStatus, string> = {
   ready: "已解析",
   partial: "已部分解析",
-  "server-pending": "等待服务端解析",
+  "server-pending": "已添加",
   empty: "未提取到文字",
   failed: "解析失败",
 };
 
-function summarize(attachment: Attachment): { state: string; meta: string; notice?: string } {
-  const { descriptor, file, parse } = attachment;
-  const facts = [descriptor.label, formatBytes(file.size)];
-
-  if (attachment.phase === "parsing") {
-    return { state: "parsing", meta: [...facts, "正在解析…"].join(" · ") };
+function updateCard(card: HTMLElement, { file, descriptor, phase, parse, uploadError, readingOnServer }: Attachment): void {
+  let state: string = phase;
+  let status: string;
+  if (phase === "upload-failed") {
+    state = "failed";
+    status = uploadError || "上传失败";
+  } else if (phase === "uploading") {
+    status = "正在上传…";
+  } else if (readingOnServer || phase === "parsing") {
+    state = "parsing";
+    status = "正在解析…";
+  } else {
+    const details = (parse?.metrics ?? []).map(metric => metric.value);
+    if (parse) {
+      if (parse.asImage) details.push("原图已就绪");
+      else if (parse.status !== "server-pending" || phase !== "uploaded") details.push(PARSE_STATUS_TEXT[parse.status]);
+      if (parse.characters) details.push(`已提取 ${parse.characters.toLocaleString("zh-CN")} 字`);
+    }
+    if (phase === "uploaded") details.push("已上传");
+    else state = parse?.status === "failed" ? "failed" : "ready";
+    status = details.join(" · ");
   }
-  if (attachment.phase === "uploading") {
-    return { state: "uploading", meta: [...facts, "正在上传…"].join(" · ") };
-  }
-  if (attachment.phase === "upload-failed") {
-    return { state: "failed", meta: facts.join(" · "), notice: attachment.uploadError ?? "上传失败" };
-  }
+  card.dataset.state = state;
+  const tooltip = card.querySelector<HTMLElement>(".composer-attachment-tooltip")!;
+  const info = card.querySelector<HTMLButtonElement>(".composer-attachment-info")!;
+  const notice = parse?.status !== "server-pending" && !readingOnServer && parse?.notice && !/OCR/i.test(parse.notice)
+    && phase !== "upload-failed" && phase !== "uploading" ? parse.notice : "";
+  tooltip.textContent = [file.name, `${descriptor.label} · ${formatBytes(file.size)}`, status, notice].filter(Boolean).join("\n");
+  if (typeof tooltip.showPopover !== "function") info.title = tooltip.textContent;
+  else if (tooltip.matches(":popover-open")) positionTooltip(info, tooltip);
+}
 
-  facts.push(...(parse?.metrics ?? []).map(metric => metric.value));
-  if (parse && parse.characters > 0) facts.push(`已提取 ${parse.characters.toLocaleString("zh-CN")} 字`);
-  else if (parse) facts.push(PARSE_STATUS_TEXT[parse.status]);
-  if (attachment.phase === "uploaded") facts.push("已上传");
-
-  const state = attachment.phase === "uploaded" ? "uploaded"
-    : parse?.status === "failed" ? "failed"
-      : parse?.status === "server-pending" || parse?.status === "empty" ? "pending"
-        : "ready";
-  return { state, meta: facts.join(" · "), notice: parse?.notice };
+function positionTooltip(anchor: HTMLElement, tip: HTMLElement): void {
+  const rect = anchor.getBoundingClientRect();
+  const { width, height } = tip.getBoundingClientRect();
+  const x = Math.max(6, Math.min(rect.left + (rect.width - width) / 2, document.documentElement.clientWidth - width - 6));
+  const y = rect.top >= height + 12 ? rect.top - height - 6 : Math.min(rect.bottom + 6, window.innerHeight - height - 6);
+  tip.style.left = `${x}px`;
+  tip.style.top = `${Math.max(6, y)}px`;
 }
 
 function buildCard(attachment: Attachment): HTMLElement {
-  const { state, meta, notice } = summarize(attachment);
   const card = document.createElement("div");
   card.className = "composer-attachment";
   card.dataset.attachmentId = attachment.id;
-  card.dataset.state = state;
-
-  const icon = document.createElement("i");
-  icon.className = `ph ph-${attachment.descriptor.icon} composer-attachment-icon`;
-  icon.setAttribute("aria-hidden", "true");
-
-  const copy = document.createElement("span");
-  copy.className = "composer-attachment-copy";
+  const info = document.createElement("button");
+  info.type = "button";
+  info.className = "composer-attachment-info";
+  const icon = createFileIcon(attachment.file.name, attachment.file.type);
+  icon.classList.add("composer-attachment-icon");
   const name = document.createElement("strong");
   name.className = "composer-attachment-name";
   name.textContent = attachment.file.name;
-  name.title = attachment.file.name;
-  const detail = document.createElement("small");
-  detail.className = "composer-attachment-meta";
-  detail.textContent = meta;
-  copy.append(name, detail);
-  if (notice) {
-    const hint = document.createElement("small");
-    hint.className = "composer-attachment-notice";
-    hint.textContent = notice;
-    copy.append(hint);
+  info.append(icon, name);
+
+  const tip = document.createElement("div");
+  tip.className = "composer-attachment-tooltip";
+  tip.id = `attachment-tooltip-${attachment.id}`;
+  tip.setAttribute("role", "tooltip");
+  info.setAttribute("aria-describedby", tip.id);
+  if (typeof tip.showPopover === "function") {
+    tip.popover = "auto";
+    info.popoverTargetElement = tip;
+    let dismissTimer = 0;
+    const show = (): void => {
+      window.clearTimeout(dismissTimer);
+      if (!tip.matches(":popover-open")) tip.showPopover();
+      positionTooltip(info, tip);
+    };
+    const leave = (): void => {
+      window.clearTimeout(dismissTimer);
+      dismissTimer = window.setTimeout(() => {
+        if (!info.matches(":focus-visible") && tip.matches(":popover-open")) tip.hidePopover();
+      }, 120);
+    };
+    info.addEventListener("pointerenter", event => { if (event.pointerType !== "touch") show(); });
+    info.addEventListener("pointerleave", leave);
+    info.addEventListener("focus", () => { if (info.matches(":focus-visible")) show(); });
+    info.addEventListener("blur", leave);
+    tip.addEventListener("pointerenter", () => window.clearTimeout(dismissTimer));
+    tip.addEventListener("pointerleave", leave);
+    tip.addEventListener("toggle", () => {
+      if (tip.matches(":popover-open")) positionTooltip(info, tip);
+    });
+  } else {
+    tip.hidden = true;
   }
 
   const remove = document.createElement("button");
@@ -132,7 +167,7 @@ function buildCard(attachment: Attachment): HTMLElement {
   remove.setAttribute("aria-label", `移除附件 ${attachment.file.name}`);
   remove.innerHTML = '<i class="ph ph-x" aria-hidden="true"></i>';
 
-  card.append(icon, copy, remove);
+  card.append(info, remove, tip);
   return card;
 }
 
@@ -236,6 +271,14 @@ function bindWindowGuard(): void {
   };
   window.addEventListener("dragover", block);
   window.addEventListener("drop", block);
+  if ("showPopover" in HTMLElement.prototype) {
+    const dismissTip = (event: Event): void => {
+      const tip = document.querySelector<HTMLElement>(".composer-attachment-tooltip:popover-open");
+      if (tip && event.target !== tip) tip.hidePopover();
+    };
+    window.addEventListener("scroll", dismissTip, { capture: true, passive: true });
+    window.addEventListener("resize", dismissTip);
+  }
 }
 
 function mountOne(composer: HTMLElement): void {
@@ -262,6 +305,7 @@ function mountOne(composer: HTMLElement): void {
   const setCollapsed = (next: boolean): void => {
     collapsed = next;
     tray.classList.toggle("is-collapsed", next);
+    if (list) list.inert = next;
     head?.setAttribute("aria-expanded", String(!next));
   };
   head?.addEventListener("click", event => {
@@ -289,8 +333,8 @@ function mountOne(composer: HTMLElement): void {
     });
   };
 
-  // 已入场过的附件不重播入场动画：解析进度等 SSE 般的重渲染只该更新内容。
-  const enteredIds = new Set<string>();
+  // 保留已有卡片，状态变化时悬浮提示和键盘焦点跟随同一个附件。
+  const cards = new Map<string, HTMLElement>();
   let knownCount = 0;
   const render = (): void => {
     const attachments = store.list();
@@ -300,22 +344,29 @@ function mountOne(composer: HTMLElement): void {
     // 收起状态下新增附件自动展开，否则拖入文件后界面毫无动静像没生效。
     if (attachments.length > knownCount && collapsed) setCollapsed(false);
     knownCount = attachments.length;
-    if (attachments.length === 0) {
-      enteredIds.clear();
-      if (collapsed) setCollapsed(false);
+    if (!attachments.length && collapsed) setCollapsed(false);
+    const currentIds = new Set(attachments.map(item => item.id));
+    for (const [id, card] of cards) {
+      if (currentIds.has(id)) continue;
+      card.remove();
+      cards.delete(id);
     }
     let enterIndex = 0;
-    list?.replaceChildren(...attachments.map(attachment => {
-      const card = buildCard(attachment);
-      if (!enteredIds.has(attachment.id)) {
-        enteredIds.add(attachment.id);
+    for (const attachment of attachments) {
+      let card = cards.get(attachment.id);
+      if (!card) {
+        card = buildCard(attachment);
         card.classList.add("composer-attachment-enter");
         card.style.setProperty("--enter-index", String(enterIndex++));
+        cards.set(attachment.id, card);
+        list?.append(card);
       }
-      return card;
-    }));
+      updateCard(card, attachment);
+    }
     if (countHost) {
-      const settled = attachments.filter(item => item.phase !== "parsing" && item.phase !== "uploading").length;
+      const settled = attachments.filter(item =>
+        !item.readingOnServer && item.phase !== "parsing" && item.phase !== "uploading",
+      ).length;
       renderRollingCount(countHost, `${settled}/${attachments.length}`);
     }
     updateModalityHint();

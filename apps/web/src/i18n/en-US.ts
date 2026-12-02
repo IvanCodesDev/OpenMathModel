@@ -279,26 +279,26 @@ const TASK_START: Record<string, string> = {
   "松开即可添加文件": "Drop to attach",
   "支持 PDF、Word、Excel、PowerPoint、Markdown、CSV、图片与压缩包":
     "PDF, Word, Excel, PowerPoint, Markdown, CSV, images and archives are supported",
-  "图片需要 OCR，已排队交由服务端识别": "Images need OCR — queued for server-side recognition",
-  "旧版 .doc 是二进制格式，已排队交由服务端解析":
-    "Legacy .doc is a binary format — queued for server-side parsing",
-  "旧版 .xls 是二进制格式，已排队交由服务端解析":
-    "Legacy .xls is a binary format — queued for server-side parsing",
-  "旧版 .ppt 是二进制格式，已排队交由服务端解析":
-    "Legacy .ppt is a binary format — queued for server-side parsing",
+  "图片文字需要服务端识别": "Image text requires server-side recognition",
+  "旧版 .doc 是二进制格式，需要服务端解析":
+    "Legacy .doc is a binary format that requires server-side parsing",
+  "旧版 .xls 是二进制格式，需要服务端解析":
+    "Legacy .xls is a binary format that requires server-side parsing",
+  "旧版 .ppt 是二进制格式，需要服务端解析":
+    "Legacy .ppt is a binary format that requires server-side parsing",
   "RTF 的中文转义依赖代码页，交由服务端解析更可靠":
     "RTF escapes depend on the code page — server-side parsing is more reliable",
-  "RAR 需要专用解码器，已排队交由服务端展开":
-    "RAR needs a dedicated decoder — queued for server-side extraction",
-  "7z 需要专用解码器，已排队交由服务端展开":
-    "7z needs a dedicated decoder — queued for server-side extraction",
-  "浏览器无法识别该格式，已排队交由服务端尝试解析":
-    "The browser cannot identify this format — queued for the server to try",
-  "疑似扫描件，浏览器抽不到文字层，已排队交由服务端 OCR":
-    "Looks like a scan with no text layer — queued for server-side OCR",
-  "没有抽取到文字内容，已排队交由服务端复核":
-    "No text was extracted — queued for server-side review",
-  "解析失败，已排队交由服务端重试": "Parsing failed — queued for the server to retry",
+  "RAR 需要专用解码器":
+    "RAR requires a dedicated decoder",
+  "7z 需要专用解码器":
+    "7z requires a dedicated decoder",
+  "浏览器无法识别该格式":
+    "The browser cannot identify this format",
+  "疑似扫描件，本地未能提取完整文字层":
+    "This might be a scan. The full text layer could not be extracted locally.",
+  "本地未提取到文字":
+    "No text was extracted locally",
+  "本地解析失败": "Local parsing failed",
   "服务端解析超时或暂不可用，本次消息未能读取该附件内容，可稍后重试":
     "Server-side parsing timed out or is unavailable — this message was sent without the attachment's content; try again later",
   "上传失败": "Upload failed",
@@ -2048,6 +2048,8 @@ const ACCOUNT_AND_WORKSPACE: Record<string, string> = {
   "题目、附件、模型方案、实验记录和论文成果均已汇总到当前项目。":
     "The brief, attachments, model plan, experiment records and paper are all collected in this project.",
   "已添加": "Added",
+  "原图已就绪": "Image ready",
+  "本次使用本地提取的文字": "Using locally extracted text for this message",
   "个文件": "files",
   "已切换到": "Switched to",
 };

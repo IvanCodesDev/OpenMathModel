@@ -2,8 +2,7 @@
  * 附件解析总入口：按格式路由到对应抽取器，统一成一份可展示、可入库的结果。
  *
  * 这一层只负责"浏览器里能拿到什么"。解不动的格式不算失败，而是标成
- * `server-pending`，等二进制上传后由服务端出权威结果——用户看到的是"排队中"
- * 而不是"解析失败"。
+ * `server-pending`。这个标记只表示本地抽取未完成，选中文件不会提交解析请求。
  */
 
 import { describeFormat, fileExtension, type FormatDescriptor } from "./formats";
@@ -35,6 +34,8 @@ export interface ParseMetric {
 
 export interface ParseOutcome {
   status: ParseStatus;
+  /** 本轮对话使用原图作为输入。 */
+  asImage?: true;
   /** 抽取到的纯文本，已按 MAX_EXTRACTED_CHARS 截断 */
   text: string;
   characters: number;
@@ -157,7 +158,7 @@ async function runParser(
         text: pdf.text,
         metrics,
         status: "server-pending",
-        notice: "疑似扫描件，浏览器抽不到文字层，已排队交由服务端 OCR",
+        notice: "疑似扫描件，本地未能提取完整文字层",
         images,
       };
     }
@@ -211,7 +212,7 @@ export async function parseAttachment(file: File): Promise<ParseOutcome> {
       text: "",
       characters: 0,
       metrics: [],
-      notice: `文件有 ${formatBytes(file.size)}，超过浏览器解析上限，已排队交由服务端解析`,
+      notice: `文件有 ${formatBytes(file.size)}，超过浏览器解析上限`,
     };
   }
 
@@ -236,7 +237,7 @@ export async function parseAttachment(file: File): Promise<ParseOutcome> {
         text: "",
         characters: 0,
         metrics: result.metrics,
-        notice: result.notice ?? "没有抽取到文字内容，已排队交由服务端复核",
+        notice: result.notice ?? "本地未提取到文字",
         ...images,
       };
     }
@@ -256,7 +257,7 @@ export async function parseAttachment(file: File): Promise<ParseOutcome> {
       text: "",
       characters: 0,
       metrics: [],
-      notice: error instanceof Error ? `解析失败：${error.message}` : "解析失败，已排队交由服务端重试",
+      notice: error instanceof Error ? `解析失败：${error.message}` : "本地解析失败",
     };
   }
 }

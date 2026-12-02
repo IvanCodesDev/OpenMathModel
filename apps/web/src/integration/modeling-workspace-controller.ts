@@ -1,3 +1,4 @@
+import { createFileIcon } from "../attachments/file-icon";
 import { attachRowDetail, createStreamItem, formatElapsed, markActivity, wireExpandable, type ActivityKind } from "./stream-item";
 import { artifactDownloadUrl } from "./paper-figures";
 import { renderWebSources } from "./stream-item";
@@ -1969,10 +1970,7 @@ function createArtifactRow(
   row.dataset.artifactId = artifact.id;
   const name = document.createElement("span");
   name.className = "deliverable-name";
-  const icon = document.createElement("i");
-  icon.className = "ph ph-file";
-  icon.setAttribute("aria-hidden", "true");
-  name.append(icon, artifact.name);
+  name.append(createFileIcon(artifact.name, artifact.media_type), artifact.name);
   const mediaType = document.createElement("span");
   const statusLabel = {
     PENDING: "待就绪",

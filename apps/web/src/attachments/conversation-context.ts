@@ -3,7 +3,7 @@
  *
  * 文本类附件直接用浏览器解析结果；浏览器解不动的（图片、扫描件、旧格式）
  * 现场调用服务端即席解析（含可选 VL），并把权威结果如实回写附件卡片——
- * 用户在发送瞬间就能看到「等待服务端解析」变成真实状态。
+ * 卡片只在请求实际进行时显示正在解析。
  */
 
 import { localFirstEnabled } from "../preferences/privacy-preferences";
@@ -37,31 +37,45 @@ export interface ConversationAttachmentContext {
   names: string[];
 }
 
+const activeReads = new WeakMap<Attachment, Promise<string>>();
+
 async function resolveText(store: AttachmentStore, attachment: Attachment): Promise<string> {
   const local = attachment.parse?.text?.trim() ?? "";
   // 「敏感文件优先本地处理」（数据与隐私）开启时，浏览器能解析的内容不再上传；
   // 关闭时改用服务端权威解析（OCR 与内嵌图统计更完整），本地结果仅作兜底。
-  if (local && localFirstEnabled()) return local;
-  // 浏览器没抽到文字（图片/扫描件/旧格式/解析被关）→ 服务端即席解析兜底。
-  const parsed = await parseAttachmentOnServer(attachment.file);
-  if (!parsed) {
-    // 服务端没能在预算内给出结果（超时/未登录/异常）。「已排队交由服务端识别」
-    // 是入队时的占位说明，此刻已不属实——如实改写卡片与上下文，免得模型向
-    // 用户转述一个并不存在的队列。
-    if (!local) {
-      store.update(attachment.id, {
-        parse: {
-          ...(attachment.parse ?? { text: "", characters: 0, metrics: [] }),
-          status: "failed",
-          notice: "服务端解析超时或暂不可用，本次消息未能读取该附件内容，可稍后重试",
-        },
-        phase: "parsed",
-      });
+  if (local && localFirstEnabled()) {
+    if (attachment.parse?.status === "server-pending") {
+      store.update(attachment.id, { parse: { ...attachment.parse, status: "partial" } });
     }
     return local;
   }
-  store.update(attachment.id, { parse: outcomeFromServer(parsed), phase: "parsed" });
-  return parsed.text.trim() || local;
+  const existing = activeReads.get(attachment);
+  if (existing) return existing;
+  const read = readOnServer(store, attachment, local).finally(() => {
+    activeReads.delete(attachment);
+    store.update(attachment.id, { readingOnServer: false });
+  });
+  activeReads.set(attachment, read);
+  return read;
+}
+
+async function readOnServer(store: AttachmentStore, attachment: Attachment, local: string): Promise<string> {
+  store.update(attachment.id, { readingOnServer: true });
+  const parsed = await parseAttachmentOnServer(attachment.file);
+  if (!parsed?.text.trim() && local && attachment.parse) {
+    const parse = attachment.parse;
+    store.update(attachment.id, { parse: {
+      ...parse, status: parse.status === "server-pending" ? "partial" : parse.status,
+      notice: "本次使用本地提取的文字",
+    } });
+    return local;
+  }
+  const outcome: ParseOutcome = parsed ? outcomeFromServer(parsed) : {
+    status: "failed", text: "", characters: 0, metrics: [], images: attachment.parse?.images,
+    notice: "服务端解析超时或暂不可用，本次消息未能读取该附件内容，可稍后重试",
+  };
+  store.update(attachment.id, { parse: outcome });
+  return outcome.text.trim();
 }
 
 export async function collectConversationAttachments(
@@ -81,18 +95,14 @@ export async function collectConversationAttachments(
     names.push(item.file.name);
     if (passthroughIds?.has(item.id)) {
       // 原图已直通视觉模型（ADR-0010）：跳过分钟级 OCR，上下文只留元信息；
-      // 卡片如实改写，替换「已排队交由服务端识别」的占位说明。
       sections.push(
         `【附件：${item.file.name}】（${item.descriptor.label}，${formatBytes(item.file.size)}）\n`
         + "（原图已随本条消息直接提供给当前视觉模型，请直接读图作答）",
       );
       store.update(item.id, {
         parse: {
-          ...(item.parse ?? { text: "", characters: 0, metrics: [] }),
-          status: "ready",
-          notice: "原图已直通视觉模型，无需 OCR",
+          status: "ready", asImage: true, text: "", characters: 0, metrics: [], images: item.parse?.images ?? 1,
         },
-        phase: "parsed",
       });
       continue;
     }
