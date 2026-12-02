@@ -1,11 +1,6 @@
-"""API 进程的执行代码身份：实现在 ``omm_agent_harness.code_identity``（worker 执行面同用一份），
-这里只定 API 的口径——快照哪些包、旧代码告警怎么说——与进程级单例。
+"""API 和工作流 Worker 分别在启动时记录代码快照。
 
-``npm run dev`` 起的 API 不带热重载（长任务经不起重载打断），``tools/dev-local.mjs`` 发现端口上
-已有健康的 API 还会直接复用：改了智能体代码却没把 API 整个重启，真跑用的就一直是启动时的旧代码
-（2026-10-03 排查：e898 跑在 v3.60 之前起的进程上，看上去像修复没生效）。快照由 lifespan 在启动时
-先拍；每开一个步骤，``executor_stamp()`` 随 STEP_STARTED 领域事件落库（``engine_glue``）；
-``/api/system`` 的 ``code`` 摘要供 dev-local 复用已运行的 API 时判断。
+/api/system 返回 API 快照。各步骤的 STEP_STARTED 事件登记实际执行进程的快照。
 """
 
 from __future__ import annotations
@@ -32,21 +27,35 @@ SOURCE_PACKAGES: tuple[str, ...] = (
 )
 
 
-def new_process_code(roots: Sequence[SourceRoot] | None = None, **options: Any) -> ProcessCode:
+def new_process_code(
+    roots: Sequence[SourceRoot] | None = None,
+    *,
+    process_label: str = "API 进程",
+    restart_hint: str = "把 API 整个停掉再起（npm run dev 先 Ctrl+C，再重新启动开发服务）。",
+    **options: Any,
+) -> ProcessCode:
     """按 API 口径造一个进程代码身份；``roots`` / ``with_git`` / ``clock`` 供测试替换。"""
     return ProcessCode(
         roots,
         packages=SOURCE_PACKAGES,
         prompts_dir=DEFAULT_PROMPTS_DIR,
-        process_label="API 进程",
-        restart_hint=(
-            "把 API 整个停掉再起（npm run dev 先 Ctrl+C，确认 8000 端口的 Python 进程已退出）。"
-        ),
+        process_label=process_label,
+        restart_hint=restart_hint,
         **options,
     )
 
 
 _PROCESS = new_process_code()
+
+
+def snapshot_workflow_worker() -> None:
+    """Identify the standalone process that will stamp workflow events."""
+    global _PROCESS
+    _PROCESS = new_process_code(
+        process_label="工作流 Worker 进程",
+        restart_hint="请重启对应的工作流 Worker。使用 npm run dev 时可重启整个开发服务。",
+    )
+    _PROCESS.snapshot()
 
 
 def process_code() -> ProcessCode:
@@ -67,4 +76,5 @@ __all__ = (
     "logger",
     "new_process_code",
     "process_code",
+    "snapshot_workflow_worker",
 )

@@ -26,7 +26,7 @@ def main() -> None:
         signal.signal(sig, lambda *_: stopped.set())
     try:
         ensure_database_ready(db, settings)
-        code_identity.process_code().snapshot()
+        code_identity.snapshot_workflow_worker()
         model_catalog.set_current(model_catalog.ModelCatalog(settings))
         engine_glue.set_settings(settings)
         engine_glue.set_blobstore(LocalContentStore(settings.artifacts_dir))

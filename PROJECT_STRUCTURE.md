@@ -10,7 +10,7 @@ OpenMathModel/
 │  ├─ web/                    # React + TypeScript + Vite，当前 14 个产品页面
 │  └─ desktop/                # Tauri 桌面端说明与后续入口
 ├─ backend/
-│  ├─ api/                    # FastAPI 控制面；当前也承载进程内 RunnerThread
+│  ├─ api/                    # FastAPI 控制面与独立工作流 Worker 的入口
 │  └─ worker/                 # 独立执行面原型，尚未接入 API 请求链
 ├─ agents/
 │  ├─ core/                   # 状态机、事件、端口与回放
@@ -52,8 +52,10 @@ Python 发行名使用 `omm-*`，导入名使用 `omm_*`。`packages/contracts`�
 ```mermaid
 flowchart LR
     WEB["apps/web\n14 个页面"] -->|"fetch / EventSource"| API["backend/api\nFastAPI"]
-    API --> RUNNER["进程内 RunnerThread"]
+    PG -->|"领取任务"| RUNNER["omm_api.workflow_worker"]
     RUNNER --> CORE["agents/core\n状态机 + 真实/模拟节点"]
+    RUNNER -->|"写回阶段与事件"| PG
+    RUNNER --> BLOB
     API --> PG[("PostgreSQL")]
     API --> BLOB["本地 Artifact Store"]
     CONTRACTS["packages/contracts"] --> WEB
@@ -64,7 +66,7 @@ flowchart LR
 当前边界：
 
 1. Web 通过同源 `/api` 代理调用 API；首页/确认页已创建真实 Project/TaskRun，账户、运行快照、审批（G1 方案门 / G2 数据闸门 / 完成后修订门）、SSE、附件上传与文本抽取（扫描件走远程 OCR）、五类阶段正文投影与论文导出均已接线。
-2. API 既负责 HTTP 控制面，也由进程内 `RunnerThread` 推进六阶段工作流。
+2. API 接收任务与审批。独立进程 `omm_api.workflow_worker` 从同一数据库推进六阶段工作流。单进程调试入口可在 API 内推进。
 3. API 使用 PostgreSQL（默认连 `tools/pg-dev.ps1` 的本地 5433 实例）和本地内容寻址 Artifact Store。
 4. `backend/worker` 已有文件队列、租约、事件日志和隔离执行能力，但 API 当前没有导入或调度 `omm_worker`。
 5. 配置了自定义 API 的用户，六个建模阶段全部由 `agents/skills` 真实节点执行，实验阶段经 `agents/tools` 的 python 沙箱运行生成代码；未配置或提示词缺失时整链回落 `SimStageNode` 模拟节点。
@@ -99,19 +101,19 @@ flowchart TB
 
 | 单元 | 当前职责 | 下一阶段职责 |
 |---|---|---|
-| `backend/api` | 鉴权、项目、TaskRun、审批、事件、Artifact、工作台与阶段正文投影；进程内 Runner 推进六阶段节点（配置模型后为真实节点，否则模拟） | 保持控制面协议稳定，把长任务调度移交独立执行面 |
-| `RunnerThread` | 本地开发中轮询可推进的运行，每个运行派一个工作线程推进一步（运行之间并行，同一运行同一时刻只有一个线程） | 在独立 Worker 接线后退出生产执行路径 |
+| `backend/api` | 鉴权、项目、TaskRun、审批、事件、Artifact、工作台与阶段正文投影、论文导出 | 保持控制面协议稳定 |
+| `omm_api.workflow_worker` | 独立进程。按运行调度、按依赖并行执行子问题，通过数据库事件恢复进度 | 与 API 独立部署和重启 |
 | `backend/worker` | 可独立验证的队列、租约、事件恢复、沙箱与产物原型 | 消费 API 发布的幂等任务并运行真实 Agent 节点 |
 | `agents/core` | 状态机、领域事件、回放和执行端口 | 继续作为 API 与 Worker 共享的框架无关内核 |
 
-因此，“API 只排队、Worker 执行全部长任务”是目标边界，不是当前运行事实。
+论文导出由 API 的导出线程处理。配对设备经 HTTP 领取指派给它的实验。
 
 ## 数据与存储
 
 | 场景 | 当前默认 | 目标部署 |
 |---|---|---|
 | 元数据与领域事件 | PostgreSQL（限定；SQLite 仅测试夹具） | PostgreSQL |
-| 运行推进 | API 进程内 RunnerThread | 独立 Worker + 队列 |
+| 运行推进 | 独立工作流 Worker（热重载调试可用 inline） | Worker 与 API 共享 PostgreSQL |
 | Artifact 二进制 | 本地内容寻址目录 | S3 兼容对象存储 |
 | 实时页面通知 | 数据库事件表 + SSE | 持久事件 + 可扩展通知通道 |
 

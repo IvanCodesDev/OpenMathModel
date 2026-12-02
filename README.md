@@ -65,7 +65,7 @@ py -3.12 -m venv .venv
 npm run dev
 ```
 
-该命令自动确保本地 PostgreSQL（5433）在运行（未运行则拉起），启动或复用 `127.0.0.1:8000` 的 API，等待健康检查成功，再启动 Web 开发服务器。浏览器地址以终端输出为准，默认为 [http://localhost:5183](http://localhost:5183)（本项目固定端口，避免与其他本地 Vite 项目挤占默认 5173）。
+该命令自动确保本地 PostgreSQL（5433）在运行（未运行则拉起），启动 API 并在健康检查通过后启动独立工作流 Worker 和 Web。若复用已有的 API，工作流由原部署推进。浏览器地址以终端输出为准，默认为 [http://localhost:5183](http://localhost:5183)（本项目固定端口，避免与其他本地 Vite 项目挤占默认 5173）。
 
 启动后可单独确认 API：
 
@@ -79,7 +79,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health
 
 ### 3. 手动双终端启动
 
-统一入口诊断时可分别启动两个进程：
+需要单步调试时，在两个终端分别启动 API 和 Web。`npm run dev:api` 默认在 API 内推进任务。独立部署见[自托管运行说明](./docs/deployment/self-hosting.md)。
 
 ```powershell
 # 终端 A：API（热重载）。等价于下面那条完整命令，参数已钉死，推荐直接用它：

@@ -17,10 +17,19 @@ API 从 `backend/api/.env` 或进程环境读取配置。使用独立 Worker 执
 
 ## 独立工作流进程
 
-`real` 档位要求用户配置可用模型接口，缺失时任务显式失败；开发体验可使用默认 `mixed` 档位。默认由 API 内嵌执行器推进。独立部署时，先运行数据库迁移，在所有 API 实例上设置 `OMM_RUNNER_ENABLED=false`，再在相同版本、相同虚拟环境中启动以下常驻进程。
+完成数据库迁移后，从仓库根目录启动 API。
 
 ```sh
-OMM_AGENT_NODES=real python -m omm_api.workflow_worker
+# 在仓库根目录启动控制面。
+OMM_AGENT_NODES=real OMM_EXECUTION_MODE=worker .venv/bin/python -m uvicorn omm_api.main:create_app --factory \
+  --app-dir backend/api --host 127.0.0.1 --port 8000 \
+  --timeout-graceful-shutdown 5
+```
+
+`real` 档位要求用户配置可用模型接口。数据库迁移完成后，在第二个终端从同一仓库根目录启动工作流 Worker。两个进程分别从环境读取 `OMM_AGENT_NODES`。
+
+```sh
+OMM_AGENT_NODES=real .venv/bin/python -m omm_api.workflow_worker
 ```
 
 Worker 与 API 使用同一个 PostgreSQL 数据库、产物目录和沙盒工作目录。API 提交任务或确认审批后，Worker 在下一次轮询时领取工作，写回同一份事件日志和阶段产物。多个进程共用 PostgreSQL 推进锁，可部署备用进程。退出信号会停止接收任务并等待当前步骤写完，进程管理器的停止超时应覆盖最长步骤耗时。论文文件导出由 API 的导出线程处理。
@@ -249,6 +258,20 @@ python -I -S verify.py --report-sha256 <output_sha256>
 ```
 
 运行指标接口 `GET /api/v1/task-runs/{run_id}/metrics` 中，`tools.device_experiments` 统计设备领取等待、持有租约的时长及各次领取最近一次复核的结果分布。各阶段的 `lane_execution` 按子问题开始和完成事件计算并发峰值与实际平均并行度。缺少完整起止记录的步骤只报告覆盖情况。
+
+### API 健康检查与常驻服务
+
+仓库提供 [API 服务](../../infra/deploy/openmathmodel-api.service) 和 [Worker 服务](../../infra/deploy/openmathmodel-worker.service)。两者默认使用 `omm` 账号及 `/srv/openmathmodel` 目录。先完成迁移，确保服务账号可读代码与 `.env`，可写 `backend/api/data/`。从仓库根目录安装：
+
+```bash
+sudo install -m 0644 infra/deploy/openmathmodel-{api,worker}.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now openmathmodel-worker.service openmathmodel-api.service
+systemctl is-active openmathmodel-worker.service openmathmodel-api.service
+curl --fail http://127.0.0.1:8000/api/health
+```
+
+可单独重启 API。Worker 收到停止信号后等待在途步骤结束，配置的 `TimeoutStopSec=infinity` 允许长实验完成。维护时可通过 `journalctl -u openmathmodel-worker -f` 查看推进日志。
 
 ### 更新 API 与工作流进程
 

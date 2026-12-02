@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenMathModel workflow worker
+After=network.target
+
+[Service]
+Type=simple
+User=omm
+WorkingDirectory=/srv/openmathmodel
+Environment=OMM_AGENT_NODES=real
+ExecStart=/srv/openmathmodel/.venv/bin/python -m omm_api.workflow_worker
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=infinity
+
+[Install]
+WantedBy=multi-user.target

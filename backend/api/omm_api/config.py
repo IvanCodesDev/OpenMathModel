@@ -1,10 +1,12 @@
 from functools import lru_cache
 from pathlib import Path
-from pydantic import Field, PositiveInt, SecretStr
+from typing import Literal
 
+from pydantic import Field, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
+ExecutionMode = Literal["inline", "worker"]
 
 
 class Settings(BaseSettings):
@@ -36,13 +38,12 @@ class Settings(BaseSettings):
     # 仅 127.0.0.1/localhost:5433），让单独起 uvicorn 与 `npm run dev` 一样不用先手动拉库。
     local_pg_autostart: bool = True
 
-    # 内嵌模拟工作流推进器（T5 将替换为 agents/core 驱动的 worker）。
-    # tick 即模拟阶段的停留时长：每 tick 完成一个阶段。1.2s 会让审批后的
-    # 实验→验证→论文在数秒内全部完成，页面直接跳到最终成果、中间阶段不可感知；
-    # 放慢到 5s 让六阶段推进可以被逐页跟随（真实节点接入后此参数退役）。
+    # An explicit legacy switch still controls old deployments and manual test fixtures.
+    execution_mode: ExecutionMode | None = None
     runner_enabled: bool = True
     runner_tick_seconds: float = 5.0
     lane_parallelism: PositiveInt = 2
+
     # Snapshot this deployment preference when a run is created. Existing runs keep their policy.
     device_replay_default: bool = False
 
@@ -161,6 +162,13 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "OpenMathModel <no-reply@openmathmodel.dev>"
     smtp_starttls: bool = False  # False=SSL(465)，True=STARTTLS(587)
+
+    def workflow_mode(self, default: ExecutionMode) -> ExecutionMode:
+        if self.execution_mode is not None:
+            return self.execution_mode
+        if "runner_enabled" in self.model_fields_set:
+            return "inline" if self.runner_enabled else "worker"
+        return default
 
 
 @lru_cache

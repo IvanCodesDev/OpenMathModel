@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenMathModel API
+After=network.target
+Wants=openmathmodel-worker.service
+
+[Service]
+Type=simple
+User=omm
+WorkingDirectory=/srv/openmathmodel
+Environment=OMM_AGENT_NODES=real
+Environment=OMM_EXECUTION_MODE=worker
+ExecStart=/srv/openmathmodel/.venv/bin/python -m uvicorn omm_api.main:create_app --factory --app-dir backend/api --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -19,6 +19,7 @@ export interface BackendInfo {
   python: string;
   database: string;
   runner_enabled: boolean;
+  execution_mode?: "inline" | "worker";
 }
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -65,6 +66,9 @@ function parseBackendInfo(payload: unknown): BackendInfo | null {
     python: typeof record.python === "string" ? record.python : "?",
     database: record.database,
     runner_enabled: record.runner_enabled === true,
+    execution_mode: record.execution_mode === "inline" || record.execution_mode === "worker"
+      ? record.execution_mode
+      : undefined,
   };
 }
 
@@ -143,7 +147,11 @@ export function buildDiagnosticReport(outcome: DiagnosticsOutcome): string {
     lines.push(`服务: ${outcome.backend.name} v${outcome.backend.version}`);
     lines.push(`数据库: ${outcome.backend.database}`);
     lines.push(`Python: ${outcome.backend.python}`);
-    lines.push(`工作流推进线程: ${outcome.backend.runner_enabled ? "启用" : "关闭"}`);
+    if (outcome.backend.execution_mode) {
+      lines.push(`工作流执行方式: ${outcome.backend.execution_mode === "worker" ? "独立 Worker" : "API 进程内"}`);
+    } else {
+      lines.push(`工作流推进线程: ${outcome.backend.runner_enabled ? "启用" : "关闭"}`);
+    }
   } else {
     lines.push("未能获取（见下方诊断结果）");
   }

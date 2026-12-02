@@ -2,7 +2,7 @@
 
 FastAPI + SQLAlchemy 2 + Alembic。契约见 `packages/contracts`（事实来源 `schemas/v1`，本服务响应模型直接使用 `omm_contracts` 生成模型）。
 
-> 当前边界：API 负责鉴权、项目、TaskRun、审批、事件、Artifact 与工作台投影；本地默认还由 API 进程内 `RunnerThread` 推进 `agents/core` 状态机和 `SimStageNode`。独立部署可运行 `python -m omm_api.workflow_worker` 推进 API 已排队的工作流。
+API 负责鉴权、项目、TaskRun、审批、事件、Artifact 与工作台投影。`npm run dev` 默认由独立进程 `omm_api.workflow_worker` 推进工作流。`npm run dev:api` 保留进程内执行，方便热重载调试。
 
 ## 本地运行
 
@@ -22,7 +22,7 @@ npm run dev
 ```powershell
 # 首次：仓库根目录
 py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -e packages/contracts -e agents/core -e agents/skills -e "backend/api[dev]"
+.venv\Scripts\python -m pip install -e packages/contracts -e agents/core -e agents/harness -e agents/skills -e agents/tools -e "backend/api[dev]"
 
 # 启动（热重载，参数已钉死）：
 npm run dev:api
@@ -72,8 +72,9 @@ cd backend/api
 | `OMM_DATABASE_URL` | `postgresql+psycopg://openmathmodel:openmathmodel@127.0.0.1:5433/openmathmodel` | 数据库限定 PostgreSQL；仅端口/凭据不同（如 Docker 底座 5432）时覆盖。PG 单次建连上限固定 5 秒，库没起时快速报错而不是拖到驱动超时 |
 | `OMM_LOCAL_PG_AUTOSTART` | `true` | 启动探库失败且目标是 `tools/pg-dev.ps1` 管的本地实例（Windows、127.0.0.1/localhost:5433）时自动 `start` 一次；Docker 5432、远端库、非 Windows 不触发 |
 | `OMM_SECRET_KEY` | `dev-secret-change-me` | 2FA 挑战令牌签名密钥，生产必须覆盖 |
-| `OMM_RUNNER_ENABLED` | `true` | API 进程内推进线程；当前由 `agents/core` 与 `SimStageNode` 驱动 |
-| `OMM_RUNNER_TICK_SECONDS` | `1.2` | 推进节奏 |
+| `OMM_EXECUTION_MODE` | 随启动入口 | `worker` 使用独立进程，`inline` 使用 API 内线程 |
+| `OMM_RUNNER_ENABLED` | 未显式设置 | 兼容旧配置。未指定执行模式时，显式 `true` 选择进程内执行，`false` 交给外部进程。设为 `false` 也会关闭开发启动器的 Worker 自启 |
+| `OMM_RUNNER_TICK_SECONDS` | `5` | 推进轮询间隔（秒） |
 | `OMM_DATABASE_POOL_SIZE` | `10` | PostgreSQL 连接池常驻连接数：运行并行推进，每个在途运行都在用连接，推进锁另占一条 |
 | `OMM_DATABASE_MAX_OVERFLOW` | `40` | 连接池可临时溢出的连接数 |
 | `OMM_DEFAULT_MAX_CONCURRENT_RUNS` | 空（不限） | 「最大并发任务」的部署默认上限（用户没设时生效）；用户自己选的上限不超过 8 |
@@ -124,7 +125,7 @@ $env:OMM_TEST_DATABASE_URL="postgresql+psycopg://openmathmodel:openmathmodel@127
 
 ## 设计要点
 
-- **工作流推进器（内嵌或独立进程）**：`run_domain_events` 表是执行事实来源（append-only 领域事件，重放即恢复），v1 行（task_runs/step_runs/artifacts/approvals/agent_events）是其投影，同一事务提交；胶水层见 `omm_api/engine_glue.py`。每个节拍给每个可推进的运行派一个工作线程推进一个阶段步骤（运行之间并行，同一运行同一时刻只有一个线程；跨进程由 PostgreSQL advisory lock 互斥）；独立部署时在 API 设置 `OMM_RUNNER_ENABLED=false`，在同一虚拟环境运行 `python -m omm_api.workflow_worker`。
+- 工作流 Worker 从 `run_domain_events` 恢复进度，领域事件与 v1 投影在同一事务提交。不同运行可并行，同一运行的子问题按依赖调度。多个 Worker 通过 PostgreSQL advisory lock 互斥。自托管时 API 设置 `OMM_EXECUTION_MODE=worker`，在同一虚拟环境启动 `python -m omm_api.workflow_worker`。
 - 契约对齐 `schemas/v1`：status 是生命周期枚举（QUEUED/RUNNING/WAITING_APPROVAL/...），`current_node` 是领域阶段（PROBLEM_ANALYSIS/...），两轴分离（规划 §12.3）。
 - 统一错误信封 `{code, message, request_id, details}`；`X-Request-Id` 响应头贯穿日志。
 - `agent_events` 是 UI 时间线唯一事实来源；`(run_id, sequence)` 唯一、单调递增。

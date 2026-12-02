@@ -12,7 +12,7 @@ from sqlalchemy.engine import make_url
 from . import code_identity, engine_glue, model_catalog
 from .blobstore import LocalContentStore
 from .chat_turns import ChatTurnHub
-from .config import Settings, get_settings
+from .config import ExecutionMode, Settings, get_settings
 from .db import Database
 from .db_ready import ensure_database_ready
 from .errors import register_error_handlers
@@ -44,8 +44,11 @@ from .routers import (
 from .runner import RunnerThread, WorkflowAdvancer
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, default_execution_mode: ExecutionMode = "worker"
+) -> FastAPI:
     resolved = settings or get_settings()
+    workflow_mode = resolved.workflow_mode(default_execution_mode)
     db = Database(
         resolved.database_url,
         pool_size=resolved.database_pool_size,
@@ -65,7 +68,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         # 托管对话轮（ADR-0016）：上一进程里还在生成的轮已经没人接手，如实标中断。
         app.state.chat_turns.recover_interrupted()
         runner: Optional[RunnerThread] = None
-        if resolved.runner_enabled:
+        if workflow_mode == "inline":
             # 推进线程在本进程内执行沙盒；热重载若监视到沙盒工作区，每次写脚本都会
             # 把本进程杀掉、阶段永远跑不完——启动时就把诊断写进服务端日志。
             warn_if_reload_watches_sandbox(resolved.workspaces_dir)
@@ -195,7 +198,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             "version": app.version,
             "python": platform.python_version(),
             "database": make_url(resolved.database_url).get_backend_name(),
-            "runner_enabled": resolved.runner_enabled,
+            "runner_enabled": workflow_mode == "inline",
+            "execution_mode": workflow_mode,
+            "dev_worker_autostart": workflow_mode == "worker" and resolved.runner_enabled,
             "time": datetime.now(timezone.utc).isoformat(),
             "code": code_identity.process_code().summary(),
         }

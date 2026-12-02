@@ -135,13 +135,18 @@ function describeCode(code) {
 // 复用的 API 不会因为这次启动而重载，它启动之后改过的后端 / 智能体源码一概没加载。照常复用
 // （它可能有在途任务，不替用户停），但要醒目提醒，免得把旧代码的真跑结果算到新代码头上。
 async function reportReusedApi(origin) {
-  const code = (await apiSystem())?.code;
+  const system = await apiSystem();
+  const code = system?.code;
   console.log(`[dev] 复用已运行的 API：${origin}${describeCode(code)}`);
+  if (system?.execution_mode === "worker") {
+    console.log("[dev] 工作流由原部署的独立 Worker 推进。");
+  }
   if (code?.available && code.stale) {
     console.warn(
       `[dev] 注意：这个 API 进程启动之后有 ${code.stale_files} 个后端 / 智能体源文件改过，它不带热重载，`
-        + `真跑仍按启动时的旧代码执行。要验证新代码，请先停掉它（确认 ${origin} 上的 Python 进程已退出）`
-        + "再重新 npm run dev。",
+        + (system?.execution_mode === "worker"
+          ? "请从原部署重启 API 和工作流 Worker，再验证新代码。"
+          : "请重启原 API，再验证新代码。"),
     );
   }
 }
@@ -155,6 +160,7 @@ function start(command, args, options = {}, policy = {}) {
   const child = spawn(command, args, {
     cwd: repositoryRoot,
     detached: process.platform !== "win32",
+    windowsHide: true,
     env: process.env,
     stdio: "inherit",
     ...options,
@@ -182,13 +188,16 @@ function start(command, args, options = {}, policy = {}) {
 async function waitForApi(apiChild) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (await apiHealthy()) return;
+    if (await apiHealthy()) {
+      const system = await apiSystem();
+      if (typeof system?.dev_worker_autostart === "boolean") return system;
+    }
     if (apiChild.exitCode !== null || apiChild.signalCode !== null) {
       throw new Error(`API 进程提前退出（code=${apiChild.exitCode ?? "null"}）`);
     }
     await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
   }
-  throw new Error(`API 健康检查超时：${healthUrl}`);
+  throw new Error(`API 启动超时，请检查 ${healthUrl} 和 /api/system 的工作流配置。`);
 }
 
 function waitForExit(child, timeoutMs) {
@@ -341,7 +350,8 @@ async function main() {
         [
           "-m",
           "uvicorn",
-          "omm_api.asgi:app",
+          "omm_api.main:create_app",
+          "--factory",
           "--app-dir",
           "backend/api",
           "--host",
@@ -356,8 +366,14 @@ async function main() {
         {},
         { zeroExitIsError: true },
       );
-      await waitForApi(apiChild);
-      console.log(`[dev] API 健康检查通过：${healthUrl}${describeCode((await apiSystem())?.code)}`);
+      const system = await waitForApi(apiChild);
+      if (system.dev_worker_autostart) {
+        console.log("[dev] 启动独立工作流 Worker");
+        start(python, ["-m", "omm_api.workflow_worker"], {
+          env: { ...process.env, OMM_AGENT_NODES: process.env.OMM_AGENT_NODES ?? "mixed" },
+        }, { zeroExitIsError: true });
+      }
+      console.log(`[dev] API 健康检查通过：${healthUrl}${describeCode(system.code)}`);
     }
   }
 
