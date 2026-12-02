@@ -4508,7 +4508,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       if (action === "export-paper") popupMenu(target, [...PAPER_EXPORT_CHOICES], exportPaper);
       if (action === "source-detail") quotePaperSourceToComposer(target);
       if (action === "fake-close") toast("这是演示界面，窗口保持打开");
-      if (action === "attach") openAttachmentMenu(target, popupMenu, modal, toast);
+      if (action === "attach") openAttachmentMenu(target, popupMenu, toast);
       if (action === "reference") {
         popupMenu(target, ["赛题库", "优秀论文", "方法库"], choice => {
           void openReferencePicker(choice, target.closest(".composer"));

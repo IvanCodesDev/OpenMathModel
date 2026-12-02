@@ -480,9 +480,9 @@ def start_chat_turn(
         raise ApiError(409, "CHAT_TURN_IN_PROGRESS", "上一轮回复还在生成中，请等它结束或先暂停")
     # 接待结论只属于首页对话（ADR-0024）：任务页有自己的运行状态块
     intake = None if body.scope_id.startswith("run_") else body.intake
+    client = ClientActionSession(body.client_tools) if body.client_tools and not body.opening else None
     prepared = _prepare_call(body, ctx, db, intake=intake)
     home = body.scope_id.startswith("chat_")
-    client = ClientActionSession(body.client_tools) if body.client_tools and not body.opening else None
     if home and intake is None:
         prepared.messages[0]["content"] = HOME_CHAT_SYSTEM_PROMPT
     user_id = ctx.user.id

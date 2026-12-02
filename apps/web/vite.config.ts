@@ -347,8 +347,7 @@ export default defineConfig({
   plugins: [localDevelopmentResources(), react()],
   worker: { format: "es" },
   optimizeDeps: {
-    include: ["@modelcontextprotocol/sdk/client/index.js", "@modelcontextprotocol/sdk/client/streamableHttp.js",
-      "quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"],
+    include: ["quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"],
   },
   server: {
     host: "0.0.0.0",

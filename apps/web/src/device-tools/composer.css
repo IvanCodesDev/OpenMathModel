@@ -1,6 +1,3 @@
 .device-sources { display: flex; gap: 4px; flex: 0 1 auto; max-width: 45%; min-width: 0; }
 .device-sources .composer-context-chip { min-width: 0; }
 .composer[data-awaiting-reply] .device-sources { display: none; }
-.device-confirm { margin: auto; width: min(430px, 92vw); border: 0; }
-.device-confirm pre { overflow: auto; max-height: 32vh; white-space: pre-wrap; overflow-wrap: anywhere; }
-.device-confirm::backdrop { background: #10182155; }

@@ -46,7 +46,10 @@ class ClientActionSession:
     """One outstanding call per turn. Only its originating tab holds the execution token."""
 
     def __init__(self, catalog: ClientCapabilitySet, *, timeout: float = 90.0) -> None:
-        self.tools = {tool.name: tool for tool in catalog.tools}
+        # Cached browser tabs can still advertise the retired connector alongside local files.
+        self.tools = {tool.name: tool for tool in catalog.tools if not tool.name.startswith("client_mcp_")}
+        if not self.tools:
+            raise ApiError(409, "DEVICE_TOOLS_CHANGED", "设备工具已更新，请刷新页面后连接本地文件夹")
         self._token = catalog.token
         self._cond = threading.Condition()
         self._timeout = timeout

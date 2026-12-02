@@ -208,5 +208,5 @@ function filesystemTools(root: FileSystemDirectoryHandle): DeviceTool[] {
 }
 
 export function workspaceSource(handle: FileSystemDirectoryHandle): ToolSource {
-  return { id: "folder", label: handle.name, tools: () => filesystemTools(handle) };
+  return { label: handle.name, tools: () => filesystemTools(handle) };
 }
