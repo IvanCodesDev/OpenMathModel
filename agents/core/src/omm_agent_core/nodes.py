@@ -15,6 +15,12 @@ from .ports import NodeServices
 from .states import TaskState
 
 
+def knowledge_retrieval_enabled(inputs: Mapping[str, Any]) -> bool:
+    """Closed-book runs share the solver but omit prior competition material."""
+    params = inputs.get("params")
+    return not isinstance(params, Mapping) or params.get("knowledge_retrieval") is not False
+
+
 def _initial_check_criteria(snapshot: TaskRunSnapshot, state: TaskState, lane_id: str | None = None) -> dict[str, dict[str, Any]]:
     """First published definitions since the current plan; later attempts may only fill missing fields."""
     experiments = (TaskState.EXPERIMENTING, TaskState.VALIDATING)

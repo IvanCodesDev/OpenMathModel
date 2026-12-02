@@ -46,6 +46,7 @@ from omm_agent_core import (
 )
 from omm_agent_core.errors import AgentError, ErrorCode
 from omm_agent_core.models import ToolResult
+from omm_agent_core.nodes import knowledge_retrieval_enabled
 from omm_agent_harness import (
     LoopBudget,
     LoopTask,
@@ -117,6 +118,7 @@ from .references import (
     REFS_BIB_PATH,
     REFS_JSON_PATH,
     append_web_references,
+    build_method_evidence,
     build_reference_library,
     mark_cited,
     reference_inventory,
@@ -125,6 +127,7 @@ from .references import (
     render_reference_material,
     render_references_bib,
     render_references_json,
+    selected_method_cards,
     verified_reference_ids,
 )
 from .review import (
@@ -497,7 +500,9 @@ def proposer_tool_brief() -> str:
         + "\n\n检索策略：预检索的先例材料已在角色卡里；只有它不够用时才检索，"
         f"每次一个信封、全程至多 {PROPOSER_MAX_TOOL_ROUNDS} 次。先用题面里的专名 / 题号 / "
         "竞赛名精确查，未命中再退到建模方向、方法名等概念词；命中后用 knowledge_read "
-        "顺链读全卡再决定借鉴什么。借鉴到的卡片按「输出要求」用卡片 id 标出处，"
+        "顺链读全卡再决定借鉴什么。选方法可查 method 的 selection，检查误用可查 pitfall 的 corrections。"
+        "需要查证时读 external。scope_dependent 按适用条件选用；conflict 须保留双方依据并说明待验证项。"
+        "借鉴到的卡片按「输出要求」用卡片 id 标出处，"
         "没读到的卡片不得标；不需要检索就直接输出终答。"
     )
 
@@ -558,7 +563,13 @@ KNOWLEDGE_PAPER_HITS = 3
 KNOWLEDGE_QUERY_CHARS = 600
 #: 材料整段上限（进 Proposer prompt，三路各一份，必须有界）。
 KNOWLEDGE_MATERIAL_CHARS = 1500
-_KNOWLEDGE_CARD_REF = re.compile(r"\[((?:problem|paper):[^\]\s]+)\]")
+_KNOWLEDGE_CARD_REF = re.compile(r"\[((?:problem|paper|method|pitfall):[^\]\s]+)\]")
+
+
+def _reference_metadata(ctx: NodeContext) -> Sequence[Any]:
+    params = ctx.inputs.get("params")
+    refs = params.get("reference_metadata") if isinstance(params, Mapping) else None
+    return refs if isinstance(refs, list) else ()
 
 
 def knowledge_query(analysis: Mapping[str, Any]) -> str:
@@ -613,7 +624,21 @@ def _knowledge_paper_line(hit: Mapping[str, Any]) -> str:
     return line + "：模型 = " + "、".join(_clean_strs(hit.get("models")))
 
 
-def knowledge_material(port: KnowledgePort | None, analysis: Mapping[str, Any]) -> str:
+def _selected_method_line(card: Mapping[str, Any], title: str) -> str:
+    line = (f"- 用户选用 [{card['id']}] 《{title}》 {card['source_id']}#{card['source_loc']}："
+            + str(card.get("summary") or "")[:180])
+    for review in card.get("external_reviews", []):
+        if review["status"] not in ("scope_dependent", "conflict"):
+            continue
+        label = "按条件区分" if review["status"] == "scope_dependent" else "来源分歧待验证"
+        values = "；".join(f"{o['scope']}={o['value']}" for o in review["observations"])
+        line += f" 【{label}】{review['question']} " + (values if len(values) <= 220 else "详见 external 章节")
+    return line
+
+
+def knowledge_material(
+    port: KnowledgePort | None, analysis: Mapping[str, Any], reference_metadata: Sequence[Any] = (),
+) -> str:
     """「相似赛题与获奖论文方法」材料：top-N 赛题卡（附挂接论文的模型）+ 有模型记录的论文卡。
 
     确定性、无 LLM 调用；端口缺席 / 无命中 / 检索抛错分别落三种「无」文案，
@@ -621,16 +646,20 @@ def knowledge_material(port: KnowledgePort | None, analysis: Mapping[str, Any]) 
     """
     if port is None:
         return NO_KNOWLEDGE_NOTE
+    lines = [
+        _selected_method_line(card, title)
+        for title, card in selected_method_cards(port, reference_metadata)
+        if card and card.get("id") and card.get("source_id") and card.get("source_loc")
+    ]
     query = knowledge_query(analysis)
-    if not query:
-        return NO_KNOWLEDGE_HITS_NOTE
     try:
-        problems = port.search(query, kind="problem", limit=KNOWLEDGE_PROBLEM_HITS)
-        papers = port.search(query, kind="paper", limit=KNOWLEDGE_PAPER_HITS * 4)
+        problems = port.search(query, kind="problem", limit=KNOWLEDGE_PROBLEM_HITS) if query else []
+        papers = port.search(query, kind="paper", limit=KNOWLEDGE_PAPER_HITS * 4) if query else []
     except Exception as exc:  # noqa: BLE001 — 知识库是材料不是闸门：检索失败只记「无」
-        return f"无（知识库检索失败：{exc}）"
+        if not lines:
+            return f"无（知识库检索失败：{exc}）"
+        problems, papers = [], []
 
-    lines: list[str] = []
     shown_problems: set[str] = set()
     for hit in problems:
         if not isinstance(hit, Mapping) or not hit.get("id"):
@@ -998,7 +1027,10 @@ class ModelPlanningNode(LlmSkillNode):
             "problem_analysis": json.dumps(analysis, ensure_ascii=False),
             "data_profile": data_profile,
             # 相似赛题与获奖论文方法：进提议人 prompt 与单次回落；归约 / 规范化不带
-            "knowledge": knowledge_material(self._knowledge, analysis),
+            "knowledge": knowledge_material(
+                self._knowledge if knowledge_retrieval_enabled(ctx.inputs) else None, analysis,
+                _reference_metadata(ctx),
+            ),
             # 可用实现语言：归约人 / 单次回落为每张卡定 language（提议人不选）
             "implementation_languages": "、".join(self._languages),
         }
@@ -1081,7 +1113,7 @@ class ModelPlanningNode(LlmSkillNode):
         # 引用库结算（refs/ 第一步）：方案卡文本里标出处的知识库卡片 + 用户提供的资料，
         # 解析成带出处 URL 的条目；论文阶段按 G1 选中的方案取子集当参考文献。出处多半是
         # 提议人标的、归约改写时丢了，按方案卡的 source_views 从提议原文里补回。
-        references, reference_warnings = self._reference_library(
+        references, method_evidence, reference_warnings = self._reference_library(
             ctx, reduced["plans"], reduced.get("rationale"), proposals
         )
         warnings.extend(reference_warnings)
@@ -1105,6 +1137,7 @@ class ModelPlanningNode(LlmSkillNode):
             "quality_warnings": warnings,
             "llm_attempts": llm_calls,
             "references": references,
+            **({"method_evidence": method_evidence} if method_evidence else {}),
         }
         if not self._require_confirmation:
             return NodeResult.succeeded(
@@ -1163,18 +1196,15 @@ class ModelPlanningNode(LlmSkillNode):
         plans: Sequence[Mapping[str, Any]],
         rationale: Any,
         proposals: Sequence[Mapping[str, Any]] = (),
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        params = ctx.inputs.get("params") if isinstance(ctx.inputs, Mapping) else None
-        reference_metadata = (params or {}).get("reference_metadata") if isinstance(params, Mapping) else None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+        metadata = _reference_metadata(ctx)
+        port = self._knowledge if knowledge_retrieval_enabled(ctx.inputs) else None
         entries, warnings = build_reference_library(
-            self._knowledge,
-            plans,
-            rationale,
-            reference_metadata if isinstance(reference_metadata, list) else (),
-            proposals=proposals,
+            port, plans, rationale, metadata, proposals=proposals,
         )
+        methods, method_warnings = build_method_evidence(port, plans, rationale, metadata, proposals)
         analysis = ctx.prior_outputs.get(TaskState.PROBLEM_ANALYSIS.value) or {}
-        return append_web_references(entries, analysis.get("web_research")), warnings
+        return append_web_references(entries, analysis.get("web_research")), methods, warnings + method_warnings
 
     def _with_references(
         self, ctx: NodeContext, result: NodeResult, services: NodeServices | None = None
@@ -1184,12 +1214,14 @@ class ModelPlanningNode(LlmSkillNode):
         if result.status == NodeResult.FAILED:
             return result
         plans = [plan for plan in result.outputs.get("plans") or [] if isinstance(plan, Mapping)]
-        references, warnings = self._reference_library(ctx, plans, result.outputs.get("rationale"))
+        references, methods, warnings = self._reference_library(ctx, plans, result.outputs.get("rationale"))
         artifacts: list[Any] = []
         if services is not None:
             artifacts, file_warnings = self._publish_reference_files(ctx, services, references)
             warnings = [*warnings, *file_warnings]
         outputs = {**result.outputs, "references": references}
+        if methods:
+            outputs["method_evidence"] = methods
         if warnings:
             outputs["quality_warnings"] = [
                 *[str(item) for item in result.outputs.get("quality_warnings") or []],
@@ -1215,7 +1247,7 @@ class ModelPlanningNode(LlmSkillNode):
         # 提议人自主检索（§10.3 切片二）三件齐才开：知识库端口在、模型端口支持
         # 会话、ToolBus 在（两边装配都注册了 knowledge_search / knowledge_read）；
         # 缺一件回到单次调用路径，行为与载荷逐字节不变（evals / 旧装配 / 无知识库）。
-        tool_use = self._proposer_tool_use(services)
+        tool_use = knowledge_retrieval_enabled(ctx.inputs) and self._proposer_tool_use(services)
         toolset: tuple[str, ...] = PROPOSER_TOOL_NAMES if tool_use else ()
 
         def spawn_one(
@@ -4350,7 +4382,7 @@ class ExperimentExecutionNode(LlmSkillNode):
             goal="独立核查实验代码与结果能否作为后续检验与论文的依据",
             progress_kind="experiment_review",
             task_label="review",
-            toolset=self._reviewer_toolset(),
+            toolset=self._reviewer_toolset() if knowledge_retrieval_enabled(ctx.inputs) else REVIEWER_TOOL_NAMES,
             focus=EXPERIMENT_REVIEW_FOCUS,
             materials=materials,
             context_slice=context_slice,

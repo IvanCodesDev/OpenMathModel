@@ -1,0 +1,77 @@
+{
+  "run_id": "run_1a2b3c4d5e6f708192a3b4c5d6e7f809",
+  "plans": [
+    {
+      "id": "A",
+      "name": "路径优化",
+      "approach": "检查边权后选择算法",
+      "steps": [
+        "检查边权"
+      ],
+      "risks": []
+    }
+  ],
+  "recommended_plan_id": "A",
+  "rationale": null,
+  "updated_at": "2026-12-02T12:00:00Z",
+  "method_evidence": [
+    {
+      "id": "method:shortest-path",
+      "title": "最短路径",
+      "source_id": "omm-method-guide",
+      "source_loc": "L1790",
+      "source_url": "repo:apps/web/src/data/method-library.ts#L1790",
+      "source_sha256": "a7f733bfca597db8aaf3b7773bc9d16c1db07e3031e57638cc0995722a3fab67",
+      "sources": {
+        "omm-method-guide": {
+          "path": "apps/web/src/data/method-library.ts",
+          "sha256": "a7f733bfca597db8aaf3b7773bc9d16c1db07e3031e57638cc0995722a3fab67"
+        },
+        "omm-method-recipes": {
+          "path": "apps/web/src/data/method-recipes.ts",
+          "sha256": "bda1ba9b69ebeb266cb24a3ee5ebe4d790a16b4eb7f6174e4b9dbee9e53e3164"
+        }
+      },
+      "external_reviews": [
+        {
+          "id": "dijkstra-negative-weights",
+          "question": "带负权边时，Dijkstra 是否保证返回正确距离？",
+          "status": "agreement",
+          "targets": [
+            {
+              "field": "assumptions",
+              "sha256": "4c7f684066e5176d28390532f300e182f9ead9aefa96fbc6a2d533d4d4b718c8"
+            }
+          ],
+          "observations": [
+            {
+              "source_id": "sp-shortest",
+              "title": "scipy 1.14.1 · dijkstra",
+              "url": "https://github.com/scipy/scipy/blob/92d2a8592782ee19a1161d0bf3fc2241ba78bb63/scipy/sparse/csgraph/_shortest_path.pyx#L508-L511",
+              "document_sha256": "9845c7f3b63f1df7b60863e29b82b6a7d78f03536ba1a28b1a396a485769e5cf",
+              "loc": "L508-L511",
+              "sha256": "2c0bfc3f0ce8304dd48bd373f1f9339a2e94e057e53955401f29a202184d9d59",
+              "scope": "Dijkstra 的负权边正确性保证",
+              "value": "无保证",
+              "finding": "SciPy 明确要求距离非负，并列出 Bellman–Ford 和 Johnson 作为可选算法。"
+            },
+            {
+              "source_id": "nx-shortest",
+              "title": "NetworkX 3.4.2 · single_source_dijkstra",
+              "url": "https://github.com/networkx/networkx/blob/2acf1590f82757c01a57b81b8c5dfb79e60aa416/networkx/algorithms/shortest_paths/weighted.py#L479-L481",
+              "document_sha256": "0065f7e004e5cc48b5fdcc9ac91cf17949c43e36ae4266dcfa72819e0eb000bd",
+              "loc": "L479-L481",
+              "sha256": "73b4ef15b6a24c0be8c95a871cc641639a58bb816fdb1772427b094e97fb23b6",
+              "scope": "Dijkstra 的负权边正确性保证",
+              "value": "无保证",
+              "finding": "NetworkX 提醒有负边权时该算法没有正确性保证。"
+            }
+          ]
+        }
+      ],
+      "cited_by": [
+        "A"
+      ]
+    }
+  ]
+}

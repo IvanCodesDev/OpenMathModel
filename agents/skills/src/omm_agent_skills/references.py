@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from omm_agent_core import KnowledgePort
@@ -38,6 +38,7 @@ __all__ = [
     "VERIFICATION_UNVERIFIED",
     "assign_reference_keys",
     "append_web_references",
+    "build_method_evidence",
     "build_reference_library",
     "card_ids_in_text",
     "format_reference_entry",
@@ -70,8 +71,9 @@ _KEY_NOISE = re.compile(r"[^a-z0-9]+")
 _KEY_MAX_CHARS = 48
 _BIB_ESCAPE = str.maketrans({"{": "\\{", "}": "\\}", "\\": "\\textbackslash{}", "%": "\\%", "&": "\\&", "#": "\\#"})
 
-#: 方案文本里的卡片 id 标记（与 nodes.knowledge_hit_ids 同一口径）。
+#: 方案文本中的论文引用与项目方法依据分别归档。
 _CARD_REF = re.compile(r"\[((?:problem|paper):[^\]\s]+)\]")
+_GUIDE_REF = re.compile(r"\[((?:method|pitfall):[a-z0-9-]+)\]")
 #: 方案卡里可能带卡片 id 的文本字段。
 _PLAN_TEXT_KEYS = ("name", "approach", "fit", "rationale", "steps", "risks")
 #: 用户资料按标题匹配时的检索候选数。
@@ -318,6 +320,80 @@ def _match_title(port: KnowledgePort, kind: str, title: str) -> Mapping[str, Any
     return None
 
 
+def _plan_citations(
+    plans: Sequence[Mapping[str, Any]], proposals: Sequence[Mapping[str, Any]], rationale: Any,
+) -> Iterator[tuple[str, list[Any]]]:
+    for plan in plans:
+        if not isinstance(plan, Mapping):
+            continue
+        texts = [plan.get(key) for key in _PLAN_TEXT_KEYS]
+        for proposal in _source_proposals(plan, proposals):
+            texts.extend(proposal.get(key) for key in _PLAN_TEXT_KEYS)
+        yield str(plan.get("id") or "").strip() or CITED_BY_RATIONALE, texts
+    yield CITED_BY_RATIONALE, [rationale]
+
+
+def selected_method_cards(
+    port: KnowledgePort, metadata: Iterable[Any],
+) -> Iterator[tuple[str, Mapping[str, Any] | None]]:
+    """Resolve explicit composer selections by full title, including older saved runs."""
+    titles = dict.fromkeys(
+        str(item["title"]).strip() for item in metadata
+        if isinstance(item, Mapping) and item.get("kind") == "method" and item.get("title")
+    )
+    for title in titles:
+        card = _match_title(port, "method", title)
+        yield title, card if card and card.get("kind") == "method" else None
+
+
+def build_method_evidence(
+    port: KnowledgePort | None, plans: Sequence[Mapping[str, Any]], rationale: Any,
+    reference_metadata: Iterable[Any], proposals: Sequence[Mapping[str, Any]] = (),
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Resolve cited project guidance independently of scholarly bibliography entries."""
+    if port is None:
+        return [], []
+    evidence: dict[str, dict[str, Any]] = {}
+    missing: set[str] = set()
+
+    def add(card_id: str, cited_by: str, card: Mapping[str, Any] | None = None) -> None:
+        if card_id not in evidence:
+            if card_id in missing:
+                return
+            card = card or _read_card(port, card_id)
+            if (not card or card.get("id") != card_id or card.get("kind") not in ("method", "pitfall")
+                    or not all(card.get(k) for k in ("source_id", "source_url", "source_sha256", "source_loc"))):
+                missing.add(card_id)
+                return
+            evidence[card_id] = {key: card[key] for key in (
+                "id", "title", "source_id", "source_sha256", "source_loc", "source_url"
+            )}
+            if card.get("sources"):
+                evidence[card_id]["sources"] = card["sources"]
+            if card.get("external_reviews"):
+                evidence[card_id]["external_reviews"] = card["external_reviews"]
+                warnings.extend(f"{card_id} 来源结论有分歧，需按本题验证：{r['question']}"
+                                for r in card["external_reviews"] if r["status"] == "conflict")
+            if card.get("external_review_warnings"):
+                warnings.extend(f"{card_id} 外部来源校验失败：{msg}" for msg in card["external_review_warnings"])
+            evidence[card_id]["cited_by"] = []
+        if cited_by not in evidence[card_id]["cited_by"]:
+            evidence[card_id]["cited_by"].append(cited_by)
+
+    warnings: list[str] = []
+    for plan_id, texts in _plan_citations(plans, proposals, rationale):
+        for match in _GUIDE_REF.finditer(_text_of(texts)):
+            add(match.group(1), plan_id)
+    for title, card in selected_method_cards(port, reference_metadata):
+        if card and card.get("id"):
+            add(str(card["id"]), CITED_BY_USER, card)
+        else:
+            missing.add(title)
+    if missing:
+        warnings.append(f"方法库未能核对出处：{'、'.join(sorted(missing))}")
+    return list(evidence.values()), warnings
+
+
 def build_reference_library(
     port: KnowledgePort | None,
     plans: Sequence[Mapping[str, Any]],
@@ -347,25 +423,13 @@ def build_reference_library(
             existing["cited_by"].append(cited_by)
 
     unresolved: list[str] = []
-    for plan in plans:
-        if not isinstance(plan, Mapping):
-            continue
-        plan_id = str(plan.get("id") or "").strip()
-        texts = [plan.get(key) for key in _PLAN_TEXT_KEYS]
-        for proposal in _source_proposals(plan, proposals):
-            texts.extend(proposal.get(key) for key in _PLAN_TEXT_KEYS)
+    for plan_id, texts in _plan_citations(plans, proposals, rationale):
         for card_id in card_ids_in_text(*texts):
             card = _read_card(port, card_id)
             if card is None:
                 unresolved.append(card_id)
                 continue
-            add(card, REFERENCE_SOURCE_PLAN, plan_id or CITED_BY_RATIONALE)
-    for card_id in card_ids_in_text(rationale):
-        card = _read_card(port, card_id)
-        if card is None:
-            unresolved.append(card_id)
-            continue
-        add(card, REFERENCE_SOURCE_PLAN, CITED_BY_RATIONALE)
+            add(card, REFERENCE_SOURCE_PLAN, plan_id)
     unresolved = list(dict.fromkeys(unresolved))
     if unresolved:
         warnings.append(

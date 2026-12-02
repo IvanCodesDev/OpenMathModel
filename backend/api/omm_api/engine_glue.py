@@ -50,6 +50,7 @@ from omm_agent_core import (
     schedulers_for_mode,
 )
 from omm_agent_core.errors import AgentError, ErrorCode
+from omm_agent_core.nodes import knowledge_retrieval_enabled
 from omm_agent_harness import (
     UNLIMITED,
     BudgetGovernor,
@@ -2429,8 +2430,9 @@ def _build_tool_invoker(
         registry.register(spec)
     # 与方案节点同一份进程缓存的知识库（_llm_wiring_impl 里 ModelPlanningNode 的
     # knowledge）：提议人预检索与会话里的工具检索读同一个库
-    for spec in knowledge_tool_specs(load_knowledge_library()):
-        registry.register(spec)
+    if knowledge_retrieval_enabled(snapshot.inputs):
+        for spec in knowledge_tool_specs(load_knowledge_library()):
+            registry.register(spec)
 
     def record(event_type: EventType, payload: dict[str, Any]) -> CoreEvent:
         if extras and "lane_id" in extras:

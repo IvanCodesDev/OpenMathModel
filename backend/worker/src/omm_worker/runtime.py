@@ -56,6 +56,7 @@ from omm_agent_core import (
     resolve_graph_mode,
     schedulers_for_mode,
 )
+from omm_agent_core.nodes import knowledge_retrieval_enabled
 from omm_agent_harness import SandboxLimits, SubagentSupervisor, is_unlimited
 from omm_agent_tools.web_research import PublicWeb
 from omm_agent_tools import (
@@ -434,8 +435,9 @@ class WorkerRuntime:
             registry.register(spec)
         # 方案阶段工具（§10.3 切片二，与 API 侧 _build_tool_invoker 同构）：卡片知识库
         # 两个只读工具，三路提议人子代理在会话里自主检索、顺链读卡。
-        for spec in knowledge_tool_specs(self._knowledge):
-            registry.register(spec)
+        if knowledge_retrieval_enabled(snapshot.inputs):
+            for spec in knowledge_tool_specs(self._knowledge):
+                registry.register(spec)
         # 最小授权：允许列表与调用方层级封顶 execute；工具事件
         # 经引擎 record_external 落日志（序列分配必须留在引擎单路径上）。
         def record(event_type: EventType, payload: dict[str, Any]) -> None:

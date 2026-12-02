@@ -4923,6 +4923,27 @@
         "title": "FrozenNumber",
         "type": "object"
       },
+      "GuideSource": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "title": "GuideSource",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -5457,6 +5478,227 @@
           "cuda_version"
         ],
         "title": "MeasuredCuda",
+        "type": "object"
+      },
+      "MethodClaimTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "sha256"
+        ],
+        "title": "MethodClaimTarget",
+        "type": "object"
+      },
+      "MethodEvidenceEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "cited_by": {
+            "description": "引用这张卡的方案 id、rationale（推荐理由）或 user（用户选用）。",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Cited By",
+            "type": "array"
+          },
+          "external_reviews": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MethodExternalReview"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "该版卡片关联的外部核对记录。保留各实现的适用条件、固定版本行号及文档和摘录指纹。",
+            "title": "External Reviews"
+          },
+          "id": {
+            "pattern": "^(method|pitfall):[a-z0-9-]+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_loc": {
+            "pattern": "^L[1-9][0-9]*$",
+            "title": "Source Loc",
+            "type": "string"
+          },
+          "source_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Sha256",
+            "type": "string"
+          },
+          "source_url": {
+            "pattern": "^repo:.+#L[1-9][0-9]*$",
+            "title": "Source Url",
+            "type": "string"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/GuideSource"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "source_id",
+          "source_loc",
+          "source_url",
+          "source_sha256",
+          "cited_by"
+        ],
+        "title": "MethodEvidenceEntry",
+        "type": "object"
+      },
+      "MethodExternalReview": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/MethodSourceObservation"
+            },
+            "minItems": 1,
+            "title": "Observations",
+            "type": "array"
+          },
+          "question": {
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MethodReviewStatus"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/MethodClaimTarget"
+            },
+            "minItems": 1,
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "targets",
+          "status",
+          "observations"
+        ],
+        "title": "MethodExternalReview",
+        "type": "object"
+      },
+      "MethodReviewStatus": {
+        "enum": [
+          "single_source",
+          "agreement",
+          "scope_dependent",
+          "conflict"
+        ],
+        "title": "MethodReviewStatus",
+        "type": "string"
+      },
+      "MethodSourceObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "document_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Document Sha256",
+            "type": "string"
+          },
+          "finding": {
+            "minLength": 1,
+            "title": "Finding",
+            "type": "string"
+          },
+          "loc": {
+            "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$",
+            "title": "Loc",
+            "type": "string"
+          },
+          "scope": {
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "pattern": "^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[0-9a-f]{40}/[A-Za-z0-9_./-]+#L[1-9][0-9]*(-L[1-9][0-9]*)?$",
+            "title": "Url",
+            "type": "string"
+          },
+          "value": {
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "title",
+          "url",
+          "document_sha256",
+          "loc",
+          "sha256",
+          "scope",
+          "value",
+          "finding"
+        ],
+        "title": "MethodSourceObservation",
         "type": "object"
       },
       "Mode": {
@@ -6551,6 +6793,21 @@
               }
             ],
             "description": "G1 决策台账（H3）：用户对**这一版**方案的正向确认（采用推荐案 / 改用某备选案），按提出审批的那一趟节点对上；等待审批、无人值守、旧运行、退回重做中均为 null。拒绝不落台账：它导致方案阶段重做，新版本对应新的审批。可选字段：旧消费者可忽略。"
+          },
+          "method_evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MethodEvidenceEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。",
+            "title": "Method Evidence"
           },
           "plans": {
             "description": "候选方案列表（归约后 1~3 套：A 主候选 / B 可用基线 / C 条件回退；无监督者的单次调用路径为 A/B 两套）。",

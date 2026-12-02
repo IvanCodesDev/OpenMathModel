@@ -9,6 +9,7 @@ export type RunId = string;
  * UTC ISO-8601，统一以 Z 结尾。
  */
 export type Timestamp = string;
+export type MethodReviewStatus = "single_source" | "agreement" | "scope_dependent" | "conflict";
 
 /**
  * 建模方案页正文投影：MODEL_PLANNING 阶段真实 LLM 节点的最新成功输出（审批门的确认对象）。节点侧已保证 recommended_plan_id 指向 plans 中的方案；llm_attempts 等过程杂项不进入本投影。
@@ -41,6 +42,10 @@ export interface PlanProposal {
    * G1 决策台账（H3）：用户对**这一版**方案的正向确认（采用推荐案 / 改用某备选案），按提出审批的那一趟节点对上；等待审批、无人值守、旧运行、退回重做中均为 null。拒绝不落台账：它导致方案阶段重做，新版本对应新的审批。可选字段：旧消费者可忽略。
    */
   decision?: null | PlanDecision;
+  /**
+   * 本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。
+   */
+  method_evidence?: MethodEvidenceEntry[] | null;
   updated_at: Timestamp;
 }
 export interface PlanOption {
@@ -143,4 +148,57 @@ export interface PlanDecision {
    */
   comment: string | null;
   resolved_at: Timestamp;
+}
+export interface MethodEvidenceEntry {
+  id: string;
+  title: string;
+  source_id: string;
+  source_loc: string;
+  source_url: string;
+  source_sha256: string;
+  /**
+   * 引用这张卡的方案 id、rationale（推荐理由）或 user（用户选用）。
+   *
+   * @minItems 1
+   */
+  cited_by: [string, ...string[]];
+  sources?: {
+    [k: string]: GuideSource;
+  } | null;
+  /**
+   * 该版卡片关联的外部核对记录。保留各实现的适用条件、固定版本行号及文档和摘录指纹。
+   */
+  external_reviews?: MethodExternalReview[] | null;
+}
+export interface GuideSource {
+  path: string;
+  sha256: string;
+}
+export interface MethodExternalReview {
+  id: string;
+  question: string;
+  /**
+   * @minItems 1
+   */
+  targets: [MethodClaimTarget, ...MethodClaimTarget[]];
+  status: MethodReviewStatus;
+  /**
+   * @minItems 1
+   */
+  observations: [MethodSourceObservation, ...MethodSourceObservation[]];
+}
+export interface MethodClaimTarget {
+  field: string;
+  sha256: string;
+}
+export interface MethodSourceObservation {
+  source_id: string;
+  title: string;
+  url: string;
+  document_sha256: string;
+  loc: string;
+  sha256: string;
+  scope: string;
+  value: string;
+  finding: string;
 }

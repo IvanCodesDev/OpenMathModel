@@ -41,11 +41,83 @@
       ],
       "description": "G1 决策台账（H3）：用户对**这一版**方案的正向确认（采用推荐案 / 改用某备选案），按提出审批的那一趟节点对上；等待审批、无人值守、旧运行、退回重做中均为 null。拒绝不落台账：它导致方案阶段重做，新版本对应新的审批。可选字段：旧消费者可忽略。"
     },
+    "method_evidence": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/method_evidence_entry" },
+      "description": "本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。"
+    },
     "updated_at": { "$ref": "#/$defs/timestamp" }
   },
   "required": ["run_id", "plans", "recommended_plan_id", "rationale", "updated_at"],
   "additionalProperties": false,
   "$defs": {
+    "guide_source": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      },
+      "required": ["path", "sha256"],
+      "additionalProperties": false
+    },
+    "method_claim_target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["field", "sha256"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "method_source_observation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_id", "title", "url", "document_sha256", "loc", "sha256", "scope", "value", "finding"],
+      "properties": {
+        "source_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "pattern": "^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[0-9a-f]{40}/[A-Za-z0-9_./-]+#L[1-9][0-9]*(-L[1-9][0-9]*)?$" },
+        "document_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "loc": { "type": "string", "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "scope": { "type": "string", "minLength": 1 },
+        "value": { "type": "string", "minLength": 1 },
+        "finding": { "type": "string", "minLength": 1 }
+      }
+    },
+    "method_review_status": { "type": "string", "enum": ["single_source", "agreement", "scope_dependent", "conflict"] },
+    "method_external_review": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "question", "targets", "status", "observations"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "question": { "type": "string", "minLength": 1 },
+        "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/method_claim_target" } },
+        "status": { "$ref": "#/$defs/method_review_status" },
+        "observations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/method_source_observation" } }
+      }
+    },
+    "method_evidence_entry": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^(method|pitfall):[a-z0-9-]+$" },
+        "title": { "type": "string", "minLength": 1 },
+        "source_id": { "type": "string", "minLength": 1 },
+        "source_loc": { "type": "string", "pattern": "^L[1-9][0-9]*$" },
+        "source_url": { "type": "string", "pattern": "^repo:.+#L[1-9][0-9]*$" },
+        "source_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "cited_by": { "type": "array", "minItems": 1, "items": { "type": "string" },
+          "description": "引用这张卡的方案 id、rationale（推荐理由）或 user（用户选用）。" },
+        "sources": { "oneOf": [
+          { "type": "object", "additionalProperties": { "$ref": "#/$defs/guide_source" } },
+          { "type": "null" }
+        ] },
+        "external_reviews": {
+          "type": ["array", "null"], "items": { "$ref": "#/$defs/method_external_review" },
+          "description": "该版卡片关联的外部核对记录。保留各实现的适用条件、固定版本行号及文档和摘录指纹。"
+        }
+      },
+      "required": ["id", "title", "source_id", "source_loc", "source_url", "source_sha256", "cited_by"],
+      "additionalProperties": false
+    },
     "run_id": { "type": "string", "pattern": "^run_[0-9a-f]{32}$" },
     "timestamp": {
       "type": "string",

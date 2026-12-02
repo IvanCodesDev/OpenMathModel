@@ -8,6 +8,79 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field, RootModel, constr
 
 
+class GuideSource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    path: constr(min_length=1)
+    sha256: constr(pattern=r"^[a-f0-9]{64}$")
+
+
+class MethodClaimTarget(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    field: constr(min_length=1)
+    sha256: constr(pattern=r"^[a-f0-9]{64}$")
+
+
+class MethodSourceObservation(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_id: constr(min_length=1)
+    title: constr(min_length=1)
+    url: constr(
+        pattern=r"^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[0-9a-f]{40}/[A-Za-z0-9_./-]+#L[1-9][0-9]*(-L[1-9][0-9]*)?$"
+    )
+    document_sha256: constr(pattern=r"^[a-f0-9]{64}$")
+    loc: constr(pattern=r"^L[1-9][0-9]*(-L[1-9][0-9]*)?$")
+    sha256: constr(pattern=r"^[a-f0-9]{64}$")
+    scope: constr(min_length=1)
+    value: constr(min_length=1)
+    finding: constr(min_length=1)
+
+
+class MethodReviewStatus(Enum):
+    single_source = "single_source"
+    agreement = "agreement"
+    scope_dependent = "scope_dependent"
+    conflict = "conflict"
+
+
+class MethodExternalReview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: constr(min_length=1)
+    question: constr(min_length=1)
+    targets: list[MethodClaimTarget] = Field(..., min_length=1)
+    status: MethodReviewStatus
+    observations: list[MethodSourceObservation] = Field(..., min_length=1)
+
+
+class MethodEvidenceEntry(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: constr(pattern=r"^(method|pitfall):[a-z0-9-]+$")
+    title: constr(min_length=1)
+    source_id: constr(min_length=1)
+    source_loc: constr(pattern=r"^L[1-9][0-9]*$")
+    source_url: constr(pattern=r"^repo:.+#L[1-9][0-9]*$")
+    source_sha256: constr(pattern=r"^[a-f0-9]{64}$")
+    cited_by: list[str] = Field(
+        ...,
+        description="引用这张卡的方案 id、rationale（推荐理由）或 user（用户选用）。",
+        min_length=1,
+    )
+    sources: dict[str, GuideSource] | None = None
+    external_reviews: list[MethodExternalReview] | None = Field(
+        None,
+        description="该版卡片关联的外部核对记录。保留各实现的适用条件、固定版本行号及文档和摘录指纹。",
+    )
+
+
 class RunId(RootModel[constr(pattern=r"^run_[0-9a-f]{32}$")]):
     root: constr(pattern=r"^run_[0-9a-f]{32}$")
 
@@ -172,5 +245,9 @@ class PlanProposal(BaseModel):
     decision: PlanDecision | None = Field(
         None,
         description="G1 决策台账（H3）：用户对**这一版**方案的正向确认（采用推荐案 / 改用某备选案），按提出审批的那一趟节点对上；等待审批、无人值守、旧运行、退回重做中均为 null。拒绝不落台账：它导致方案阶段重做，新版本对应新的审批。可选字段：旧消费者可忽略。",
+    )
+    method_evidence: list[MethodEvidenceEntry] | None = Field(
+        None,
+        description="本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。",
     )
     updated_at: Timestamp

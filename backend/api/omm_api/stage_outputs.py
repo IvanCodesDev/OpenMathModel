@@ -19,6 +19,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,7 @@ from omm_contracts import (
     PlanProposal,
     ProblemFrame,
 )
+from omm_contracts.v1.plan_proposal import MethodEvidenceEntry, MethodExternalReview
 
 from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
@@ -574,11 +576,38 @@ def _plan_proposal(
         rationale=outputs.get("rationale"),
         assumptions=_assumptions(outputs.get("assumptions"), plan_ids),
         symbols=_symbols(outputs.get("symbols"), plan_ids),
+        method_evidence=_method_evidence(outputs.get("method_evidence"), plan_ids),
         decision=_plan_decision(
             state, approvals, [plan["id"] for plan in plans], recommended_plan_id
         ),
         updated_at=iso_z(state.at),
     )
+
+
+def _method_evidence(raw: Any, plan_ids: set[str]) -> list[MethodEvidenceEntry] | None:
+    """Project the recorded version without looking up the current knowledge snapshot."""
+    if not isinstance(raw, list):
+        return None
+    evidence = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        try:
+            item = MethodEvidenceEntry.model_validate({**row, "external_reviews": None})
+        except ValidationError:
+            continue
+        cited_by = [key for key in item.cited_by if key in plan_ids or key in ("user", "rationale")]
+        if cited_by:
+            reviews = None
+            if isinstance(row.get("external_reviews"), list):
+                reviews = []
+                for record in row["external_reviews"]:
+                    try:
+                        reviews.append(MethodExternalReview.model_validate(record))
+                    except ValidationError:
+                        continue
+            evidence.append(item.model_copy(update={"cited_by": cited_by, "external_reviews": reviews}))
+    return evidence
 
 
 def _language_or_none(value: Any) -> Optional[str]:

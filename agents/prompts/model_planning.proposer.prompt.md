@@ -2,7 +2,7 @@
 id: model_planning.proposer
 stage: MODEL_PLANNING
 variant: proposer
-version: 4
+version: 5
 input_schema: {"type": "object", "required": ["view_name", "view_brief", "problem_analysis", "data_profile", "knowledge"], "properties": {"view_name": {"type": "string"}, "view_brief": {"type": "string"}, "problem_analysis": {"type": "string"}, "data_profile": {"type": "string"}, "knowledge": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["name", "approach", "steps", "risks", "fit"], "properties": {"name": {"type": "string"}, "approach": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}}, "fit": {"type": "string"}}}
 ---
@@ -23,6 +23,8 @@ output_schema: {"type": "object", "required": ["name", "approach", "steps", "ris
 ## 相似赛题与获奖论文方法（知识库检索，按相关度）
 
 {{knowledge}}
+
+采用方法卡或陷阱卡中的建议时，在方案里保留读到的完整卡片标记，供方案追溯来源。
 
 以上先例只作借鉴：对照本题的目标、约束与数据形态取舍，不得照搬方法名凑方案；方案里借鉴到哪张卡，就在 `approach` 或 `fit` 里用卡片 id（如 `[problem:cumcm-2021-c]`）标出处；本节为「无」时忽略，不要编造先例。
 
