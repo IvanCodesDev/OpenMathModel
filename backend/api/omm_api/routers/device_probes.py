@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 
 from ..db import get_session
 from ..deps import AuthContext, get_auth_context
+from ..device_defaults import (
+    clear_experiment_device_default,
+    default_experiment_device_id,
+    set_experiment_device_default,
+)
 from ..device_leases import (
     LEASE_SECONDS,
     Lease,
@@ -27,6 +32,7 @@ from ..device_profiles import (
     ExecutorProfile,
     RuntimeInfo,
     inventory_item,
+    record_first_run_probe,
     register_profile,
 )
 from ..errors import ApiError, ConflictError, NotFoundError
@@ -102,8 +108,9 @@ def device_auth(
 @router.get("/executor-devices", response_model=list[DeviceInventoryItem])
 def list_devices(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_session)):
     now = int(time.time())
+    default_id = default_experiment_device_id(db, ctx.user.id)
     devices = db.scalars(select(Device).where(Device.owner == ctx.user.id).order_by(Device.id))
-    return [inventory_item(device, now) for device in devices]
+    return [inventory_item(device, now, default_device_id=default_id) for device in devices]
 
 
 @router.put("/executor-devices/self/profile", response_model=DeviceInventoryItem)
@@ -114,7 +121,7 @@ def update_profile(
 ):
     now = int(time.time())
     register_profile(db, device, profile, now)
-    return inventory_item(device, now)
+    return inventory_item(device, now, default_device_id=default_experiment_device_id(db, device.owner))
 
 
 @router.post("/executor-devices", status_code=201, response_model=PairingIssued)
@@ -159,7 +166,25 @@ def revoke_device(
 ):
     device = owned_device(device_id, ctx, db)
     device.token_hash = device.pairing_hash = None
+    record_first_run_probe(device, None, int(time.time()))
+    clear_experiment_device_default(db, device.owner, device.id)
     cancel_device_jobs(db, device_id=device_id)
+
+
+@router.put("/executor-devices/{device_id}/experiment-default", status_code=204)
+def set_default_device(
+    device_id: str, ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_session)
+):
+    device = owned_device(device_id, ctx, db)
+    set_experiment_device_default(db, ctx.user.id, device.id)
+
+
+@router.delete("/executor-devices/{device_id}/experiment-default", status_code=204)
+def clear_default_device(
+    device_id: str, ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_session)
+):
+    device = owned_device(device_id, ctx, db)
+    clear_experiment_device_default(db, ctx.user.id, device.id)
 
 
 def view(job: Probe):
@@ -227,6 +252,7 @@ def read_probe(
 
 @router.post("/device-probes/claim", response_model=ClaimResponse)
 def claim(device: Device = Depends(device_auth), db: Session = Depends(get_session)):
+    record_first_run_probe(device, None, int(time.time()))
     return {"job": claim_next(db, device, (Probe,))}
 
 

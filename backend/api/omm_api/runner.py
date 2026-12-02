@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Optional
 
-from omm_contracts import TaskRunStatus
+from omm_contracts import StepRunStatus, TaskRunStatus
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
@@ -20,9 +20,13 @@ from sqlalchemy.exc import IntegrityError, PendingRollbackError
 from .actions import settle_legacy_paper_gate
 from .config import Settings
 from .db import Database
+from .device_harness import ROOT_LANE_KEY
 from .engine_glue import advance_run
 from .events import lock_run
-from .orm import ApprovalRequestRow, DeviceExperimentRow, TaskRunRow
+from .orm import (
+    ApprovalRequestRow, DeviceExperimentRow, DeviceFirstRunRow, DeviceHarnessInvocationRow,
+    DomainEventRow, StepRunRow, TaskRunRow,
+)
 
 logger = logging.getLogger("omm.runner")
 
@@ -149,6 +153,7 @@ class WorkflowAdvancer:
             # A sleeping device can stay offline for days. Skip dispatching threads
             # until it returns a result, loses its lease, or the owner changes the job.
             job = DeviceExperimentRow
+            now = int(time.time())
             waiting = (
                 select(job.id)
                 .where(
@@ -156,10 +161,35 @@ class WorkflowAdvancer:
                     job.workflow_wait.is_(True),
                     or_(
                         job.status == "queued",
-                        and_(job.status == "leased", job.lease_until > int(time.time())),
+                        and_(job.status == "leased", job.lease_until > now),
                     ),
                 )
                 .exists()
+            )
+            # A branch waiting on its device must never hide runnable siblings.
+            # Only suppress dispatch for the root tool invocation of the latest
+            # experiment attempt, after its waiting event has actually committed.
+            slot, first = DeviceHarnessInvocationRow, DeviceFirstRunRow
+            current_step = (
+                select(StepRunRow.id)
+                .where(StepRunRow.run_id == TaskRunRow.id, StepRunRow.node == "EXPERIMENTING")
+                .order_by(StepRunRow.attempt.desc()).limit(1).correlate(TaskRunRow).scalar_subquery()
+            )
+            waiting_on_script = (
+                select(slot.step_id).join(first, first.id == slot.job_id)
+                .join(StepRunRow, StepRunRow.id == slot.step_id)
+                .where(
+                    slot.run_id == TaskRunRow.id, first.run_id == TaskRunRow.id,
+                    slot.step_id == current_step, slot.lane_key == ROOT_LANE_KEY,
+                    slot.record.is_(None), StepRunRow.status == StepRunStatus.RUNNING.value,
+                    or_(first.status == "queued", and_(first.status == "leased", first.lease_until > now)),
+                    select(DomainEventRow.seq).where(
+                        DomainEventRow.run_id == slot.run_id,
+                        DomainEventRow.event_type == "STEP_WAITING_FOR_DEVICE",
+                        DomainEventRow.payload["step_id"].as_string() == slot.step_id,
+                        DomainEventRow.payload["job_id"].as_string() == slot.job_id,
+                    ).correlate(slot).exists(),
+                ).correlate(TaskRunRow).exists()
             )
             rows = session.execute(
                 select(TaskRunRow.id).where(
@@ -170,7 +200,8 @@ class WorkflowAdvancer:
                         ),
                         and_(
                             TaskRunRow.status == TaskRunStatus.RUNNING.value,
-                            or_(TaskRunRow.current_node.is_distinct_from("EXPERIMENTING"), ~waiting),
+                            or_(TaskRunRow.current_node.is_distinct_from("EXPERIMENTING"),
+                                and_(~waiting, ~waiting_on_script)),
                         ),
                         and_(
                             TaskRunRow.status == TaskRunStatus.WAITING_APPROVAL.value,

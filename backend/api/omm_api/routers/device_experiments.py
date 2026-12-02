@@ -7,7 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -52,9 +52,24 @@ from ..device_leases import (
     reconcile_leases,
 )
 from ..device_package import build_package
-from ..device_profiles import ExecutionReceipt, ExecutorProfile
+from ..device_profiles import (
+    ExecutionReceipt,
+    ExecutorProfile,
+    FirstRunCapabilities,
+    IsolatedCudaCheck,
+    record_first_run_probe,
+)
 from ..device_reproduction import MAX_VIEWS, metrics_csv
 from ..device_routing import reassign_baseline
+from ..device_types import (
+    CudaCapability,
+    FirstRunAssignment,
+    IsolationProfile,
+    ProfileRuntime,
+    ReplayAssignment,
+    ReplayProgram,
+    ScriptLanguage,
+)
 from ..device_workflow_status import DeviceBaselineStatus, VerificationCheck, baseline_status
 from ..errors import ApiError, ConflictError, NotFoundError
 from ..events import lock_run
@@ -151,16 +166,60 @@ def claim(
     device: Device = Depends(device_auth),
     db: Session = Depends(get_session),
 ):
+    record_first_run_probe(device, None, int(time.time()))
     return {"job": claim_next(db, device, (Job,), profile)}
+
+
+class FirstRunProbeFlag(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
 
 
 class PollRequest(BaseModel):
     profile: ExecutorProfile
+    # Top-level extensions are ignored by servers predating CUDA observation.
+    native_cuda: CudaCapability | None = None
+    replay_programs: list[ReplayProgram] = Field(default_factory=list, max_length=64)
+    first_run_probe: FirstRunProbeFlag | None = None
+    isolated_cuda_preflight: IsolatedCudaCheck | None = None
+    isolated_cuda_first_runs: bool = False
+    first_run_isolation: IsolationProfile | None = None
+    harness_first_runs: bool = False
+    isolated_runtimes: dict[ScriptLanguage, ProfileRuntime] = Field(default_factory=dict)
     multi_output: bool = False
     chunked_rows: bool = False
     chunked_outputs: bool = False
     execution_events: bool = False
     wait_seconds: int = Field(default=20, ge=0, le=25)
+
+    @model_validator(mode="after")
+    def consistent_cuda(self):
+        if self.isolated_cuda_first_runs and not (
+            self.profile.os.lower() == "linux" and self.first_run_probe and self.first_run_probe.enabled
+            and self.harness_first_runs and self.isolated_cuda_preflight
+        ):
+            raise ValueError("GPU 首跑需由 Linux 设备显式开启并上报容器自检")
+        if self.isolated_cuda_preflight is not None and self.first_run_probe is None:
+            raise ValueError("隔离 GPU 自检须同时上报首次执行开关")
+        if self.native_cuda and self.profile.cuda and self.native_cuda != self.profile.cuda:
+            raise ValueError("设备报告的两个 CUDA 环境不一致")
+        if self.first_run_probe and not self.first_run_probe.enabled and (
+            self.first_run_isolation or self.isolated_runtimes or self.harness_first_runs
+        ):
+            raise ValueError("已关闭首次执行的设备不能同时声明隔离执行能力")
+        return self
+
+    def first_capabilities(self) -> FirstRunCapabilities | None:
+        if self.first_run_probe is None and self.first_run_isolation is None:
+            return None
+        return FirstRunCapabilities(
+            enabled=self.first_run_probe.enabled if self.first_run_probe else True,
+            isolation=self.first_run_isolation,
+            isolated_runtimes=self.isolated_runtimes,
+            harness_first_runs=self.harness_first_runs,
+            isolated_cuda_preflight=self.isolated_cuda_preflight,
+            isolated_cuda_first_runs=self.isolated_cuda_first_runs,
+        )
 
 
 class ProbeAssignment(Lease):
@@ -175,7 +234,7 @@ class ExperimentAssignment(ClaimedExperiment):
 
 
 class Assigned(BaseModel):
-    job: ProbeAssignment | ExperimentAssignment | None
+    job: ProbeAssignment | ExperimentAssignment | ReplayAssignment | FirstRunAssignment | None
 
 
 @router.post("/executor-devices/self/claim", response_model=Assigned)
@@ -184,23 +243,47 @@ async def poll(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
 ):
-    def attempt():
+    profile = (
+        body.profile.model_copy(update={"cuda": body.native_cuda})
+        if body.native_cuda else body.profile
+    )
+    capabilities = body.first_capabilities()
+    report = capabilities.model_dump() if capabilities else None
+
+    def attempt(record_probe):
         with request.app.state.db.session_factory.begin() as db:
             device = device_auth(credentials, db)
+            if record_probe:
+                record_first_run_probe(device, capabilities, int(time.time()))
+            languages = (
+                capabilities.available_languages()
+                if capabilities and device.first_run_probe == report else ()
+            )
             return claim_next(
                 db,
                 device,
                 (DeviceProbeRow, Job),
-                body.profile,
+                profile,
                 multi_output=body.multi_output,
                 chunked_rows=body.chunked_rows,
                 chunked_outputs=body.chunked_outputs,
                 execution_events=body.execution_events,
+                replay_programs=tuple(body.replay_programs),
+                native_cuda_evidence=body.native_cuda is not None,
+                first_languages=languages,
+                first_cuda_target=(
+                    capabilities.cuda_target(int(time.time()))
+                    if capabilities and device.first_run_probe == report else None
+                ),
+                harness_first_runs=body.harness_first_runs,
+                return_first_runtime=body.first_run_probe is not None,
             )
 
     deadline = time.monotonic() + body.wait_seconds
+    record_probe = True
     while True:
-        job = await run_in_threadpool(attempt)
+        job = await run_in_threadpool(attempt, record_probe)
+        record_probe = False
         remaining = deadline - time.monotonic()
         if job is not None or remaining <= 0 or await request.is_disconnected():
             return {"job": job}

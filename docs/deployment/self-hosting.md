@@ -54,15 +54,127 @@ python tools/build-device-bundle.py dist/openmathmodel-device.zip
 
 ### 导出建模实验供设备离线复算
 
-对于已产生文件的 Python/R 实验，自托管管理员也可以导出当前阶段的脚本和原始表格，在设备上离线复算。在能读取项目数据库与产物目录的后端环境运行以下命令。
+任务所有者登录后可下载 Python 或 R 实验的复算包。省略 `version` 时使用当前版本，多子问题实验需指定 `lane_id`。以下请求下载第二版 q3 分支复算 `results/total.csv` 所需的脚本与输入。
 
-```shell
-python tools/verify-raw-experiment-replay.py --run RUN_ID --export-task experiment-task.zip
+```http
+GET /api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-package?version=2&lane_id=q3&expect=results%2Ftotal.csv
 ```
 
-多分支实验加 `--lane 分支标识`。新记录按阶段采用清单导出，保留文件相对路径，并将原产物的 SHA-256 写入任务清单。可重复使用 `--expect results/total.csv` 选取需要逐字节核对的文件。旧记录缺少路径时须显式指定输出，此时可以检查复跑的一致性。任务包只带固定版本的脚本和原始表格（含工作表视图）。若脚本还依赖清洗中间文件、辅助程序或额外软件包，原始输入复算可能因缺少依赖而失败。
+可重复传入 `expect` 选择多个输出。响应为 ZIP，`X-Content-Sha256` 给出下载内容的摘要。新实验按该版本实际下发的原始表格和直接上游分支的表格打包，保留工作表视图和分支输入路径。执行器按采用产物的 SHA-256 核对输出。需要从头复算上游时，分别下载对应分支。
 
-解压任务包后，用设备执行器的 `--run-task task.json --output result.zip` 运行，再用 `--verify-task task.json --result result.zip --replay` 复核。脚本使用设备账号的文件与网络权限。配对设备自动领取的作业范围见下文。[设备执行器操作说明](../../backend/device/README.md)
+将下载文件保存为 `experiment.zip`，在已安装的 Windows 设备执行器目录运行以下命令。Linux 用 `sh ./device.sh` 替换 `.\device.cmd`。任务包包含项目原始数据，脚本使用设备账号的文件与网络权限。
+
+```powershell
+.\device.cmd --run-task experiment.zip --output result.zip
+.\device.cmd --verify-task experiment.zip --result result.zip --replay
+```
+
+管理员也可以在后端环境执行 `python tools/verify-raw-experiment-replay.py --run RUN_ID --export-task experiment.zip`，按需添加 `--version`、`--lane` 或 `--expect`。旧记录缺少输入快照时，仅支持按现有资料导出当前实验。缺少输出路径时需显式选择期望文件，此时仅能对照两次复跑。依赖未登记的中间文件、辅助程序或额外软件包的脚本仍可能无法独立运行。[设备执行器操作说明](../../backend/device/README.md)
+
+发行包可在对应平台用 `python tools/verify-device-science.py "设备解压目录"` 验收。该命令分别准备基础和科学环境，随后离线拟合直线、生成图像并从原始输入再次执行，核对输出文件及包版本。缓存已备齐时加 `--offline`。
+
+### 登记设备复算结果
+
+任务所有者可用登录会话将 `result.zip` 作为原始请求体发回项目，最大 34 MiB。服务端从已登记的实验版本重建任务清单，核对原始输入、代码和各输出文件的 SHA-256。记录包括核对时间、匹配的产物 ID 和摘要。设备报告的解释器与依赖信息单独标为 `device_reported_*`。上传的 ZIP 和执行日志只在本次请求中使用。
+
+```http
+POST /api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-verifications
+Content-Type: application/zip
+
+<result.zip 的二进制内容>
+```
+
+已将本次登录会话保存在 `session.cookies` 时，可直接上传。将服务地址和任务 ID 换成实际值。
+
+```shell
+curl --fail-with-body -b session.cookies -H "Content-Type: application/zip" --data-binary @result.zip "https://model.example.org/api/v1/task-runs/RUN_ID/stage-outputs/EXPERIMENTING/replay-verifications"
+```
+
+`coverage=all_adopted_outputs` 表示该版本、该分支的所有采用产物均匹配。`selected_adopted_outputs` 表示核对了其中一部分，`matched_outputs` 列出实际文件。相同 ZIP 重传会返回首次记录。旧版本缺少可对照的产物摘要时返回 409，结果包的文件或任务清单不符时返回 422。
+
+对同一地址发 `GET` 可查询核对历史，按时间倒序排列，支持 `version`、`lane_id`、`limit` 和 `offset`。删除项目或清理任务时一并清理这些记录。已有部署升级到 Alembic 修订 `0031_replay_verifications` 后可使用这两个接口。
+
+### 在设备上首次执行实验脚本
+
+升级至 Alembic 修订 `0038_first_runtime_returns`。任务所有者可以将新生成的脚本指定给已配对设备。设备离线或缺少对应语言的隔离环境时，作业留在队列，任务所有者可查询状态或取消。[设备端启用与自检](../../backend/device/README.md#领取新生成的实验脚本)
+
+以下路径相对 `/api/v1/task-runs/{run_id}/device-first-runs`，使用任务所有者的登录会话。
+
+| 请求 | 用途 |
+| --- | --- |
+| `POST /from-artifacts?device_id=…` | 从本次任务的代码产物和所选数据直接入队。请求体见下例。 |
+| `POST ?device_id=…` | 已有任务包时，用 `application/zip` 上传。包内脚本使用 `experiment.py` 或 `experiment.R`，输入放在 `data/` 下。 |
+| `GET /{job_id}` | 查询状态、领取次数和失败原因。排队或执行中可读 `readiness.message` 了解原因，`readiness.retry_at` 给出环境归还后的最早重领时间（Unix 秒）。 |
+| `GET /{job_id}/result` | 下载包含声明产物和 v3 回执的 ZIP。响应头 `X-Result-Sha256` 可用于校验下载。 |
+| `POST /{job_id}/cancel` 或 `POST /{job_id}/retry` | 取消待领或执行中的任务。重试失败任务时提交最近一次查询的 `{"expected_attempts":1}`。 |
+
+```json
+{
+  "code_artifact_id": "art_experiment",
+  "inputs": [{"artifact_id": "art_values", "path": "data/values.csv"}],
+  "outputs": ["results/metrics.csv"],
+  "timeout_seconds": 60
+}
+```
+
+服务端按已登记文件的实际字节固定摘要，回传时核对租约、任务清单、作业编号及每个输出文件。完成状态表示该设备交回了完整结果。实验结论仍由建模流程验证和采用。
+
+新执行器会在启动脚本时再次探测隔离解释器。若此时环境失效，设备归还原作业并重新自检，约 15 秒后可以重领。环境归还计入领取次数，租约过期次数单独累计。脚本错误和缺少脚本所需依赖仍按各自原因记录。设备清单中的 `first_run_probe.observed_at` 是服务端最近记录该能力声明的时间，超过两分钟的报告会标为过期。
+
+若 `readiness.code` 为 `platform_unsupported`，请将本机 Linux x86_64 虚拟机中的执行器配对，并将其设为后续任务的默认实验设备。已入队作业绑定提交时指定的设备。
+
+在 `GET /api/v1/executor-devices` 中，`first_run_probe.isolated_cuda_preflight` 记录该设备最近上报的容器 GPU 自检。外层 `observed_at` 记录服务端接收声明的时间，内层 `checked_at` 记录设备实际完成检测的时间。本机已登记脚本的 GPU 复算仍使用原生 CUDA 能力。[设备端配置](../../backend/device/README.md#使用-nvidia-gpu-复算)
+
+在已配置 CDI 的 Linux 开发机，可将 `OMM_TEST_ISOLATED_CUDA_IMAGE` 设为本机镜像完整 ID，运行 `python -m pytest -q 'backend/api/tests/test_device_first_worker.py::test_packaged_worker_reports_isolated_gpu[live-gpu]'`。该用例通过打包后的执行器、临时 API 和设备所有者会话验收回传结果。`OMM_TEST_ISOLATED_CUDA_DEVICE` 可指定单张显卡。
+
+### 在另一台设备核对相同实验
+
+在两端的仓库目录运行以下命令。`release` 表示各自设备上已解压的执行器目录。第一台设备生成交接包，然后将交接包复制到接收设备。
+
+```sh
+python tools/verify-device-portable.py create release handoff.zip
+python tools/verify-device-portable.py receive release handoff.zip --output receiver.zip
+```
+
+默认算例只需 Python 标准库。验证 CUDA 时在两条命令上都加 `--fixture cuda`；预先装好相应依赖后可加 `--offline`。接收端核对固定源码和输入，独立执行并复算，再将接收回执和逐文件比对结果写入 `receiver.zip`。归档中的 `comparison.json` 记录两次运行的环境与产物摘要。物理设备来源需在实测时另行记录。
+
+### 建模流程自动派发设备实验
+
+将 API 数据库升级至 `0038_first_runtime_returns` 或更新修订，并更新配对设备的执行器。个人账号可将一台已配对设备设为默认实验设备。之后从工作台或 API 创建的建模任务都会在创建时记住这台设备。使用当前账号的登录会话发送以下请求。
+
+| 请求 | 用途 |
+| --- | --- |
+| `PUT /api/v1/executor-devices/{device_id}/experiment-default` | 设置或切换后续任务的默认设备 |
+| `DELETE /api/v1/executor-devices/{device_id}/experiment-default` | 取消这台设备的默认设置 |
+| `GET /api/v1/executor-devices` | 查看设备列表及各设备的 `experiment_default` 标记 |
+
+也可在创建单次建模任务时指定 `params.device_first_run = {"device_id":"dev_…"}`。默认使用 CPU。对 Python 实验设置 `requires_cuda: true` 后，Harness 会等待指定设备开启隔离 GPU 首跑并通过容器自检，随后自动派单。将整个 `device_first_run` 设为 `false` 可选用服务端的常规实验流程。[设备端配置](../../backend/device/README.md#领取-harness-隔离-gpu-作业)
+
+实验节点把每次工具调用绑定到原步骤及子问题。设备离线时，脚本在队列中等待。设备回传后，Harness 恢复已保存的模型回复和工具结果，并核对指标。审稿复算使用首次执行时封存的代码和输入，独立比较指标与每个声明文件的摘要。执行出错或文件比对失败会进入修复流程。工作区保留最终采用的文件。`device_execution` 记录采用的作业与设备，`sandbox_report.env_fingerprint` 记录该次执行的运行时。
+
+自动派发适用于实验阶段的生成、修复及审稿复算。设备脚本从任务卡选取输入表，在 `outputs` 中列出需要回传的相对路径，只打印指标时使用空列表。图件回执当前记录文件完整性，图中文字的布局测量标为未核验。
+
+### 自动派发实验复算
+
+服务端至少升级至 Alembic 修订 `0032_device_replay_jobs`，设备使用支持 `--replay-programs` 的执行器。设置 `OMM_DEVICE_REPLAY_DEFAULT=true` 可为新任务默认开启后台复算。单次任务的 `params.device_replay` 取 `true` 开启，取 `false` 关闭。[设备程序登记](../../backend/device/README.md#自动领取实验复算)
+
+需要在 CUDA 环境复算 Python 脚本时，将 `params.device_replay` 设为字符串 `"cuda"`。设备须同时登记相同源码并通过 CUDA 张量自检才能领取。缺少匹配设备时复算继续排队，主建模流程照常推进。若启动前或脚本失败后的自检发现显卡不可用，作业会自动归还，保留执行重试次数。其他匹配设备可立即接手，原设备在 15 秒后可凭新的自检结果重领。
+
+回验记录中的 `device_reported_environment.cuda` 描述这次执行时可用的 GPU 环境，脚本使用哪些算子由其源码决定。R 分支按原有 R 环境和源码匹配。[设备 GPU 配置](../../backend/device/README.md#使用-nvidia-gpu-复算)
+
+实验阶段保存版本时，每个子问题分别入队。设备离线或暂时没有匹配程序时，建模任务继续撰写和交付。作业的 `requires_cuda` 表示领取时是否还需具备 CUDA 能力。复算成功表示该租约提交的全部采用文件与原版本逐字节匹配。实际执行环境由设备报告。源文件、输入快照或产物路径缺失时，可从作业的 `error` 查看原因。
+
+任务所有者使用登录会话访问 `/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-jobs`。下表路径相对此地址。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET` | 按版本倒序查看作业。可按 `version`、`lane_id` 筛选，使用 `limit`、`offset` 翻页。 |
+| `POST ?version=2&lane_id=q3` | 为已有版本补排后台复算。省略分支会排入该版本的所有分支。重复请求返回原作业。 |
+| `GET /{job_id}/attempts` | 按领取顺序查看设备、环境摘要、起止时间和结束原因。 |
+| `POST /{job_id}/cancel` | 停止该项待领或执行中的复算。 |
+| `POST /{job_id}/retry` | 重新调度失败的复算。请求体传入刚查到的领取次数，例如 `{"expected_attempts":3}`。原实验版本与领取历史保留。 |
+
+租约为 120 秒。断线到期后，同一账号的匹配设备可以重领。每轮最多领取三次。明确报告环境不兼容的设备在环境摘要更新后才能再次领取该作业。回传时服务端重新验证设备令牌和租约，相同结果包重传会沿用首次回验记录。
 
 ### 在配对设备运行 CSV 实验
 

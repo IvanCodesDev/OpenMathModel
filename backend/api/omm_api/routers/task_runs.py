@@ -28,6 +28,7 @@ from ..api_models import (
 from ..config import DEFAULT_MAX_CONCURRENT_RUNS
 from ..db import get_session
 from ..deps import AuthContext, get_auth_context
+from ..device_defaults import default_experiment_device_id
 from ..engine_glue import accept_revision, create_run_events
 from ..errors import ApiError, NotFoundError
 from ..idempotency import with_idempotency
@@ -111,6 +112,20 @@ def create_task_run(
                     "请等待现有任务完成，或在设置中心「高级设置」把最大并发任务调高或改成不限。",
                 )
 
+        params = payload.params
+        if "device_first_run" not in (params or {}):
+            target = default_experiment_device_id(session, ctx.user.id)
+            if target:
+                params = {**(params or {}), "device_first_run": {"device_id": target}}
+        elif params["device_first_run"] is False:
+            # Resolve the preference once, so future account changes cannot reroute the run.
+            params = {key: value for key, value in params.items() if key != "device_first_run"}
+        if params and "device_replay" in params:
+            replay = params["device_replay"]
+            if not isinstance(replay, bool) and replay != "cuda":
+                raise ApiError(422, "INVALID_DEVICE_REPLAY", 'device_replay 必须是布尔值或 "cuda"')
+        if request.app.state.settings.device_replay_default and "device_replay" not in (params or {}):
+            params = {**(params or {}), "device_replay": True}
         now = utcnow()
         row = TaskRunRow(
             id=new_id("run"),
@@ -121,7 +136,7 @@ def create_task_run(
             current_node=NODE_CREATED,
             auto_start=payload.auto_start,
             budget=payload.budget.model_dump(exclude_none=True) if payload.budget else None,
-            params=payload.params,
+            params=params,
             created_at=now,
             updated_at=now,
         )

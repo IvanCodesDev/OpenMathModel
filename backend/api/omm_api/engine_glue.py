@@ -73,6 +73,7 @@ from omm_agent_skills import (
 )
 from omm_agent_tools.web_research import PublicWeb
 from omm_agent_tools.runners import ProcessLimits
+from omm_agent_tools.workspace import dependency_files
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -99,12 +100,16 @@ from omm_contracts import (
 )
 
 from . import approval_feedback, code_identity
+from . import device_harness
+from .device_harness_wiring import DeviceExperiment
 from .blobstore import ArtifactBlobStore, LocalContentStore, local_content_digest
 from .config import Settings, get_settings
 from .device_experiment_store import (
     baseline_plan, checked_experiment, enqueue_spec, find_job, paired_device, pin_baseline, retry_baseline,
 )
 from .device_leases import cancel_device_jobs
+from .device_profiles import first_run_readiness
+from .device_replay_jobs import enqueue_stage
 from .device_experiment import SPEC, CompletenessReport, ViewsReport
 from .errors import ApiError
 from .events import append_event, lock_run
@@ -115,7 +120,9 @@ from .orm import (
     AgentEventRow,
     ApprovalRequestRow,
     ArtifactRow,
+    DeviceFirstRunRow,
     DomainEventRow,
+    DeviceHarnessInvocationRow,
     ProjectRow,
     RunNoteRow,
     StageOutputRow,
@@ -237,6 +244,11 @@ def _fail_config(inputs: dict[str, Any]) -> tuple[Optional[str], int]:
     if not fail_at and FAIL_EXPERIMENT_MARKER in str(inputs.get("goal") or ""):
         fail_at, fail_attempts = "EXPERIMENTING", 1
     return fail_at, fail_attempts
+
+
+class _MissingExperimentModel:
+    def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        return NodeResult.failed("设备实验需要可用的建模模型来生成脚本，请检查任务的模型配置")
 
 
 class SimStageNode:
@@ -836,6 +848,10 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
                 node_tokens[node_id] = node_tokens.get(node_id, 0) + tokens
         elif data.get("tool") in _SANDBOX_RUN_TOOLS:
             sandbox_runs += 1
+    if "device_first_run" in (run.params or {}):
+        # One charge per actual device invocation, including the independent review rerun.
+        sandbox_runs += session.scalar(select(func.count(DeviceHarnessInvocationRow.job_id))
+                                      .where(DeviceHarnessInvocationRow.run_id == run.id)) or 0
     governor.seed_usage(
         total_tokens=total_tokens,
         llm_calls=llm_calls,
@@ -1271,7 +1287,9 @@ def _llm_wiring_impl(
             TaskState.MODEL_PLANNING: ModelPlanningNode(
                 registry,
                 knowledge=load_knowledge_library(),
-                implementation_languages=_implementation_languages(),
+                implementation_languages=("python",)
+                if device_harness.requires_isolated_cuda(run)
+                else _implementation_languages(),
             ),
             # 实验审稿人（§8.4）拿同一个知识库的两个只读工具：知识端口在场即列入
             # 子代理工具清单（工具本体已随知识库注册进 ToolBus）
@@ -1282,9 +1300,7 @@ def _llm_wiring_impl(
                 knowledge=load_knowledge_library(),
             ),
             # 稳健性复跑的检验脚本与实验脚本共用同一沙箱解释器：包白名单同源
-            TaskState.VALIDATING: ValidationNode(
-                registry, available_packages=_sandbox_packages()
-            ),
+            TaskState.VALIDATING: ValidationNode(registry, available_packages=_sandbox_packages()),
             # 论文阶段补图（figure_render 第二步）与实验脚本共用同一沙箱解释器：包白名单同源
             TaskState.PAPER_WRITING: PaperWritingNode(
                 registry, require_confirmation=False, available_packages=_sandbox_packages()
@@ -1609,6 +1625,20 @@ def _project(
         )
         return
 
+    if kind is EventType.STEP_WAITING_FOR_DEVICE:
+        job = session.scalar(select(DeviceFirstRunRow).where(
+            DeviceFirstRunRow.run_id == run.id, DeviceFirstRunRow.id == payload.get("job_id"),
+        ))
+        detail = {"message": "实验脚本已排队，设备回传后将继续本步骤。"}
+        if job is not None:
+            readiness = first_run_readiness(session, job)
+            detail = {"message": readiness.message, "readiness": readiness.code}
+        append_event(session, run.id, AgentEventType.run_log.value, {
+            "kind": "device_experiment_wait", **detail,
+            **{k: payload[k] for k in ("step_id", "job_id", "lane_id") if k in payload},
+        })
+        return
+
     if kind in (EventType.LANE_STARTED, EventType.LANE_SUCCEEDED):
         finished = kind is EventType.LANE_SUCCEEDED
         stage = str(payload["node_id"]).upper()
@@ -1638,11 +1668,17 @@ def _project(
                  **({"output_version": recorded.version} if recorded else {})},
             )
             if recorded is not None:
+                replay = (run.params or {}).get("device_replay")
+                if step.node == "EXPERIMENTING" and (replay is True or replay == "cuda"):
+                    enqueue_stage(session, run, recorded)
                 append_event(session, run.id, AgentEventType.stage_output_updated.value, {
                     "node": step.node, "version": recorded.version, "content_hash": recorded.content_hash,
                 })
             if step.node == TaskState.PROBLEM_ANALYSIS.value:
                 _maybe_rename_project(session, run, outputs)
+            if step.node == "EXPERIMENTING" and "device_first_run" in (run.params or {}):
+                session.flush()
+                device_harness.release_step_journal(session, run.id, step.id)
         return
 
     if kind is EventType.STEP_FAILED:
@@ -1652,7 +1688,9 @@ def _project(
             failure_class = _classify_failure(error, payload.get("error_code"))
             step.status = StepRunStatus.FAILED.value
             step.failure_class = failure_class
-            step.detail = error
+            # Preserve the full error in the domain event. PostgreSQL enforces
+            # the size of these short status fields even for long driver errors.
+            step.detail = error[:2000]
             step.ended_at = at
             append_event(
                 session,
@@ -1660,6 +1698,9 @@ def _project(
                 AgentEventType.step_failed.value,
                 {"node": step.node, "attempt": step.attempt, "failure_class": failure_class},
             )
+            if step.node == "EXPERIMENTING" and "device_first_run" in (run.params or {}):
+                session.flush()
+                device_harness.release_step_journal(session, run.id, step.id)
         return
 
     if kind is EventType.ARTIFACT_PRODUCED:
@@ -2021,7 +2062,7 @@ def _project(
             _project_status(session, run, TaskRunStatus.CANCELLED.value, "用户取消")
             return
         run.failure_class = _classify_failure(error, last_step_error_code(session, run.id))
-        run.failure_message = error
+        run.failure_message = error[:4000]
         # 失败原因带真实阶段名（旧文案硬编码「实验步骤失败」——论文写作阶段
         # 断连也报成实验失败，用户按错误的方向排查）。failed_state 由引擎在
         # RUN_FAILED 载荷里给出（engine.advance 的失败路径）。
@@ -2178,6 +2219,23 @@ def _build_engine(
     llm_port, node_overrides, extras = _llm_wiring(session, run, checkpoint=checkpoint)
     if checkpoint and "device_baseline" in (run.params or {}):
         extras["prepare_device_baseline"] = lambda plan: _prepare_device_baseline(session, run, plan)
+    if checkpoint and "device_first_run" in (run.params or {}):
+        settings = runtime_settings()
+        device = DeviceExperiment(
+            session.get_bind().engine,
+            run.id,
+            run.params["device_first_run"]["device_id"],
+            timeout_limit=_sandbox_timeout(settings),
+            cpu_limit=settings.sandbox_cpu_seconds,
+            memory_limit=settings.sandbox_memory_mib,
+            requires_cuda=device_harness.requires_isolated_cuda(run),
+        )
+        extras["device_experiment"] = device
+        extras["device_execution_ready"] = device.ready
+        extras["device_checkpoint_job"] = lambda step, lane: device.read(device_harness.last_job, step, lane)
+        extras["device_has_checkpoint"] = lambda step, lane: device.read(device_harness.has_records, step, lane)
+        if TaskState.EXPERIMENTING not in node_overrides:
+            node_overrides = {**node_overrides, TaskState.EXPERIMENTING: _MissingExperimentModel()}
     services = NodeServices(
         clock=_ApiClock(),
         ids=_ApiIds(),
@@ -2207,12 +2265,13 @@ _TABLE_BYTES_LIMIT = 10 * 1024 * 1024
 
 def _stage_attachment_tables(
     session: Session, run: TaskRunRow, workspace: TaskWorkspace
-) -> dict[str, list[str]]:
+) -> dict[str, Any]:
     """Stage only project-owned source tables. Record actual successes and input failures."""
     staged: list[str] = []
     paths: list[str] = []
     issues: list[str] = []
     source_notes: list[str] = []
+    sources: list[dict[str, str]] = []
     entries = (run.params or {}).get("attachment_metadata")
     blobs = get_blobstore()
     seen_ids: set[str] = set()
@@ -2256,10 +2315,12 @@ def _stage_attachment_tables(
                 csv_names.add(name.casefold())
                 paths.append(path)
             staged.append(artifact_id)
+            sources.append({"artifact_id": artifact_id, "name": name, "sha256": digest})
         except Exception as exc:  # one bad input must not hide another usable table
             logger.warning("附件 %s 下发失败：%s", artifact_id, exc)
             issues.append(f"{name}：{str(exc)[:180]}")
-    return {"staged_ids": staged, "paths": paths, "issues": issues, "workbook_notes": source_notes}
+    return {"staged_ids": staged, "paths": paths, "issues": issues, "workbook_notes": source_notes,
+            "sources": sources}
 
 
 def _build_tool_invoker(
@@ -2290,7 +2351,10 @@ def _build_tool_invoker(
         workspace = TaskWorkspace(settings.workspaces_dir, run.id)
         staged = _stage_attachment_tables(session, run, workspace)
         if extras is not None:
+            extras["experiment_inputs"] = {"attachments": staged.pop("sources"), "dependencies": []}
             extras["table_staging"] = staged
+    if extras is not None and (device := extras.get("device_experiment")):
+        extras["prepare_device_experiment"] = lambda ctx, services: device.prepare(workspace, ctx, services)
     store = ApiArtifactStore(get_blobstore())
     timeout_s = _sandbox_timeout(settings)
     output_limit = _sandbox_output_limit()
@@ -2386,12 +2450,21 @@ def open_engine(
 
         def lane_services(
             key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *,
-            paper: bool = False, lane_id: str | None = None,
+            paper: bool = False, lane_id: str | None = None, resume: bool = False,
         ) -> NodeServices:
-            workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256), paper=paper)
+            workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256),
+                                        paper=paper, resume=resume)
             extras = {**services.extras, "discard_workspace_files": workspace.discard}
             llm = services.llm
             if lane_id is not None:
+                if experiment is None:
+                    extras["experiment_inputs"] = {
+                        **extras["experiment_inputs"],
+                        "dependencies": [
+                            {"path": path, "artifact_id": ref.artifact_id, "sha256": ref.sha256}
+                            for path, ref in dependency_files(deps, "lane-inputs")
+                        ],
+                    }
                 extras["lane_id"] = lane_id
                 if isinstance(llm, EngineLlmPort):
                     llm = llm.for_lane(lane_id)
@@ -2418,8 +2491,22 @@ def create_run_events(session: Session, run: TaskRunRow, goal: str, auto_start: 
     PostgreSQL 会以外键违规拒绝先插入的事件行（SQLite 默认不查外键，掩盖此序）。
     """
     session.flush()
-    engine, _, _ = _build_engine(session, run)
     inputs = {"goal": goal, "params": run.params or {}, "auto_start": auto_start}
+    if "device_first_run" in inputs["params"]:
+        target = inputs["params"]["device_first_run"]
+        if (
+            not isinstance(target, dict)
+            or target.keys() - {"device_id", "requires_cuda"}
+            or not isinstance(target.get("device_id"), str)
+            or not 1 <= len(target["device_id"]) <= 64
+            or not isinstance(target.get("requires_cuda", False), bool)
+        ):
+            raise ApiError(
+                422, "INVALID_DEVICE_FIRST_RUN",
+                "device_first_run 需要已配对的 device_id，可选 requires_cuda 为布尔值。",
+            )
+        paired_device(session, run, target["device_id"])
+    engine, _, _ = _build_engine(session, run)
     if "device_baseline" in inputs["params"]:
         inputs["device_baseline"] = pin_baseline(session, run, inputs["params"]["device_baseline"])
     engine.create_run(
@@ -2466,6 +2553,13 @@ def advance_run(session: Session, run: TaskRunRow) -> None:
     healed = engine.heal_interrupted(snapshot)
     if healed:
         _note_executor_restart(session, run, snapshot, healed)
+    elif (run.current_node == TaskState.EXPERIMENTING.value
+          and "device_first_run" in (run.params or {}) and snapshot.steps
+          and snapshot.steps[-1].status.value == "RUNNING"):
+        # Resuming an existing step emits no STEP_STARTED checkpoint. Release the
+        # runner's initial row lock before journal writers open their transactions,
+        # the same boundary used for a fresh step before invoking model/device tools.
+        session.commit()
     engine.advance(snapshot)
 
 

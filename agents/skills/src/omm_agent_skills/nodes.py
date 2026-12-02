@@ -33,7 +33,7 @@ from .criteria import CriterionLedger, check_criteria, python_criteria
 from .criterion_sources import historical_criterion_material
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from omm_agent_core import (
@@ -1995,6 +1995,7 @@ class _SandboxCapture:
         self.stdout = ""
         self.metrics: dict[str, Any] = {}
         self.artifacts: list[Any] = []
+        self.device_execution: dict[str, Any] = {}
         self.history: dict[str, Any] = {}
         self.artifact_paths: dict[str, str] = {}
         self.code = ""
@@ -2019,6 +2020,8 @@ class _SandboxCapture:
 
     def observe(self, result: ToolResult) -> None:
         output = result.output or {}
+        if output.get("job_id") and output.get("env_fingerprint"):
+            self.device_execution = {k: output[k] for k in ("job_id", "device_id", "env_fingerprint")}
         self.artifact_paths.update(result.artifact_paths)
         self.stdout = str(output.get("stdout") or "")
         parsed: dict[str, Any] = {}
@@ -3046,7 +3049,10 @@ def _rerun_check(
     budgets: RunBudget = (
         governor.subagent_slice() if governor is not None else RunBudget()
     )
-    if budgets.max_sandbox_runs < 1:
+    available = budgets.max_sandbox_runs >= 1
+    if journal := services.extras.get("device_experiment_journal"):
+        available = journal.value("review_rerun_budget", language, lambda: available)
+    if not available:
         return {"executed": False, "reason": "剩余预算不足以复跑核对"}
     if not capture.code.strip():
         return {"executed": False, "reason": "沙盒未回传最终脚本正文，无法复跑"}
@@ -3060,7 +3066,10 @@ def _rerun_check(
         arguments["language"] = language
     if ctx.state in _FIGURE_LAYOUT_POLICY:
         arguments["check_figure_layout"] = _FIGURE_LAYOUT_POLICY[ctx.state]
-    result = services.tools.invoke(ctx.run_id, ctx.step_id, tool_name, arguments)
+    if capture.device_execution and (rerun := services.extras.get("device_review_tool")):
+        result = rerun(capture.device_execution["job_id"], tool_name, arguments)
+    else:
+        result = services.tools.invoke(ctx.run_id, ctx.step_id, tool_name, arguments)
     if not result.ok or (result.output or {}).get("exit_code", 0) != 0:
         output = result.output or {}
         stderr = str(output.get("stderr") or "").strip()
@@ -3092,6 +3101,17 @@ def _rerun_check(
     }
     if missing_metrics:
         rerun["comparison_status"] = "missing_metrics"
+    if capture.device_execution:
+        output = result.output or {}
+        rerun["job_id"] = output.get("job_id")
+        comparison = output.get("output_comparison")
+        if comparison is None or comparison.get("consistent") is not True:
+            rerun["consistent"] = False
+            rerun["comparison_status"] = "output_mismatch" if comparison else "outputs_unverified"
+            names = [row["path"] for row in (comparison or {}).get("differences", [])]
+            rerun["reason"] = ("复算文件与首次执行不一致：" + "、".join(names)) if names else "缺少声明文件的复算核验"
+        if comparison is not None:
+            rerun["output_comparison"] = comparison
     if ignored:
         # 不参与比对的耗时类差异：单列进复跑材料，审稿人看得到忽略了什么
         rerun["ignored"] = ignored
@@ -3119,6 +3139,13 @@ def _spawn_reviewer(
     budgets: RunBudget = (
         governor.subagent_slice() if governor is not None else RunBudget()
     )
+    if journal := services.extras.get("device_reviewer_journal"):
+        # A partially completed review already spent some of this slice. Replay
+        # the original per-review limits; new calls still go through the live governor.
+        saved = journal.value("review_budget", round_no, lambda: {
+            key: (None if value == math.inf else value) for key, value in asdict(budgets).items()
+        })
+        budgets = RunBudget(**{key: math.inf if value is None else value for key, value in saved.items()})
     if budgets.max_llm_calls < 1:
         return None, 0, "剩余预算不足以派发审稿子代理"
     template = registry.get(spec.prompt_id)
@@ -3309,19 +3336,29 @@ def _run_review_loop(
             before_review(capture)
         rerun = _rerun_check(ctx, services, capture, language=spec.language)
         artifact_note = _review_artifact_note(report, capture)
-        verdict, calls, error = _spawn_reviewer(
-            ctx, services, supervisor, registry, spec, capture, final_answer, rerun, rounds, artifact_note
-        )
-        if (verdict is not None and spec.progress_kind == "paper_figure_review"
+        if review_on_device_results := services.extras.get("device_experiment_review"):
+            verdict, calls, error = review_on_device_results(rounds, lambda scoped:
+                _spawn_reviewer(ctx, scoped, supervisor, registry, spec, capture, final_answer,
+                                rerun, rounds, artifact_note))
+        else:
+            verdict, calls, error = _spawn_reviewer(
+                ctx, services, supervisor, registry, spec, capture, final_answer, rerun, rounds, artifact_note
+            )
+        device_check = bool(capture.device_execution) and spec.progress_kind == "experiment_review"
+        if ((device_check or (verdict is not None and spec.progress_kind == "paper_figure_review"))
                 and rerun.get("executed") and not rerun.get("consistent")):
-            # A model's accept must not overrule the deterministic figure check.
+            # A reviewer cannot override a measured discrepancy. Preserve the
+            # evidence even if the reviewer was unavailable.
+            verdict = verdict or {"findings": [], "summary": rerun_material(rerun)}
             verdict = normalize_verdict({
                 **verdict,
-                "findings": [*verdict["findings"], {
-                    "id": "figure_rerun", "severity": "major", "location": "补图复跑核对",
+                "findings": [{
+                    "id": "device_rerun" if device_check else "figure_rerun",
+                    "severity": "major", "location": "设备复算核对" if device_check else "补图复跑核对",
                     "issue": rerun_material(rerun),
-                    "fix_hint": "根据上述事实修复并重跑完整画图脚本，保留真实来源数据。",
-                }],
+                    "fix_hint": ("核对随机种子、原始数据和导出顺序，修复后重新运行完整实验。"
+                                 if device_check else "根据上述事实修复并重跑完整画图脚本，保留真实来源数据。"),
+                }, *verdict["findings"]],
             })
         review["llm_calls"] += calls
         if verdict is None:
@@ -3810,6 +3847,14 @@ class ExperimentExecutionNode(LlmSkillNode):
         }
 
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        if prepare := services.extras.get("prepare_device_experiment"):
+            services = prepare(ctx, services)
+            result = self._experiment(ctx, services)
+            services.extras["device_experiment_journal"].assert_consumed()
+            return result
+        return self._experiment(ctx, services)
+
+    def _experiment(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
         if services.llm is None:
             return NodeResult.failed("no LLM port configured for this run")
         if services.tools is None:
@@ -3843,6 +3888,15 @@ class ExperimentExecutionNode(LlmSkillNode):
             return NodeResult.failed(f"实验无法读取上传的数据：{detail}",
                                      error_code=ErrorCode.INPUT_INSUFFICIENT.value)
         data_files = _experiment_data_files(ctx, services, files)
+        device_execution = services.extras.get("device_experiment_files")
+        if device_execution:
+            device_execution(data_files)
+            if services.extras.get("device_experiment_requires_cuda"):
+                variables["available_packages"] = "Python 标准库及镜像内的 CUDA 版 PyTorch"
+                variables["hardware_note"] = "本任务要求在隔离容器的单张显卡上执行。使用 PyTorch 将核心计算放到 cuda:0，并检查张量位于 GPU。"
+            else:
+                variables["available_packages"] = "设备上的发行版运行时；仅假设标准库或 R 基础包可用"
+                variables["hardware_note"] = "隔离 Linux 设备，单进程、单线程，使用 CPU"
         variables["data_files"] = (
             "\n".join(f"- {path}" for path in data_files)
             if data_files
@@ -3890,6 +3944,12 @@ class ExperimentExecutionNode(LlmSkillNode):
             waves.append(capture)
             final_answer: dict[str, Any] = {}
             brief = tool_protocol_note(tool_names) + criteria.repair_instructions() + historical_sources
+            if device_execution:
+                brief += (
+                    "\n实验在配对设备上运行。调用执行工具时，在 arguments.inputs 列出本次要读的任务卡表格路径，"
+                    "在 arguments.outputs 列出须回传的相对文件路径，例如 [\"results/metrics.csv\"]。"
+                    "只打印指标时 outputs 可为空列表。每次脚本在独立目录中从输入重新计算。"
+                )
             if run_feedback:
                 brief += "\n\n" + run_feedback
             if brief_suffix:
@@ -3957,6 +4017,8 @@ class ExperimentExecutionNode(LlmSkillNode):
                 on_result_selected=capture.observe,
                 on_reuse=_reuse_note(services, template_id),
             )
+            if capture.device_execution:
+                report["env_fingerprint"] = capture.device_execution["env_fingerprint"]
             return report, capture, final_answer
 
         report, capture, final_answer = sandbox_wave(None, total_runs)
@@ -4034,6 +4096,11 @@ class ExperimentExecutionNode(LlmSkillNode):
         if metrics:
             summary_bits.append("核心指标：" + json.dumps(metrics, ensure_ascii=False))
         adopted_ids = report.get("adopted_artifacts", report.get("produced_artifacts", []))
+        if capture.device_execution and (restore := services.extras.get("restore_device_outputs")):
+            paths = [capture.artifact_paths[ident] for ident in adopted_ids if ident in capture.artifact_paths]
+            restored = restore(capture.device_execution["job_id"], paths)
+            if not restored.ok:
+                return NodeResult.failed("恢复采用的设备实验文件失败：" + str(restored.error or restored.status))
         published_ids = dict.fromkeys([*adopted_ids, report.get("final_code_artifact")])
         names = [_artifact_key(capture.history[ident])[1] for ident in published_ids if ident in capture.history]
         if names:
@@ -4058,6 +4125,8 @@ class ExperimentExecutionNode(LlmSkillNode):
                 "approach_summary": approach,
                 "criterion_baseline": criteria.baseline,
                 "metrics": metrics,
+                **({"device_execution": {k: capture.device_execution[k] for k in ("device_id", "job_id")}}
+                   if capture.device_execution else {}),
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:],
                 "experiment_summary": "\n".join(bit for bit in summary_bits if bit),
                 # 面向用户的进度叙述：执行轨迹的正文段
@@ -4066,6 +4135,8 @@ class ExperimentExecutionNode(LlmSkillNode):
                 "sandbox_report": report,
                 "adopted_output_paths": {ident: capture.artifact_paths[ident] for ident in adopted_ids
                                          if ident in capture.artifact_paths},
+                **({"replay_inputs": services.extras["experiment_inputs"]}
+                   if "experiment_inputs" in services.extras else {}),
                 # 工作区里的最终脚本路径（写入失败为空串，下游据此判断能否复跑）
                 "script_path": script_path,
                 # 实现语言（随方案确认钉死；下游检验 / 补图按它选执行器与模板，ADR-0021）

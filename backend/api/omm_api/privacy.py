@@ -47,6 +47,11 @@ from .orm import (
     DeviceProbeRow,
     PaperEditorDraftRow,
     PaperExportRow,
+    DeviceFirstRunRow,
+    DeviceHarnessInvocationRow,
+    DeviceReplayAttemptRow,
+    DeviceReplayJobRow,
+    ReplayVerificationRow,
     ProjectRow,
     RunNoteRow,
     StageOutputRow,
@@ -157,6 +162,17 @@ def _delete_runs(session: Session, run_ids: list[str], blobs: Optional[LocalCont
     # paper_exports → artifacts（artifact_id/source_artifact_id 引用产物）
     # stage_outputs → step_runs（producer_step_id）与 task_runs
     # run_notes / approval_requests / agent_events / run_domain_events → task_runs
+    # Scheduling/cancellation locks the run before its jobs. Receipts lock the job
+    # before the stage verification and attempt. Match both orders during a purge.
+    replay_jobs = select(DeviceReplayJobRow.id).where(DeviceReplayJobRow.run_id.in_(run_ids))
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            select(TaskRunRow.id)
+            .where(TaskRunRow.id.in_(run_ids))
+            .order_by(TaskRunRow.id)
+            .with_for_update()
+        ).all()
+        session.execute(replay_jobs.order_by(DeviceReplayJobRow.id).with_for_update()).all()
     session.execute(delete(PaperExportRow).where(PaperExportRow.run_id.in_(run_ids)))
     artifact_rows = session.execute(
         select(ArtifactRow.id, ArtifactRow.sha256).where(ArtifactRow.run_id.in_(run_ids))
@@ -165,7 +181,13 @@ def _delete_runs(session: Session, run_ids: list[str], blobs: Optional[LocalCont
     jobs = select(DeviceExperimentRow.id).where(DeviceExperimentRow.run_id.in_(run_ids))
     for dependent in (DeviceOutputChunkRow, DeviceExperimentAttemptRow):
         session.execute(delete(dependent).where(dependent.job_id.in_(jobs)))
+    stage_ids = select(StageOutputRow.id).where(StageOutputRow.run_id.in_(run_ids))
+    session.execute(delete(DeviceReplayAttemptRow).where(DeviceReplayAttemptRow.job_id.in_(replay_jobs)))
+    session.execute(delete(DeviceReplayJobRow).where(DeviceReplayJobRow.run_id.in_(run_ids)))
+    session.execute(delete(ReplayVerificationRow).where(ReplayVerificationRow.stage_output_id.in_(stage_ids)))
     for model in (
+        DeviceHarnessInvocationRow,
+        DeviceFirstRunRow,
         DeviceExperimentRow,
         DeviceProbeRow,
         StageOutputRow,

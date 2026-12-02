@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     runner_enabled: bool = True
     runner_tick_seconds: float = 5.0
     lane_parallelism: PositiveInt = 2
+    # Snapshot this deployment preference when a run is created. Existing runs keep their policy.
+    device_replay_default: bool = False
 
     # SSE 轮询与心跳间隔（秒）。事件表是事实来源，Redis 通知后续批次引入。
     sse_poll_seconds: float = 0.5

@@ -735,6 +735,12 @@
                 "$ref": "#/components/schemas/ExperimentAssignment"
               },
               {
+                "$ref": "#/components/schemas/ReplayAssignment"
+              },
+              {
+                "$ref": "#/components/schemas/FirstRunAssignment"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -2477,6 +2483,50 @@
         "title": "CreateTaskRunInput",
         "type": "object"
       },
+      "CudaCapability": {
+        "additionalProperties": false,
+        "description": "A successful native PyTorch CUDA computation on the selected device.",
+        "properties": {
+          "compute_capability": {
+            "pattern": "^[0-9]{1,2}\\.[0-9]{1,2}$",
+            "title": "Compute Capability",
+            "type": "string"
+          },
+          "cuda_version": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Cuda Version",
+            "type": "string"
+          },
+          "device_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "torch_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Torch Version",
+            "type": "string"
+          },
+          "total_memory_mib": {
+            "maximum": 16777216.0,
+            "minimum": 1.0,
+            "title": "Total Memory Mib",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_name",
+          "compute_capability",
+          "total_memory_mib",
+          "torch_version",
+          "cuda_version"
+        ],
+        "title": "CudaCapability",
+        "type": "object"
+      },
       "DataFigure": {
         "additionalProperties": false,
         "properties": {
@@ -3380,6 +3430,21 @@
             "title": "Device Id",
             "type": "string"
           },
+          "experiment_default": {
+            "default": false,
+            "title": "Experiment Default",
+            "type": "boolean"
+          },
+          "first_run_probe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirstRunObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last_seen_at": {
             "anyOf": [
               {
@@ -3730,6 +3795,16 @@
             "maxLength": 64,
             "title": "Architecture",
             "type": "string"
+          },
+          "cuda": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CudaCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "languages": {
             "maxProperties": 16,
@@ -4126,6 +4201,481 @@
         "title": "Failure",
         "type": "object"
       },
+      "FirstFailure": {
+        "properties": {
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "default": "failed",
+            "enum": [
+              "failed",
+              "unsupported",
+              "runtime_lost"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "message"
+        ],
+        "title": "FirstFailure",
+        "type": "object"
+      },
+      "FirstRunArtifacts": {
+        "additionalProperties": false,
+        "properties": {
+          "code_artifact_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Code Artifact Id",
+            "type": "string"
+          },
+          "cpu_seconds": {
+            "anyOf": [
+              {
+                "maximum": 3600.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Seconds"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/FirstRunInput"
+            },
+            "maxItems": 16,
+            "title": "Inputs",
+            "type": "array"
+          },
+          "memory_mib": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Mib"
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Outputs",
+            "type": "array"
+          },
+          "timeout_seconds": {
+            "default": 60,
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code_artifact_id",
+          "outputs"
+        ],
+        "title": "FirstRunArtifacts",
+        "type": "object"
+      },
+      "FirstRunAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "code_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Code Sha256",
+            "type": "string"
+          },
+          "cuda_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IsolatedCudaTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "isolation": {
+            "enum": [
+              "linux-bubblewrap-v1",
+              "linux-podman-cdi-v1"
+            ],
+            "title": "Isolation",
+            "type": "string"
+          },
+          "kind": {
+            "const": "first_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "return_runtime": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Runtime"
+          },
+          "run_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "task_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Task Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "lease",
+          "run_id",
+          "language",
+          "code_sha256",
+          "task_sha256",
+          "isolation"
+        ],
+        "title": "FirstRunAssignment",
+        "type": "object"
+      },
+      "FirstRunInput": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "path": {
+            "pattern": "^data/",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "path"
+        ],
+        "title": "FirstRunInput",
+        "type": "object"
+      },
+      "FirstRunObservation": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "harness_first_runs": {
+            "default": false,
+            "title": "Harness First Runs",
+            "type": "boolean"
+          },
+          "isolated_cuda_first_runs": {
+            "default": false,
+            "title": "Isolated Cuda First Runs",
+            "type": "boolean"
+          },
+          "isolated_cuda_preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IsolatedCudaCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_runtimes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProfileRuntime"
+            },
+            "propertyNames": {
+              "enum": [
+                "python",
+                "r"
+              ]
+            },
+            "title": "Isolated Runtimes",
+            "type": "object"
+          },
+          "isolation": {
+            "anyOf": [
+              {
+                "const": "linux-bubblewrap-v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isolation"
+          },
+          "observed_at": {
+            "title": "Observed At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "observed_at",
+          "fresh"
+        ],
+        "title": "FirstRunObservation",
+        "type": "object"
+      },
+      "FirstRunProbeFlag": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "FirstRunProbeFlag",
+        "type": "object"
+      },
+      "FirstRunReadiness": {
+        "properties": {
+          "code": {
+            "enum": [
+              "unreported",
+              "offline",
+              "probe_stale",
+              "platform_unsupported",
+              "isolation_disabled",
+              "policy_unavailable",
+              "harness_unsupported",
+              "language_unavailable",
+              "cuda_unavailable",
+              "runtime_recheck",
+              "ready",
+              "revoked",
+              "leased",
+              "finished"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry At"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "observed_at",
+          "last_seen_at"
+        ],
+        "title": "FirstRunReadiness",
+        "type": "object"
+      },
+      "FirstRunView": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "code_sha256": {
+            "title": "Code Sha256",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failed",
+                  "unsupported",
+                  "expired",
+                  "runtime_lost"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirstRunReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires_cuda": {
+            "default": false,
+            "title": "Requires Cuda",
+            "type": "boolean"
+          },
+          "result_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Sha256"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "leased",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_sha256": {
+            "title": "Task Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "device_id",
+          "language",
+          "task_sha256",
+          "code_sha256",
+          "status",
+          "attempts",
+          "error",
+          "failure_reason",
+          "result_sha256"
+        ],
+        "title": "FirstRunView",
+        "type": "object"
+      },
       "Format": {
         "description": "pdf = 排队编译；tex = 只落源产物并立即 READY。",
         "enum": [
@@ -4234,6 +4784,67 @@
           "size_bytes"
         ],
         "title": "InputVerified",
+        "type": "object"
+      },
+      "IsolatedCudaCheck": {
+        "additionalProperties": false,
+        "description": "Device-clock time and result of the fixed Podman/CDI test, independent of task routing.",
+        "properties": {
+          "checked_at": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Checked At",
+            "type": "integer"
+          },
+          "cuda": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CudaCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device": {
+            "pattern": "^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
+            "title": "Device",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Image",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "device",
+          "checked_at",
+          "cuda"
+        ],
+        "title": "IsolatedCudaCheck",
+        "type": "object"
+      },
+      "IsolatedCudaTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "pattern": "^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
+            "title": "Device",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Image",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "device"
+        ],
+        "title": "IsolatedCudaTarget",
         "type": "object"
       },
       "Kind1": {
@@ -4550,6 +5161,38 @@
           "outputs"
         ],
         "title": "ManifestReceipt",
+        "type": "object"
+      },
+      "MatchedReplayFile": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "maximum": 8388608.0,
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "size_bytes",
+          "artifact_id"
+        ],
+        "title": "MatchedReplayFile",
         "type": "object"
       },
       "Mode": {
@@ -5720,13 +6363,86 @@
             "title": "Execution Events",
             "type": "boolean"
           },
+          "first_run_isolation": {
+            "anyOf": [
+              {
+                "const": "linux-bubblewrap-v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Run Isolation"
+          },
+          "first_run_probe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirstRunProbeFlag"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "harness_first_runs": {
+            "default": false,
+            "title": "Harness First Runs",
+            "type": "boolean"
+          },
+          "isolated_cuda_first_runs": {
+            "default": false,
+            "title": "Isolated Cuda First Runs",
+            "type": "boolean"
+          },
+          "isolated_cuda_preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IsolatedCudaCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_runtimes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProfileRuntime"
+            },
+            "propertyNames": {
+              "enum": [
+                "python",
+                "r"
+              ]
+            },
+            "title": "Isolated Runtimes",
+            "type": "object"
+          },
           "multi_output": {
             "default": false,
             "title": "Multi Output",
             "type": "boolean"
           },
+          "native_cuda": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CudaCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "profile": {
             "$ref": "#/components/schemas/ExecutorProfile"
+          },
+          "replay_programs": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayProgram"
+            },
+            "maxItems": 64,
+            "title": "Replay Programs",
+            "type": "array"
           },
           "wait_seconds": {
             "default": 20,
@@ -6536,6 +7252,461 @@
         "title": "RegressionSpec",
         "type": "object"
       },
+      "ReplayAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "code_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Code Sha256",
+            "type": "string"
+          },
+          "cuda_evidence": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cuda Evidence"
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "replay",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lane_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Id"
+          },
+          "language": {
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "requires_cuda": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Cuda"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage_output_id": {
+            "title": "Stage Output Id",
+            "type": "string"
+          },
+          "stage_version": {
+            "minimum": 1.0,
+            "title": "Stage Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "language",
+          "code_sha256",
+          "kind",
+          "id",
+          "lease",
+          "run_id",
+          "stage_output_id",
+          "stage_version",
+          "lane_id"
+        ],
+        "title": "ReplayAssignment",
+        "type": "object"
+      },
+      "ReplayAttemptView": {
+        "properties": {
+          "claimed_at": {
+            "title": "Claimed At",
+            "type": "integer"
+          },
+          "delivery": {
+            "title": "Delivery",
+            "type": "integer"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "profile_sha256": {
+            "title": "Profile Sha256",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "leased",
+              "expired",
+              "revoked",
+              "failed",
+              "unsupported",
+              "withdrawn",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "delivery",
+          "device_id",
+          "profile_sha256",
+          "status",
+          "claimed_at",
+          "ended_at",
+          "error"
+        ],
+        "title": "ReplayAttemptView",
+        "type": "object"
+      },
+      "ReplayFailure": {
+        "properties": {
+          "lease": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Lease",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "default": "failed",
+            "enum": [
+              "failed",
+              "unsupported",
+              "withdrawn"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "message"
+        ],
+        "title": "ReplayFailure",
+        "type": "object"
+      },
+      "ReplayJobView": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "code_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Sha256"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lane_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Id"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "requires_cuda": {
+            "default": false,
+            "title": "Requires Cuda",
+            "type": "boolean"
+          },
+          "result_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Sha256"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage_output_id": {
+            "title": "Stage Output Id",
+            "type": "string"
+          },
+          "stage_version": {
+            "title": "Stage Version",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "leased",
+              "completed",
+              "failed",
+              "cancelled",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "stage_output_id",
+          "stage_version",
+          "lane_id",
+          "device_id",
+          "status",
+          "attempts",
+          "language",
+          "code_sha256",
+          "result_sha256",
+          "error"
+        ],
+        "title": "ReplayJobView",
+        "type": "object"
+      },
+      "ReplayProgram": {
+        "additionalProperties": false,
+        "properties": {
+          "code_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Code Sha256",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "language",
+          "code_sha256"
+        ],
+        "title": "ReplayProgram",
+        "type": "object"
+      },
+      "ReplayVerification": {
+        "properties": {
+          "adopted_output_count": {
+            "minimum": 1.0,
+            "title": "Adopted Output Count",
+            "type": "integer"
+          },
+          "code_artifact_id": {
+            "title": "Code Artifact Id",
+            "type": "string"
+          },
+          "coverage": {
+            "enum": [
+              "all_adopted_outputs",
+              "selected_adopted_outputs"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "device_reported_environment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScriptEnvironment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device_reported_runtime": {
+            "title": "Device Reported Runtime",
+            "type": "string"
+          },
+          "device_reported_system": {
+            "title": "Device Reported System",
+            "type": "string"
+          },
+          "lane_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Id"
+          },
+          "language": {
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "matched_outputs": {
+            "items": {
+              "$ref": "#/components/schemas/MatchedReplayFile"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Matched Outputs",
+            "type": "array"
+          },
+          "result_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Result Sha256",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage_output_id": {
+            "title": "Stage Output Id",
+            "type": "string"
+          },
+          "stage_version": {
+            "minimum": 1.0,
+            "title": "Stage Version",
+            "type": "integer"
+          },
+          "task_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Task Sha256",
+            "type": "string"
+          },
+          "verified_at": {
+            "format": "date-time",
+            "title": "Verified At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "stage_output_id",
+          "stage_version",
+          "lane_id",
+          "code_artifact_id",
+          "task_sha256",
+          "result_sha256",
+          "verified_at",
+          "coverage",
+          "adopted_output_count",
+          "matched_outputs",
+          "language",
+          "device_reported_runtime",
+          "device_reported_system",
+          "device_reported_environment"
+        ],
+        "title": "ReplayVerification",
+        "type": "object"
+      },
       "Resolution": {
         "additionalProperties": false,
         "properties": {
@@ -6584,6 +7755,36 @@
         ],
         "title": "Result",
         "type": "string"
+      },
+      "RetryFirst": {
+        "properties": {
+          "expected_attempts": {
+            "maximum": 2147483644.0,
+            "minimum": 1.0,
+            "title": "Expected Attempts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_attempts"
+        ],
+        "title": "RetryFirst",
+        "type": "object"
+      },
+      "RetryReplay": {
+        "properties": {
+          "expected_attempts": {
+            "maximum": 2147483644.0,
+            "minimum": 1.0,
+            "title": "Expected Attempts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_attempts"
+        ],
+        "title": "RetryReplay",
+        "type": "object"
       },
       "ReviewFinding": {
         "additionalProperties": false,
@@ -7374,6 +8575,51 @@
           "deps_hash"
         ],
         "title": "RuntimeInfo",
+        "type": "object"
+      },
+      "ScriptEnvironment": {
+        "additionalProperties": false,
+        "description": "Inventory reported by the interpreter used for this execution.",
+        "properties": {
+          "architecture": {
+            "maxLength": 64,
+            "title": "Architecture",
+            "type": "string"
+          },
+          "cuda": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CudaCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "package_versions": {
+            "anyOf": [
+              {
+                "maxProperties": 32,
+                "patternProperties": {
+                  "^[a-zA-Z0-9_.-]{1,64}$": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Versions"
+          }
+        },
+        "required": [
+          "architecture"
+        ],
+        "title": "ScriptEnvironment",
         "type": "object"
       },
       "SendEmailCodeRequest": {
@@ -11755,6 +13001,240 @@
         ]
       }
     },
+    "/api/v1/device-first-runs/{job_id}/fail": {
+      "post": {
+        "operationId": "fail_api_v1_device_first_runs__job_id__fail_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstFailure"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Fail",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-first-runs/{job_id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_device_first_runs__job_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Heartbeat",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-first-runs/{job_id}/package": {
+      "post": {
+        "operationId": "package_api_v1_device_first_runs__job_id__package_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              },
+              "X-Task-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Package",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-first-runs/{job_id}/result": {
+      "post": {
+        "operationId": "submit_api_v1_device_first_runs__job_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-First-Run-Lease",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "X-First-Run-Lease",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/zip": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Submit",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
     "/api/v1/device-probes/claim": {
       "post": {
         "operationId": "claim_api_v1_device_probes_claim_post",
@@ -11876,6 +13356,226 @@
           }
         ],
         "summary": "Finish",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-replays/{job_id}/fail": {
+      "post": {
+        "operationId": "fail_api_v1_device_replays__job_id__fail_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayFailure"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Fail",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-replays/{job_id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_device_replays__job_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Heartbeat",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-replays/{job_id}/package": {
+      "post": {
+        "operationId": "download_api_v1_device_replays__job_id__package_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Download",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/device-replays/{job_id}/result": {
+      "post": {
+        "operationId": "submit_api_v1_device_replays__job_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Replay-Lease",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "X-Replay-Lease",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/zip": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ExecutorDevice": []
+          }
+        ],
+        "summary": "Submit",
         "tags": [
           "device-execution"
         ]
@@ -12088,6 +13788,74 @@
           }
         },
         "summary": "Revoke Device",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/executor-devices/{device_id}/experiment-default": {
+      "delete": {
+        "operationId": "clear_default_device_api_v1_executor_devices__device_id__experiment_default_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clear Default Device",
+        "tags": [
+          "device-execution"
+        ]
+      },
+      "put": {
+        "operationId": "set_default_device_api_v1_executor_devices__device_id__experiment_default_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Default Device",
         "tags": [
           "device-execution"
         ]
@@ -13437,6 +15205,424 @@
         ]
       }
     },
+    "/api/v1/task-runs/{run_id}/device-first-runs": {
+      "get": {
+        "operationId": "list_jobs_api_v1_task_runs__run_id__device_first_runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FirstRunView"
+                  },
+                  "title": "Response List Jobs Api V1 Task Runs  Run Id  Device First Runs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Jobs",
+        "tags": [
+          "device-execution"
+        ]
+      },
+      "post": {
+        "operationId": "enqueue_api_v1_task_runs__run_id__device_first_runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/zip": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-first-runs/from-artifacts": {
+      "post": {
+        "operationId": "enqueue_artifacts_api_v1_task_runs__run_id__device_first_runs_from_artifacts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstRunArtifacts"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue Artifacts",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}": {
+      "get": {
+        "operationId": "job_status_api_v1_task_runs__run_id__device_first_runs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Job Status",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_task_runs__run_id__device_first_runs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}/result": {
+      "get": {
+        "operationId": "result_api_v1_task_runs__run_id__device_first_runs__job_id__result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Result-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Result",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}/retry": {
+      "post": {
+        "operationId": "retry_api_v1_task_runs__run_id__device_first_runs__job_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryFirst"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
     "/api/v1/task-runs/{run_id}/device-probes/{device_id}": {
       "get": {
         "operationId": "read_probe_api_v1_task_runs__run_id__device_probes__device_id__get",
@@ -13844,6 +16030,656 @@
           }
         },
         "summary": "Get Stage Outputs",
+        "tags": [
+          "stage-outputs"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-jobs": {
+      "get": {
+        "operationId": "list_jobs_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lane_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lane Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReplayJobView"
+                  },
+                  "title": "Response List Jobs Api V1 Task Runs  Run Id  Stage Outputs Experimenting Replay Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Jobs",
+        "tags": [
+          "device-execution"
+        ]
+      },
+      "post": {
+        "description": "Schedule an existing version once, preserving each lane's previous result or lease.",
+        "operationId": "schedule_version_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_jobs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lane_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lane Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReplayJobView"
+                  },
+                  "title": "Response Schedule Version Api V1 Task Runs  Run Id  Stage Outputs Experimenting Replay Jobs Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Schedule Version",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-jobs/{job_id}/attempts": {
+      "get": {
+        "operationId": "attempts_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_jobs__job_id__attempts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReplayAttemptView"
+                  },
+                  "title": "Response Attempts Api V1 Task Runs  Run Id  Stage Outputs Experimenting Replay Jobs  Job Id  Attempts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Attempts",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_job_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayJobView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Job",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-jobs/{job_id}/retry": {
+      "post": {
+        "operationId": "retry_job_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_jobs__job_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryReplay"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayJobView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry Job",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-package": {
+      "get": {
+        "operationId": "download_experiment_replay_package_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_package_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lane_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lane Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expect",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maxLength": 240,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 16,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "选定实验版本的离线复算任务包",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务或实验版本不存在"
+          },
+          "409": {
+            "description": "实验资料不具备导出条件"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Experiment Replay Package",
+        "tags": [
+          "stage-outputs"
+        ]
+      }
+    },
+    "/api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-verifications": {
+      "get": {
+        "description": "按核对时间从新到旧读取历史记录，可限定实验版本和子问题。",
+        "operationId": "list_replay_verifications_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_verifications_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lane_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lane Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReplayVerification"
+                  },
+                  "title": "Response List Replay Verifications Api V1 Task Runs  Run Id  Stage Outputs Experimenting Replay Verifications Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Replay Verifications",
+        "tags": [
+          "stage-outputs"
+        ]
+      },
+      "post": {
+        "description": "核对结果包与该版本采用的产物，保存逐文件摘要。重复提交同一包返回首次记录。",
+        "operationId": "verify_experiment_replay_api_v1_task_runs__run_id__stage_outputs_EXPERIMENTING_replay_verifications_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/zip": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayVerification"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任务或实验版本不存在"
+          },
+          "409": {
+            "description": "阶段缺少可核对的材料"
+          },
+          "413": {
+            "description": "结果包超过 34 MiB"
+          },
+          "415": {
+            "description": "需要 application/zip"
+          },
+          "422": {
+            "description": "结果文件或任务清单不匹配"
+          }
+        },
+        "summary": "Verify Experiment Replay",
         "tags": [
           "stage-outputs"
         ]
