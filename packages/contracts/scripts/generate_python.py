@@ -59,6 +59,8 @@ def generate_all(target: Path) -> None:
             input_file_type=InputFileType.JsonSchema,
             output=target / f"{snake(key)}.py",
             output_model_type=DataModelType.PydanticV2BaseModel,
+            base_class_map={"DeliveryManifest": "omm_contracts.delivery_wire.DeliveryManifestWire"}
+            if key == "delivery-manifest" else None,
             target_python_version=PythonVersion.PY_310,
             disable_timestamp=True,
             use_union_operator=True,

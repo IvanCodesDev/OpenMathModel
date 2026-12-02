@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -133,6 +134,70 @@ def audit_detail_problems(
     return errors
 
 
+def match_device_results(manifest: dict, paths: list[Path]) -> list[dict]:
+    """Bind the supplied original result archives to every adopted experiment in this delivery."""
+    executions = manifest.get("device_executions") or []
+    by_hash = {item["result_sha256"]: item for item in executions}
+    if (
+        len(by_hash) != len(executions)
+        or len({item["job_id"] for item in executions}) != len(executions)
+        or len({item["lane_id"] for item in executions}) != len(executions)
+    ):
+        raise ValueError("duplicate adopted device result or job in delivery manifest")
+    matched = []
+    for path in paths:
+        # Take one bounded snapshot for both hash and receipt checks. Device results have
+        # a 32 MiB output budget and 2 MiB for their envelope.
+        limit = 34 * 1024 * 1024
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError(f"device result exceeds archive size limit: {path.name}")
+        digest = hashlib.sha256(raw).hexdigest()
+        item = by_hash.pop(digest, None)
+        if item is None:
+            raise ValueError(f"unexpected or duplicate device result: {path.name}")
+        with ZipFile(io.BytesIO(raw)) as archive:
+            if archive.namelist().count("receipt.json") != 1:
+                raise ValueError(f"expected exactly one device receipt: {path.name}")
+            with archive.open("receipt.json") as stream:
+                data = stream.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                raise ValueError(f"device receipt exceeds size limit: {path.name}")
+            receipt = json.loads(data)
+        expected_job = {
+            "run_id": manifest["run_id"],
+            "job_id": item["job_id"],
+            "isolation": item["isolation"],
+        }
+        if (
+            receipt.get("first_execution") != expected_job
+            or receipt.get("task_sha256") != item["task_sha256"]
+        ):
+            raise ValueError(f"device receipt differs from the adopted job or task: {path.name}")
+        env = receipt["environment"]
+        cuda = env.get("cuda")
+        if cuda is not None:
+            resources = receipt["process_resources"]
+            cuda = {**cuda, "device": resources["device"], "image": resources["image"]}
+        observed = {
+            "runtime": receipt["task"]["language"],
+            "runtime_version": receipt["runtime_version"],
+            "architecture": env["architecture"],
+            "package_versions": env["package_versions"],
+            "cuda": cuda,
+        }
+        if any(item[key] != value for key, value in observed.items()):
+            raise ValueError(f"device environment differs from delivery manifest: {path.name}")
+        matched.append(
+            {"job_id": item["job_id"], "lane_id": item["lane_id"], "result_sha256": digest}
+        )
+    if by_hash:
+        missing = ", ".join(sorted(item["job_id"] for item in by_hash.values()))
+        raise ValueError(f"missing adopted device results: {missing}")
+    return matched
+
+
 def verify(
     path: Path,
     *,
@@ -140,6 +205,7 @@ def verify(
     require_clean_audit: bool = False,
     require_audit_details: bool = False,
     audit_report: Path | None = None,
+    device_results: list[Path] | None = None,
 ) -> dict:
     problems: list[str] = []
     verified = 0
@@ -262,6 +328,14 @@ def verify(
             problems.extend(detail_errors)
         if require_audit_details and not reports:
             problems.append("audit details are required but missing")
+    matched_results = []
+    if device_results:
+        try:
+            matched_results = match_device_results(manifest, device_results)
+        except (
+            OSError, ValueError, KeyError, TypeError, AttributeError, BadZipFile, RuntimeError,
+        ) as exc:
+            problems.append(f"device evidence: {exc}")
     with path.open("rb") as stream:
         package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
     return {
@@ -272,6 +346,7 @@ def verify(
         "verified_files": verified,
         "audit": audit,
         "audit_details": detail_results,
+        **({"matched_device_results": matched_results} if device_results else {}),
         "requirements": {
             "confirmed": require_confirmed,
             "clean_audit": require_clean_audit,
@@ -291,6 +366,10 @@ def main() -> int:
     parser.add_argument("--require-confirmed", action="store_true")
     parser.add_argument("--require-audit-details", action="store_true")
     parser.add_argument(
+        "--device-result", type=Path, action="append", metavar="RESULT.ZIP",
+        help="Match an original device result to this delivery. Supply once for each adopted job.",
+    )
+    parser.add_argument(
         "--audit-report",
         type=Path,
         help="Check a separate audit report against the packaged manuscript.",
@@ -308,6 +387,7 @@ def main() -> int:
             require_clean_audit=args.require_clean_audit,
             require_audit_details=args.require_audit_details,
             audit_report=args.audit_report,
+            device_results=args.device_result,
         )
     except (
         OSError,

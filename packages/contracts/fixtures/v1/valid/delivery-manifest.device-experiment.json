@@ -1,0 +1,28 @@
+{
+  "run_id": "run_1a2b3c4d5e6f708192a3b4c5d6e7f809",
+  "problem_title": "设备实验",
+  "artifacts": [],
+  "key_metrics": {
+    "total": 42
+  },
+  "validation_verdict": null,
+  "paper_citation": null,
+  "device_executions": [
+    {
+      "lane_id": "q1",
+      "device_id": "dev_fixture",
+      "job_id": "first_fixture",
+      "runtime": "python",
+      "runtime_version": "3.12.4",
+      "architecture": "x86_64",
+      "isolation": "linux-bubblewrap-v1",
+      "package_versions": {
+        "numpy": "2.0.0"
+      },
+      "task_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cuda": null
+    }
+  ],
+  "updated_at": "2026-12-02T04:00:00Z"
+}

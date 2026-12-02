@@ -6,7 +6,56 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
+from omm_contracts.delivery_wire import DeliveryManifestWire
 from pydantic import BaseModel, ConfigDict, Field, RootModel, conint, constr
+
+
+class MeasuredCuda(BaseModel):
+    """
+    固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    image: constr(pattern=r"^sha256:[0-9a-f]{64}$")
+    device: constr(
+        pattern=r"^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"
+    )
+    device_name: constr(min_length=1, max_length=128)
+    compute_capability: constr(pattern=r"^[0-9]{1,2}\.[0-9]{1,2}$")
+    total_memory_mib: conint(ge=1, le=16777216)
+    torch_version: constr(min_length=1, max_length=64)
+    cuda_version: constr(min_length=1, max_length=32)
+
+
+class Runtime(Enum):
+    python = "python"
+    r = "r"
+
+
+class Isolation(Enum):
+    linux_bubblewrap_v1 = "linux-bubblewrap-v1"
+    linux_podman_cdi_v1 = "linux-podman-cdi-v1"
+
+
+class DeliveredDeviceExecution(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    lane_id: str | None
+    device_id: constr(min_length=1, max_length=64)
+    job_id: constr(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    runtime: Runtime
+    runtime_version: constr(min_length=1)
+    architecture: constr(max_length=64)
+    isolation: Isolation
+    package_versions: dict[
+        constr(pattern=r"^[a-zA-Z0-9_.-]{1,64}$"), constr(min_length=1, max_length=128)
+    ] = Field(..., max_length=32)
+    task_sha256: constr(pattern=r"^[0-9a-f]{64}$")
+    result_sha256: constr(pattern=r"^[0-9a-f]{64}$")
+    cuda: MeasuredCuda | None
 
 
 class RunId(RootModel[constr(pattern=r"^run_[0-9a-f]{32}$")]):
@@ -173,7 +222,7 @@ class DeliveryRecord(BaseModel):
     files_hashed: conint(ge=0) = Field(..., description="其中带登记哈希的产物数。")
 
 
-class DeliveryManifest(BaseModel):
+class DeliveryManifest(DeliveryManifestWire):
     """
     最终成果页正文投影：本次运行的成果交付清单。数据源是 artifacts 表（run 产出的产物列表）与各阶段最新成功输出（题目标题、实验关键指标、检验结论、论文引用）。运行尚无任何可交付内容时整体为 null，由 stage-outputs 端点表达。
     """
@@ -204,5 +253,9 @@ class DeliveryManifest(BaseModel):
     delivery: DeliveryRecord | None = Field(
         None,
         description="交付记录（H5 DeliveryManifest 真实化）：G4 定稿闸门的交付状态 + 终稿审计计数 + 确定性一致性检查（论文产物哈希可读、审计 0 发现、已插入图件有产物、实验指标出现在论文里、检验结论在场）+ 文件计数；只有真实论文草稿在场时才有，否则（模拟链、未到论文阶段）为 null。可选字段：旧消费者可忽略。",
+    )
+    device_executions: list[DeliveredDeviceExecution] | None = Field(
+        None,
+        description="当前实验阶段各子问题最终采用的设备作业。历史报告及服务端实验可缺省。",
     )
     updated_at: Timestamp

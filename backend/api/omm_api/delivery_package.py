@@ -287,6 +287,19 @@ def _verification_report(
     if not rows:
         lines.append("| — | — | — | — | 成果清单为空 / Manifest has no artifacts |")
 
+    if manifest.device_executions:
+        lines.extend([
+            "", "## 采用的设备实验 / Adopted device experiments", "",
+            "| 子问题 / Lane | 作业 / Job | 运行时 / Runtime | 结果包 / Result ZIP SHA-256 |",
+            "|---|---|---|---|",
+        ])
+        for item in manifest.device_executions:
+            runtime = f"{_enum_value(item.runtime)} {item.runtime_version}"
+            lines.append(
+                f"| {_md_cell(item.lane_id)} | {_md_cell(item.job_id)} | "
+                f"{_md_cell(runtime)} | {_md_cell(item.result_sha256)} |"
+            )
+
     if delivery is not None:
         lines.extend(["", "## 一致性检查 / Consistency checks", ""])
         if delivery.checks:

@@ -2874,6 +2874,96 @@
         "title": "DecisionType",
         "type": "string"
       },
+      "DeliveredDeviceExecution": {
+        "additionalProperties": false,
+        "properties": {
+          "architecture": {
+            "maxLength": 64,
+            "title": "Architecture",
+            "type": "string"
+          },
+          "cuda": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredCuda"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "isolation": {
+            "$ref": "#/components/schemas/Isolation"
+          },
+          "job_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "lane_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Id"
+          },
+          "package_versions": {
+            "maxProperties": 32,
+            "patternProperties": {
+              "^[a-zA-Z0-9_.-]{1,64}$": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "title": "Package Versions",
+            "type": "object"
+          },
+          "result_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Result Sha256",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "runtime_version": {
+            "minLength": 1,
+            "title": "Runtime Version",
+            "type": "string"
+          },
+          "task_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Task Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lane_id",
+          "device_id",
+          "job_id",
+          "runtime",
+          "runtime_version",
+          "architecture",
+          "isolation",
+          "package_versions",
+          "task_sha256",
+          "result_sha256",
+          "cuda"
+        ],
+        "title": "DeliveredDeviceExecution",
+        "type": "object"
+      },
       "DeliveryAudit": {
         "additionalProperties": false,
         "properties": {
@@ -2981,6 +3071,21 @@
               }
             ],
             "description": "交付记录（H5 DeliveryManifest 真实化）：G4 定稿闸门的交付状态 + 终稿审计计数 + 确定性一致性检查（论文产物哈希可读、审计 0 发现、已插入图件有产物、实验指标出现在论文里、检验结论在场）+ 文件计数；只有真实论文草稿在场时才有，否则（模拟链、未到论文阶段）为 null。可选字段：旧消费者可忽略。"
+          },
+          "device_executions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DeliveredDeviceExecution"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "当前实验阶段各子问题最终采用的设备作业。历史报告及服务端实验可缺省。",
+            "title": "Device Executions"
           },
           "key_metrics": {
             "anyOf": [
@@ -4942,6 +5047,14 @@
         "title": "IsolatedCudaTarget",
         "type": "object"
       },
+      "Isolation": {
+        "enum": [
+          "linux-bubblewrap-v1",
+          "linux-podman-cdi-v1"
+        ],
+        "title": "Isolation",
+        "type": "string"
+      },
       "Kind1": {
         "enum": [
           "dataset",
@@ -5288,6 +5401,62 @@
           "artifact_id"
         ],
         "title": "MatchedReplayFile",
+        "type": "object"
+      },
+      "MeasuredCuda": {
+        "additionalProperties": false,
+        "description": "固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。",
+        "properties": {
+          "compute_capability": {
+            "pattern": "^[0-9]{1,2}\\.[0-9]{1,2}$",
+            "title": "Compute Capability",
+            "type": "string"
+          },
+          "cuda_version": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Cuda Version",
+            "type": "string"
+          },
+          "device": {
+            "pattern": "^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
+            "title": "Device",
+            "type": "string"
+          },
+          "device_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Image",
+            "type": "string"
+          },
+          "torch_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Torch Version",
+            "type": "string"
+          },
+          "total_memory_mib": {
+            "maximum": 16777216.0,
+            "minimum": 1.0,
+            "title": "Total Memory Mib",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "image",
+          "device",
+          "device_name",
+          "compute_capability",
+          "total_memory_mib",
+          "torch_version",
+          "cuda_version"
+        ],
+        "title": "MeasuredCuda",
         "type": "object"
       },
       "Mode": {
@@ -8691,6 +8860,14 @@
           "CANCELLED"
         ],
         "title": "RunStatus",
+        "type": "string"
+      },
+      "Runtime": {
+        "enum": [
+          "python",
+          "r"
+        ],
+        "title": "Runtime",
         "type": "string"
       },
       "RuntimeInfo": {

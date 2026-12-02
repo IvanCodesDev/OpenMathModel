@@ -40,6 +40,11 @@
       ],
       "description": "交付记录（H5 DeliveryManifest 真实化）：G4 定稿闸门的交付状态 + 终稿审计计数 + 确定性一致性检查（论文产物哈希可读、审计 0 发现、已插入图件有产物、实验指标出现在论文里、检验结论在场）+ 文件计数；只有真实论文草稿在场时才有，否则（模拟链、未到论文阶段）为 null。可选字段：旧消费者可忽略。"
     },
+    "device_executions": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/delivered_device_execution" },
+      "description": "当前实验阶段各子问题最终采用的设备作业。历史报告及服务端实验可缺省。"
+    },
     "updated_at": { "$ref": "#/$defs/timestamp" }
   },
   "required": [
@@ -53,6 +58,46 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "measured_cuda": {
+      "type": "object",
+      "description": "固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。",
+      "properties": {
+        "image": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "device": { "type": "string", "pattern": "^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$" },
+        "device_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "compute_capability": { "type": "string", "pattern": "^[0-9]{1,2}\\.[0-9]{1,2}$" },
+        "total_memory_mib": { "type": "integer", "minimum": 1, "maximum": 16777216 },
+        "torch_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "cuda_version": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["image", "device", "device_name", "compute_capability", "total_memory_mib", "torch_version", "cuda_version"],
+      "additionalProperties": false
+    },
+    "delivered_device_execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lane_id": { "type": ["string", "null"] },
+        "device_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "job_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "runtime": { "type": "string", "enum": ["python", "r"] },
+        "runtime_version": { "type": "string", "minLength": 1 },
+        "architecture": { "type": "string", "maxLength": 64 },
+        "isolation": { "type": "string", "enum": ["linux-bubblewrap-v1", "linux-podman-cdi-v1"] },
+        "package_versions": {
+          "type": "object", "maxProperties": 32,
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_.-]{1,64}$" },
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "task_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "result_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "cuda": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/measured_cuda" }] }
+      },
+      "required": ["lane_id", "device_id", "job_id", "runtime", "runtime_version", "architecture", "isolation", "package_versions", "task_sha256", "result_sha256", "cuda"],
+      "if": { "properties": { "isolation": { "const": "linux-bubblewrap-v1" } } },
+      "then": { "properties": { "cuda": { "type": "null" } } },
+      "else": { "properties": { "cuda": { "type": "object" } } }
+    },
     "run_id": { "type": "string", "pattern": "^run_[0-9a-f]{32}$" },
     "timestamp": {
       "type": "string",

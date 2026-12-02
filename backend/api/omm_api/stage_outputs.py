@@ -39,6 +39,7 @@ from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
 from .device_experiment_store import withdrawn_output_ids
 from .evidence_recovery import validation_snapshot
+from .stage_evidence import adopted_device_fingerprint
 from .orm import (
     ApprovalRequestRow,
     ArtifactRow,
@@ -1480,6 +1481,26 @@ def _manuscript_id(
     return candidates[0].id if len(candidates) == 1 else None
 
 
+def _delivered_device_executions(experiment: StageState | None) -> list[dict[str, Any]]:
+    if experiment is None:
+        return []
+    branches = experiment.outputs.get("lane_outputs")
+    parts = sorted(branches.items()) if isinstance(branches, dict) else [(None, experiment.outputs)]
+    executions = []
+    for lane, body in parts:
+        if not isinstance(body, Mapping):
+            continue
+        fingerprint = adopted_device_fingerprint(body, body.get("language", "python"))
+        if fingerprint is None or fingerprint.execution_device is None:
+            continue
+        device = fingerprint.execution_device
+        executions.append({
+            "lane_id": lane, "runtime": fingerprint.runtime, "runtime_version": fingerprint.version,
+            **device.model_dump(mode="json", exclude={"output_directories", "system"}),
+        })
+    return executions
+
+
 def _delivery_manifest(
     run: TaskRunRow,
     stages: dict[str, StageState],
@@ -1543,6 +1564,7 @@ def _delivery_manifest(
         problem_title=problem_title,
         artifacts=artifacts,
         key_metrics=key_metrics,
+        device_executions=_delivered_device_executions(experimenting) or None,
         validation_verdict=validation_verdict,
         paper_citation=paper_citation,
         # 交付记录：G4 状态 + 审计计数 + 一致性检查 + 文件计数（真实论文在场才有）

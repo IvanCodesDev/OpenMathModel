@@ -43,6 +43,10 @@ export interface DeliveryManifest {
    * 交付记录（H5 DeliveryManifest 真实化）：G4 定稿闸门的交付状态 + 终稿审计计数 + 确定性一致性检查（论文产物哈希可读、审计 0 发现、已插入图件有产物、实验指标出现在论文里、检验结论在场）+ 文件计数；只有真实论文草稿在场时才有，否则（模拟链、未到论文阶段）为 null。可选字段：旧消费者可忽略。
    */
   delivery?: null | DeliveryRecord;
+  /**
+   * 当前实验阶段各子问题最终采用的设备作业。历史报告及服务端实验可缺省。
+   */
+  device_executions?: DeliveredDeviceExecution[] | null;
   updated_at: Timestamp;
 }
 export interface ArtifactProjection {
@@ -147,4 +151,31 @@ export interface DeliveryCheck {
    * 判定依据（计数、缺失项点名）。
    */
   detail: string;
+}
+export interface DeliveredDeviceExecution {
+  lane_id: string | null;
+  device_id: string;
+  job_id: string;
+  runtime: "python" | "r";
+  runtime_version: string;
+  architecture: string;
+  isolation: "linux-bubblewrap-v1" | "linux-podman-cdi-v1";
+  package_versions: {
+    [k: string]: string;
+  };
+  task_sha256: string;
+  result_sha256: string;
+  cuda: null | MeasuredCuda;
+}
+/**
+ * 固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。
+ */
+export interface MeasuredCuda {
+  image: string;
+  device: string;
+  device_name: string;
+  compute_capability: string;
+  total_memory_mib: number;
+  torch_version: string;
+  cuda_version: string;
 }
