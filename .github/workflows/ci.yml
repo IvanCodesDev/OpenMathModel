@@ -25,6 +25,16 @@ jobs:
       # 按 ADR-0002：统一在仓库根安装。apps/web 的 tsconfig extends
       # @openmathmodel/config（workspace 包），子目录单独安装解析不到它。
       - run: npm ci
+      - name: Check method cards against guide and recipe sources
+        run: node datasets/recipes/compile_method_cards.mjs audit
+      - name: Cache pinned upstream method sources
+        id: method_sources
+        uses: actions/cache@v4
+        with:
+          path: datasets/raw/method-sources
+          key: method-sources-v1-${{ hashFiles('datasets/knowledge/method-evidence.json') }}
+      - name: Verify pinned documents and cited passages
+        run: node datasets/recipes/compile_method_cards.mjs verify-sources ${{ steps.method_sources.outputs.cache-hit == 'true' && '--offline' || '' }}
       - run: npm run check --workspace @openmathmodel/web
       - run: npm run build --workspace @openmathmodel/web
 

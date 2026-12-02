@@ -1,10 +1,7 @@
-"""knowledge_search / knowledge_read：赛题与获奖论文卡片库的只读检索（设计 §10.3，H3 薄版一）。
+"""knowledge_search / knowledge_read：赛题、获奖论文与项目方法卡片的只读检索。
 
-「知识库不是文件夹，是可检索的经验」（§10.3.1）：这里把导出快照
-``knowledge-library.json``（§10.3.2 单一事实源的三消费者之一）读成两类卡片
-——``problem:<id>`` 赛题卡、``paper:<id>`` 获奖论文卡——并建一份进程内倒排，
-供方案阶段的 Proposer 预检索「相似赛题与获奖论文用了什么模型」，以及后续
-智能体经 ToolBus 自行检索 / 顺链跳读。
+``knowledge-library.json`` 提供赛题和论文。同目录的 ``method-cards.json`` 提供
+方法、常见误用与逐条来源。方案节点和只读工具使用同一份进程内索引。
 
 实现口径（MVP，stdlib-only，纯文件 + 内存，§10.3.4）：
 - 分词 = ASCII 词（小写，≥2 字符）+ CJK 字二元组（不引入分词依赖：「调度」
@@ -25,6 +22,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -38,6 +36,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from omm_agent_core import ToolResult
 
+from .method_external import reviews_for_fields
+from .method_vault import GUIDE_ID, MethodRecord, parse_method_vault
 from .registry import ToolCallContext, ToolSpec
 
 __all__ = [
@@ -58,12 +58,12 @@ __all__ = [
     "tokenize",
 ]
 
-CARD_KINDS: tuple[str, ...] = ("problem", "paper")
+CARD_KINDS: tuple[str, ...] = ("problem", "paper", "method", "pitfall")
 KNOWLEDGE_SEARCH_TOOL = "knowledge_search"
 KNOWLEDGE_READ_TOOL = "knowledge_read"
 #: 环境变量：显式指定快照路径（部署时快照不一定随源码走）。
 KNOWLEDGE_LIBRARY_ENV = "OMM_KNOWLEDGE_LIBRARY"
-#: 找不到显式路径时按序探测的仓内候选（相对仓库根）：未来正典位在前，现快照在后。
+#: 未显式指定时按顺序查找的仓内快照。
 DEFAULT_LIBRARY_CANDIDATES: tuple[str, ...] = (
     "datasets/knowledge/knowledge-library.json",
     "apps/web/src/data/knowledge-library.json",
@@ -248,7 +248,7 @@ def _blocks_text(blocks: Any) -> str:
 
 @dataclass(frozen=True)
 class KnowledgeCard:
-    """一张卡：赛题（problem）或获奖论文（paper）；``id`` 带类别前缀。"""
+    """一张可检索的卡片，id 带类别前缀。"""
 
     id: str
     kind: str
@@ -273,6 +273,7 @@ class KnowledgeCard:
     problem_id: str | None = None
     full_text_url: str = ""
     access_scope: str = ""
+    method: MethodRecord | None = None
 
     def filter_text(self) -> str:
         """task_type 过滤用的口径：题型 + 建模方向（论文借挂接赛题的，见 library）。"""
@@ -354,6 +355,7 @@ class KnowledgeLibrary:
         problems: Iterable[Mapping[str, Any]] = (),
         papers: Iterable[Mapping[str, Any]] = (),
         *,
+        methods: Iterable[MethodRecord] = (),
         source: str = "",
         dataset_version: str = "",
         unavailable_reason: str = "",
@@ -361,6 +363,8 @@ class KnowledgeLibrary:
         self.source = source
         self.dataset_version = dataset_version
         self.unavailable_reason = unavailable_reason
+        self.method_vault_issue = ""
+        self.method_vault_sha256 = ""
         self._cards: list[KnowledgeCard] = []
         self._by_id: dict[str, int] = {}
         self._linked_papers: dict[str, list[int]] = defaultdict(list)
@@ -376,6 +380,28 @@ class KnowledgeLibrary:
                 self._cards.append(card)
                 if card.problem_id:
                     self._linked_papers[card.problem_id].append(self._by_id[card.id])
+        self._linked_methods: dict[str, list[str]] = defaultdict(list)
+        self._method_names: dict[str, list[int]] = defaultdict(list)
+        for method in methods:
+            for kind in ("method", "pitfall"):
+                identifier = f"{kind}:{method.slug}"
+                if identifier in self._by_id:
+                    raise ValueError(f"duplicate method card: {identifier}")
+                self._by_id[identifier] = len(self._cards)
+                self._cards.append(KnowledgeCard(
+                    id=identifier, raw_id=method.slug, kind=kind,
+                    title=method.title if kind == "method" else f"{method.title}的常见误用",
+                    year=None, competition="", code=method.slug, source_id=GUIDE_ID,
+                    source_url=method.source_url, access_scope="project_guide",
+                    problem_type=method.category,
+                    keywords=tuple(dict.fromkeys((method.title, method.slug, method.slug.replace("-", " "), *method.aliases))),
+                    summary=method.excerpt(kind), content=method.search_text(kind), method=method,
+                ))
+                card = self._cards[-1]
+                for name in {v.casefold() for v in (card.id, card.title, *card.keywords)}:
+                    self._method_names[name].append(self._by_id[identifier])
+            for problem in method.related:
+                self._linked_methods[f"problem:{problem}"].append(f"method:{method.slug}")
         self._index: _Index | None = None
         self._lock = threading.Lock()
 
@@ -386,23 +412,38 @@ class KnowledgeLibrary:
         return cls(unavailable_reason=reason or "知识库为空")
 
     @classmethod
-    def from_payload(cls, payload: Mapping[str, Any], *, source: str = "") -> "KnowledgeLibrary":
-        return cls(
-            payload.get("problems") or [],
-            payload.get("papers") or [],
-            source=source,
-            dataset_version=_text(payload.get("dataset_version")),
-        )
+    def from_payload(
+        cls, payload: Mapping[str, Any], *, source: str = "", method_vault: Path | None = None,
+    ) -> "KnowledgeLibrary":
+        if not isinstance(payload, Mapping):
+            raise ValueError("knowledge library payload must be a JSON object")
+        methods: tuple[MethodRecord, ...] = ()
+        issue = ""
+        digest = ""
+        if method_vault is not None:
+            try:
+                raw = method_vault.read_bytes()
+                methods = parse_method_vault(raw)
+                digest = hashlib.sha256(raw).hexdigest()
+            except FileNotFoundError:
+                pass  # Old deployments ship a standalone problem/paper snapshot.
+            except (OSError, ValueError) as exc:
+                issue = str(exc)
+        library = cls(payload.get("problems") or [], payload.get("papers") or [], methods=methods,
+                      source=source, dataset_version=_text(payload.get("dataset_version")))
+        library.method_vault_issue = issue
+        library.method_vault_sha256 = digest
+        return library
+
+    @staticmethod
+    def method_vault_path(file: Path) -> Path | None:
+        return file.with_name("method-cards.json") if file.name == "knowledge-library.json" else None
 
     @classmethod
     def from_path(cls, path: str | os.PathLike[str]) -> "KnowledgeLibrary":
-        """读快照文件；解析失败按原样抛（``load_knowledge_library`` 负责兜成空库）。"""
         file = Path(path)
-        with file.open("r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if not isinstance(payload, Mapping):
-            raise ValueError("knowledge library payload must be a JSON object")
-        return cls.from_payload(payload, source=str(file))
+        return cls.from_payload(json.loads(file.read_bytes()), source=str(file),
+                                method_vault=cls.method_vault_path(file))
 
     # -- introspection -----------------------------------------------------------
 
@@ -412,11 +453,15 @@ class KnowledgeLibrary:
 
     @property
     def stats(self) -> dict[str, Any]:
-        problems = sum(1 for card in self._cards if card.kind == "problem")
+        counts = Counter(card.kind for card in self._cards)
         return {
             "available": self.available,
-            "problems": problems,
-            "papers": len(self._cards) - problems,
+            "problems": counts["problem"],
+            "papers": counts["paper"],
+            "methods": counts["method"],
+            "pitfalls": counts["pitfall"],
+            "method_vault_issue": self.method_vault_issue,
+            "method_vault_sha256": self.method_vault_sha256,
             "source": self.source,
             "dataset_version": self.dataset_version,
             "indexed": self._index is not None,
@@ -524,7 +569,20 @@ class KnowledgeLibrary:
             return []
         self.ensure_index()
         needle = str(task_type or "").strip().lower()
-        ranked = sorted(self._scores(terms).items(), key=lambda item: (-item[1], item[0]))
+        scores = self._scores(terms)
+        if kind in (None, "method", "pitfall"):
+            # A related method can mention the requested name many times (CRITIC vs 熵权法).
+            # Reserve the first rank for an explicitly named guide entry.
+            exact = query.strip().casefold()
+            bonus = max(scores.values(), default=0.0) + 1.0
+            for doc_id in self._method_names.get(exact, ()):
+                card = self._cards[doc_id]
+                if kind is not None and kind != card.kind:
+                    continue
+                if kind is None and card.kind == "pitfall" and exact not in (card.id, card.title.casefold()):
+                    continue
+                scores[doc_id] = scores.get(doc_id, 0.0) + bonus
+        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
         hits: list[dict[str, Any]] = []
         for doc_id, score in ranked:
             card = self._cards[doc_id]
@@ -544,7 +602,10 @@ class KnowledgeLibrary:
             return None
         payload = self._hit(card, None)
         payload.pop("score", None)
-        if card.kind == "problem":
+        if card.method is not None:
+            payload.update(card.method.details(card.kind))
+            payload["aliases"] = list(card.method.aliases)
+        elif card.kind == "problem":
             payload["summary"] = card.summary
             payload["data_requirement"] = card.data_requirement
             payload["attachments"] = list(card.attachments)
@@ -561,6 +622,8 @@ class KnowledgeLibrary:
                 }
                 for paper in self._linked(card.id)[:_LINKED_PAPERS_LIMIT]
             ]
+            if card.id in self._linked_methods:
+                payload["related_methods"] = list(self._linked_methods[card.id])
         else:
             payload["summary"] = card.summary
             payload["innovation"] = card.innovation
@@ -611,7 +674,17 @@ class KnowledgeLibrary:
         }
         if score is not None:
             payload["score"] = round(score, 3)
-        if card.kind == "problem":
+        if card.method is not None:
+            method = card.method
+            payload.update({
+                "category": method.category, "summary": _clip(card.summary, _HIT_TEXT_CHARS),
+                "source_sha256": method.sources["guide"]["sha256"],
+                "source_loc": f"L{method.line}",
+                "related_problems": [f"problem:{p}" for p in method.related if f"problem:{p}" in self._by_id],
+            })
+            other = "pitfall" if card.kind == "method" else "method"
+            payload["related_card"] = f"{other}:{method.slug}"
+        elif card.kind == "problem":
             payload.update(
                 {
                     "problem_type": card.problem_type,
@@ -663,7 +736,7 @@ def resolve_library_path(path: str | os.PathLike[str] | None = None) -> Path | N
     return None
 
 
-_CACHE: dict[str, tuple[int, KnowledgeLibrary]] = {}
+_CACHE: dict[str, tuple[tuple[int, int | None], KnowledgeLibrary]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -680,7 +753,14 @@ def load_knowledge_library(path: str | os.PathLike[str] | None = None) -> Knowle
         return KnowledgeLibrary.empty(f"知识库快照不存在：{wanted}")
     key = str(resolved.resolve())
     try:
-        mtime = resolved.stat().st_mtime_ns
+        sidecar_mtime = None
+        sidecar = KnowledgeLibrary.method_vault_path(resolved)
+        if sidecar is not None:
+            try:
+                sidecar_mtime = sidecar.stat().st_mtime_ns
+            except OSError:
+                pass
+        mtime = (resolved.stat().st_mtime_ns, sidecar_mtime)
     except OSError as exc:
         return KnowledgeLibrary.empty(f"知识库快照不可读：{exc}")
     with _CACHE_LOCK:
@@ -737,7 +817,9 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
             output["kind"] = kind
         if task_type:
             output["task_type"] = task_type
-        if not hits:
+        if kind in ("method", "pitfall") and getattr(library, "method_vault_issue", ""):
+            output["note"] = f"方法卡快照读取失败：{library.method_vault_issue}"
+        elif not hits:
             output["note"] = "未命中：先换更精确的专名 / 题号 / 竞赛名，再退到建模方向等概念词"
         return ToolResult(status="succeeded", output=output)
 
@@ -748,14 +830,29 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
         card = library.read(card_id)
         if card is None:
             return ToolResult(status="failed", error=f"未找到卡片：{card_id}")
+        section = _optional_text(arguments.get("section"))
+        if section:
+            sections = card.get("sections") or {}
+            if section == "external" and card.get("kind") in ("method", "pitfall"):
+                return ToolResult(status="succeeded", output={
+                    "id": card["id"], "title": card["title"],
+                    "external_reviews": card.get("external_reviews", []),
+                    "external_review_warnings": card.get("external_review_warnings", []),
+                })
+            if section not in sections:
+                return ToolResult(status="failed", error=f"此卡可选章节：{', '.join(sections) or '无'}")
+            card = {**card, "sections": {section: sections[section]}}
+            if "external_reviews" in card:
+                fields = {c["field"] for c in sections[section]}
+                card["external_reviews"] = reviews_for_fields(card["external_reviews"], fields)
         return ToolResult(status="succeeded", output=card)
 
     return [
         ToolSpec(
             name=KNOWLEDGE_SEARCH_TOOL,
             description=(
-                "检索赛题与获奖论文卡片库（关键词 / BM25 + 别名扩展），返回带出处的命中列表；"
-                "赛题卡附「挂接获奖论文用过的模型」。参数：query（必填）、kind（problem / paper）、"
+                "检索赛题、论文、方法与陷阱卡，返回带出处的命中列表。"
+                "参数：query（必填）、kind（problem / paper / method / pitfall）、"
                 f"task_type（题型或建模方向子串）、limit（≤{SEARCH_MAX_LIMIT}）。"
                 "策略：先精确后概念——先用题面里的专名 / 题号 / 竞赛名查，未命中再退到建模方向、"
                 "方法名等概念词，绝不从模糊匹配开始；命中后用 knowledge_read 顺链读全卡。只读。"
@@ -770,7 +867,9 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
             name=KNOWLEDGE_READ_TOOL,
             description=(
                 "按卡片 id（如 problem:cumcm-2021-c / paper:…）读全卡：赛题含正文"
-                f"（至多 {READ_CONTENT_MAX_CHARS} 字，超长标注）与挂接论文清单，论文含奖项 / 模型 / 全文链接。只读。"
+                f"（至多 {READ_CONTENT_MAX_CHARS} 字）与挂接论文，论文含全文链接。方法与陷阱卡带逐条出处，"
+                "可用 section 仅读 overview、selection、procedure、validation、recipe（方法）"
+                "或 avoid、corrections、checks（陷阱）。external 返回已核对的外部出处与分歧。只读。"
             ),
             handler=read_handler,
             risk="low",

@@ -80,7 +80,7 @@ class KnowledgePort(Protocol):
     Results are plain dicts so the core stays free of the card schema; every
     hit carries provenance (``id`` / ``kind`` / ``title`` / ``source_id`` /
     ``source_url``) because a card without a source is not knowledge (§10.3.5).
-    ``kind`` narrows to one card kind (``problem`` / ``paper``); ``task_type``
+    ``kind`` narrows to problem, paper, method or pitfall cards; ``task_type``
     narrows to cards whose problem type / modeling directions mention it.
     """
 

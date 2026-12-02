@@ -1,0 +1,278 @@
+{
+  "sources": {
+    "sk-pca": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/decomposition/_pca.py",
+      "title": "scikit-learn 1.5.2 · PCA",
+      "sha256": "7fa8df1d379a0a0d96cd100b487c9966c6b4ef40d07373e9970a4c59b6cf5583"
+    },
+    "sm-pca": {
+      "repo": "statsmodels/statsmodels",
+      "revision": "054a626210d919ebdd6296fa6b8d895f767bd544",
+      "path": "statsmodels/multivariate/pca.py",
+      "title": "statsmodels 0.14.4 · PCA",
+      "sha256": "bcb61be0b93d32e6017690667a593536c97ac860fe53f32e19727d2ea93a85e2"
+    },
+    "sk-hierarchy": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/cluster/_agglomerative.py",
+      "title": "scikit-learn 1.5.2 · AgglomerativeClustering",
+      "sha256": "f43f5735cfc8e5e8aaa76cdf98b6ff8e1b20a07ea37c15ee143204784d349e62"
+    },
+    "sp-hierarchy": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/cluster/hierarchy.py",
+      "title": "scipy 1.14.1 · linkage",
+      "sha256": "102d9177efffc3a6b696a605d14327c7f78d9bd0b9d7ee06c2a4cad5f9ed7355"
+    },
+    "sp-kmeans": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/cluster/vq.py",
+      "title": "scipy 1.14.1 · kmeans",
+      "sha256": "69b80f1cb2434841fc9b019a18cb4c1b5ae6908d3d3f6ef68e2d327cc72398de"
+    },
+    "sk-kmeans": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/cluster/_kmeans.py",
+      "title": "scikit-learn 1.5.2 · KMeans",
+      "sha256": "ac874f3014345db795e37c280c2d4ac8195252ebc329479d7555d1f0d44885f5"
+    },
+    "sk-linear": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/linear_model/_base.py",
+      "title": "scikit-learn 1.5.2 · LinearRegression",
+      "sha256": "6e869ccbc6f98893dcececf4027a958317d8ddae059f4643130db174bcba2369"
+    },
+    "sm-linear": {
+      "repo": "statsmodels/statsmodels",
+      "revision": "054a626210d919ebdd6296fa6b8d895f767bd544",
+      "path": "statsmodels/regression/linear_model.py",
+      "title": "statsmodels 0.14.4 · OLS",
+      "sha256": "9d7994924b8e12928c95eaf51cadbf1681f6f17e8f1903f1cfd43bfc3464e6c0"
+    },
+    "sp-shortest": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/sparse/csgraph/_shortest_path.pyx",
+      "title": "scipy 1.14.1 · dijkstra",
+      "sha256": "9845c7f3b63f1df7b60863e29b82b6a7d78f03536ba1a28b1a396a485769e5cf"
+    },
+    "nx-shortest": {
+      "repo": "networkx/networkx",
+      "revision": "2acf1590f82757c01a57b81b8c5dfb79e60aa416",
+      "path": "networkx/algorithms/shortest_paths/weighted.py",
+      "title": "NetworkX 3.4.2 · single_source_dijkstra",
+      "sha256": "0065f7e004e5cc48b5fdcc9ac91cf17949c43e36ae4266dcfa72819e0eb000bd"
+    }
+  },
+  "reviews": [
+    {
+      "id": "pca-feature-scaling",
+      "method": "principal-component-analysis",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "6908d7f395b9987534d7a705bf0c3c053a755ca65d94592d2ec5288e86048b33"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "f1fda5f406a50952f339baeb2086a6460e7d88e2019829eb8c94f87ae2ac3fd2"
+        }
+      ],
+      "question": "直接调用 PCA 时，输入特征默认如何缩放？",
+      "observations": [
+        {
+          "source_id": "sk-pca",
+          "lines": [
+            125,
+            126
+          ],
+          "sha256": "dfcc89327e0b14785a56de1202f280eef187eb69bf76d3c483a4ebdcd3496da6",
+          "scope": "scikit-learn PCA",
+          "value": "仅中心化",
+          "finding": "SVD 之前中心化各特征；需要单位方差时应另外执行缩放。"
+        },
+        {
+          "source_id": "sm-pca",
+          "lines": [
+            127,
+            130
+          ],
+          "sha256": "deac224f5fe3eaf7891cc3a45c1b97eed0393d08eea6ba30687df333868c1f34",
+          "scope": "statsmodels PCA",
+          "value": "中心化并缩放为单位方差",
+          "finding": "默认对去均值后的数据按方差缩放；关闭 standardize 后可只做中心化。"
+        }
+      ]
+    },
+    {
+      "id": "hierarchical-default-linkage",
+      "method": "hierarchical-clustering",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "d22d54bceadb962342f23850797d9c5be6b6cad7f0ad9dd765470677b05d5dab"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "9088275af8f7cf65df03a7d38a3bc9fc54d83991348e35fdd79b798f12a3282c"
+        }
+      ],
+      "question": "未指定连接准则时，两个接口使用哪种准则？",
+      "observations": [
+        {
+          "source_id": "sp-hierarchy",
+          "lines": [
+            799,
+            799
+          ],
+          "sha256": "8720d63315814558dbc6f53864121e8ef6676c51a6917ce4029825fa2b3ba8e4",
+          "scope": "SciPy linkage",
+          "value": "single",
+          "finding": "函数签名默认使用 single 连接。"
+        },
+        {
+          "source_id": "sk-hierarchy",
+          "lines": [
+            836,
+            841
+          ],
+          "sha256": "45fdec4536af3f575d1d8732aed1c9403b658025706ced343dec2e4da572da62",
+          "scope": "scikit-learn AgglomerativeClustering",
+          "value": "ward",
+          "finding": "默认使用 Ward，按簇合并后的方差增量选择合并对象。"
+        }
+      ]
+    },
+    {
+      "id": "kmeans-default-restarts",
+      "method": "kmeans",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "f3064cf2cb07d9e2e19272e53c4d1a5a666d4d5eb243e477ada08b57ff11b775"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "66d1df8512066363918aec5baaab781c3b194807943f1f92272be9444aeba15f"
+        }
+      ],
+      "question": "使用默认重启参数时会尝试多少组初始中心？",
+      "observations": [
+        {
+          "source_id": "sk-kmeans",
+          "lines": [
+            1234,
+            1242
+          ],
+          "sha256": "4cc5a557fbae408c06b50ead48513a01e023d73b8c0d0fb1d42f1d2d895293ad",
+          "scope": "scikit-learn KMeans，k-means++ 初始化",
+          "value": "1",
+          "finding": "n_init 为 auto 且使用 k-means++ 时尝试一组初始中心。"
+        },
+        {
+          "source_id": "sk-kmeans",
+          "lines": [
+            1234,
+            1242
+          ],
+          "sha256": "4cc5a557fbae408c06b50ead48513a01e023d73b8c0d0fb1d42f1d2d895293ad",
+          "scope": "scikit-learn KMeans，random 初始化",
+          "value": "10",
+          "finding": "n_init 为 auto 且使用随机初始化时尝试十组。"
+        },
+        {
+          "source_id": "sp-kmeans",
+          "lines": [
+            330,
+            365
+          ],
+          "sha256": "48110f47519b8e3f786c13ab6702996232e3fb78d94746509eabb68017ad397e",
+          "scope": "SciPy kmeans，传入簇数",
+          "value": "20",
+          "finding": "iter 默认给出二十次独立尝试；显式传入初始质心数组时忽略该参数。"
+        }
+      ]
+    },
+    {
+      "id": "ols-intercept",
+      "method": "linear-regression",
+      "targets": [
+        {
+          "field": "python",
+          "sha256": "ace1cf28732f685e1fca65e85d4a3425d5f98a0faf7ef3a4a22825d5f34936d9"
+        }
+      ],
+      "question": "以设计矩阵拟合时，库是否自动估计截距？",
+      "observations": [
+        {
+          "source_id": "sk-linear",
+          "lines": [
+            475,
+            478
+          ],
+          "sha256": "53a72941fc07eac8c403ad135fcd12e4ef6279cc8d91011ff87884287b5b227e",
+          "scope": "scikit-learn LinearRegression",
+          "value": "自动估计",
+          "finding": "fit_intercept 默认为真，模型估计截距。"
+        },
+        {
+          "source_id": "sm-linear",
+          "lines": [
+            877,
+            879
+          ],
+          "sha256": "37cdeb1fc700745ba7731a0e10575cc63e96c389bd072d86cb5bf1e811046e3e",
+          "scope": "statsmodels OLS，数组接口",
+          "value": "需显式提供常数列",
+          "finding": "直接传入数组时模型不会自动加常数列，公式接口另有处理。"
+        }
+      ]
+    },
+    {
+      "id": "dijkstra-negative-weights",
+      "method": "shortest-path",
+      "targets": [
+        {
+          "field": "assumptions",
+          "sha256": "4c7f684066e5176d28390532f300e182f9ead9aefa96fbc6a2d533d4d4b718c8"
+        },
+        {
+          "field": "antipatterns",
+          "sha256": "9f79269eb2b2341e99250d64bf44f9b5512e2d72f99cfbb6704f97f87c8e169d"
+        }
+      ],
+      "question": "带负权边时，Dijkstra 是否保证返回正确距离？",
+      "observations": [
+        {
+          "source_id": "sp-shortest",
+          "lines": [
+            508,
+            511
+          ],
+          "sha256": "2c0bfc3f0ce8304dd48bd373f1f9339a2e94e057e53955401f29a202184d9d59",
+          "scope": "Dijkstra 的负权边正确性保证",
+          "value": "无保证",
+          "finding": "SciPy 明确要求距离非负，并列出 Bellman–Ford 和 Johnson 作为可选算法。"
+        },
+        {
+          "source_id": "nx-shortest",
+          "lines": [
+            479,
+            481
+          ],
+          "sha256": "73b4ef15b6a24c0be8c95a871cc641639a58bb816fdb1772427b094e97fb23b6",
+          "scope": "Dijkstra 的负权边正确性保证",
+          "value": "无保证",
+          "finding": "NetworkX 提醒有负边权时该算法没有正确性保证。"
+        }
+      ]
+    }
+  ]
+}

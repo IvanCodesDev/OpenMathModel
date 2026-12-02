@@ -74,13 +74,14 @@ _TOOL_USAGE: dict[str, tuple[str, str]] = {
     "ws_list": ("列出工作区文件。", '{"prefix": "可选路径前缀"}'),
     "env_probe": ("探测运行环境（可用包清单）。", "{}"),
     "knowledge_search": (
-        "检索赛题与获奖论文卡片库，返回带出处的命中列表。",
-        '{"query": "关键词", "kind": "可选 problem / paper", '
+        "检索赛题、论文、方法与陷阱卡，返回带出处的命中列表。",
+        '{"query": "关键词", "kind": "可选 problem / paper / method / pitfall", '
         '"task_type": "可选题型或建模方向子串", "limit": 可选整数}',
     ),
     "knowledge_read": (
-        "按卡片 id 读全卡（赛题含正文与挂接论文，论文含奖项 / 模型）。",
-        '{"card_id": "如 problem:cumcm-2021-c"}',
+        "按卡片 id 读取；方法可选 selection、procedure、validation 或 recipe 等章节，"
+        "陷阱可选 avoid、corrections 或 checks。external 返回已核对的外部来源、适用条件和分歧。",
+        '{"card_id": "如 method:linear-programming", "section": "可选章节"}',
     ),
 }
 

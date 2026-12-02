@@ -7,6 +7,7 @@
 - `catalog/`：数据集 manifest、许可、来源、schema、校验和与负责人。
 - `samples/`：用于开发和测试的小型、可提交样例。
 - `recipes/`：下载、生成、校验、清洗、特征处理和切分配方。
+- `knowledge/` 保存方法卡的中英文检索别名和经过核对的外部来源。
 - `raw/`：原始不可变数据，仅本地/对象存储。
 - `interim/`：处理中间结果，可随时重建。
 - `processed/`：实验输入，必须能由 raw + recipe 重建。
@@ -27,6 +28,32 @@ splits:
 ```
 
 规则：`raw/` 永不原地修改；任何处理结果都生成新版本；实验只引用确定版本和校验和。
+
+## 方法卡与陷阱卡
+
+方法原文和三语言配方沿用 Web 方法库的两份 TypeScript 数据。更新方法说明、公式或示例时编辑原文，新增方法时同步登记别名。编译器读取字符串字面量并核对关联赛题，可在仓库根目录使用以下命令。
+
+```shell
+node datasets/recipes/compile_method_cards.mjs build
+node datasets/recipes/compile_method_cards.mjs audit
+node datasets/recipes/compile_method_cards.mjs audit --snapshot runs/archive/method-cards.json
+```
+
+编译结果为 `apps/web/src/data/method-cards.json`。部署时将它放在 `knowledge-library.json` 同一目录。每条正文和代码示例都保留源文件行号与文本 SHA-256，来源表保存统一 LF 换行后的文件 SHA-256。审计差异定位到方法、字段和条目，并返回非零退出码。仓内 CI 会复核当前快照。
+
+Agent 可以用 `knowledge_search(kind="method")` 查方法，用 `kind="pitfall"` 查误用，再用 `knowledge_read` 按章节读取。方法卡提供 overview、selection、procedure、validation、recipe，陷阱卡提供 avoid、corrections、checks。建模方案接口的 `plan_proposal.method_evidence` 保留运行当时的来源和引用方。项目编写的建议在此追溯，论文参考文献沿用原有来源核验流程。
+
+首批外部核对覆盖 PCA、K-Means、层次聚类、线性回归和最短路。清单将 9 条卡片内容关联到 10 份上游文件，逐项记录固定版本、原文行号、适用条件和核对结论。`knowledge_read(card_id, section="external")` 可单独读取这些记录。对同一问题，系统按所登记的条件和值区分单一来源、多份原文一致、随条件而异、同条件有分歧。采用卡片的方案保存当次证据，供日后回看。[外部来源清单](knowledge/method-evidence.json)
+
+```shell
+node datasets/recipes/compile_method_cards.mjs verify-sources
+node datasets/recipes/compile_method_cards.mjs verify-sources --offline
+node datasets/recipes/compile_method_cards.mjs compare-source sk-kmeans f159b78dc59f250cdde8fe391a21f0bc871960ad
+```
+
+`verify-sources` 从上游取回固定版本，核对整份文件和指定行的 SHA-256，并将原件缓存在 `datasets/raw/method-sources/`。`--offline` 核验已有原件，缺件即报错。`build` 优先使用通过核验的缓存，缺失或损坏时重新取件。`audit` 离线比对发布快照和当前清单。CI 同时检查快照和原文，按清单内容复用缓存。
+
+`compare-source` 取回候选提交，与缓存里的原版本逐段比较。原文唯一匹配时报告所在行。找不到原文或有多个匹配位置时，以状态码 2 提示复核。要采用新版本，需另行修改清单并重新构建。
 
 ## 官方赛题采集（Wave A）
 
