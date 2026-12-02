@@ -1869,9 +1869,17 @@ EXPERIMENT_SCRIPT_PATH = "experiment.py"
 
 #: 按实现语言的脚本约定（ADR-0021 §7：节点按任务卡语言选路径 / 后缀 / 媒体类型）。
 #: 表外语言按 ``.<language>`` 后缀兜底——不会有执行器跑它，只求文件名不撞、不装 Python。
-EXPERIMENT_SCRIPT_PATHS: dict[str, str] = {"python": EXPERIMENT_SCRIPT_PATH, "r": "experiment.R"}
-SCRIPT_SUFFIXES: dict[str, str] = {"python": ".py", "r": ".R"}
-SCRIPT_MEDIA_TYPES: dict[str, str] = {"python": "text/x-python", "r": "text/x-r"}
+EXPERIMENT_SCRIPT_PATHS: dict[str, str] = {
+    "python": EXPERIMENT_SCRIPT_PATH,
+    "r": "experiment.R",
+    "matlab": "experiment.m",
+}
+SCRIPT_SUFFIXES: dict[str, str] = {"python": ".py", "r": ".R", "matlab": ".m"}
+SCRIPT_MEDIA_TYPES: dict[str, str] = {
+    "python": "text/x-python",
+    "r": "text/x-r",
+    "matlab": "text/x-matlab",
+}
 
 
 def run_language(plan: Mapping[str, Any] | None) -> str:
@@ -1941,6 +1949,13 @@ def script_filename(stem: str, language: str) -> str:
 def sandbox_template_id(base_id: str, language: str) -> str:
     """沙盒模板按语言选 variant：Python 用基础卡，其它语言用 ``<base>.<lang>``。"""
     return base_id if language == "python" else f"{base_id}.{language}"
+
+
+def _language_packages(probe: Mapping[str, Any], language: str, python_packages: str) -> str:
+    if language == "python":
+        return python_packages
+    packages = ((probe.get("languages") or {}).get(language) or {}).get("available_packages") or []
+    return "、".join(str(name) for name in packages) or "仅使用基础运行时"
 
 
 def language_env_fingerprint(probe: Mapping[str, Any], language: str) -> dict[str, Any]:
@@ -2142,6 +2157,8 @@ def _sandbox_tool_executor(
     capture: _SandboxCapture,
     allowed: Sequence[str] = SANDBOX_TOOL_NAMES,
     criteria: CriterionLedger | None = None,
+    *,
+    trial: bool = False,
 ):
     """ToolExecutor：合成 ToolCall → services.tools.invoke（审计/计费在途中）。"""
     allowed_set = set(allowed)
@@ -2206,9 +2223,27 @@ def _sandbox_tool_executor(
                     continue
             if is_run and ctx.state in _FIGURE_LAYOUT_POLICY:
                 arguments["check_figure_layout"] = _FIGURE_LAYOUT_POLICY[ctx.state]
+            if is_run:
+                arguments.pop("_memoize_trial", None)
+                arguments.pop("_warm_matlab", None)
+                params = ctx.inputs.get("params") if trial else {}
+                if (trial and ctx.state == TaskState.EXPERIMENTING and ctx.attempt == 1
+                    and not ctx.iteration_feedback and isinstance(params, Mapping)):
+                    if params.get("memoize_experiments") is True:
+                        arguments["_memoize_trial"] = True
+                    if language == "matlab" and params.get("matlab_warm") is True:
+                        arguments["_warm_matlab"] = True
             result = services.tools.invoke(ctx.run_id, ctx.step_id, call.name, arguments)
             if is_run:
                 output = result.output or {}
+                if output.get("memo_hit"):
+                    _emit_progress(
+                        services,
+                        {
+                            "kind": "agent_note",
+                            "text": "已复用相同条件的试算结果。独立复核将冷启动。",
+                        },
+                    )
                 if output.get("figure_layout_warning"):
                     _emit_progress(services, {"kind": "agent_note", "text": output["figure_layout_warning"]})
                 if arguments.get("check_figure_layout") is True:
@@ -2609,7 +2644,22 @@ class DataPreparationNode(LlmSkillNode):
         if budgets.max_sandbox_runs < 1 or budgets.max_llm_calls < 2:
             return skipped("剩余预算不足以派发清洗子代理")
 
-        template = self._registry.get(CLEANING_PROMPT_ID)
+        # Data preparation precedes G1. A run may choose a local cleaning language
+        # explicitly, independently of the later experiment plan.
+        language = normalize_language(
+            (ctx.inputs.get("params") or {}).get("cleaning_language") or "python"
+        )
+        probe = _env_fingerprint(ctx, services)
+        if language != "python" and not ((probe.get("languages") or {}).get(language) or {}).get(
+            "available"
+        ):
+            return skipped(f"清洗指定的 {language} 运行时未通过本机探测")
+        template_id = sandbox_template_id(CLEANING_PROMPT_ID, language)
+        try:
+            template = self._registry.get(template_id)
+        except KeyError:
+            return skipped(f"缺少清洗模板 {template_id}")
+        tool_names = sandbox_tool_names(language)
         plan_slice = {
             key: parsed.get(key)
             for key in (
@@ -2637,10 +2687,10 @@ class DataPreparationNode(LlmSkillNode):
         llm_calls = {"count": 0}
         chat = text_protocol_chat(
             services.llm,
-            label=CLEANING_PROMPT_ID,
+            label=template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
         )
-        fingerprint = _env_fingerprint(ctx, services)
+        fingerprint = language_env_fingerprint(probe, language)
         waves: list[_SandboxCapture] = []
         last_envelope: dict[str, Any] = {}
 
@@ -2650,7 +2700,7 @@ class DataPreparationNode(LlmSkillNode):
             """一次经监督者派发的清洗沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
             final_answer: dict[str, Any] = {}
-            brief = tool_protocol_note(SANDBOX_TOOL_NAMES)
+            brief = tool_protocol_note(tool_names)
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
@@ -2681,10 +2731,11 @@ class DataPreparationNode(LlmSkillNode):
                 seeds=dict(SANDBOX_SEEDS),
                 max_runs=max_runs,
                 extra_final_keys=(),
+                **sandbox_task_language_kwargs(language),
                 # 探索性图（清洗前后分布 / 缺失情况）是可选附带物：画了就逐张说明，没画写「无」
                 optional_final_keys=(FIGURE_NOTES_FINAL_KEY,),
             ))
-            executor = _sandbox_tool_executor(ctx, services, capture)
+            executor = _sandbox_tool_executor(ctx, services, capture, tool_names)
 
             def runner(_spec: SpawnSpec) -> ResultEnvelope:
                 report = run_sandbox_task(
@@ -2695,15 +2746,16 @@ class DataPreparationNode(LlmSkillNode):
                     read_text=_workspace_reader(ctx, services),
                     env_fingerprint=fingerprint,
                     publish_code=_publish_code_callback(
-                        ctx, services, capture, "cleaning.py"
+                        ctx, services, capture, script_filename("cleaning", language), language
                     ),
                     cancelled=cancelled,
                     on_final_answer=final_answer.update,
-                    on_finalize=_finalize_note(services, CLEANING_PROMPT_ID),
-                    discard_files=_finalize_cleanup(services, capture, CLEANING_PROMPT_ID),
-                    on_narrative_rewrite=_narrative_note(services, CLEANING_PROMPT_ID),
+                    normalize_language=normalize_language,
+                    on_finalize=_finalize_note(services, template_id),
+                    discard_files=_finalize_cleanup(services, capture, template_id),
+                    on_narrative_rewrite=_narrative_note(services, template_id),
                     on_result_selected=capture.observe,
-                    on_reuse=_reuse_note(services, CLEANING_PROMPT_ID),
+                    on_reuse=_reuse_note(services, template_id),
                 )
                 return ResultEnvelope(
                     status="done",
@@ -2719,7 +2771,7 @@ class DataPreparationNode(LlmSkillNode):
                         "preparation_plan": plan_slice,
                         "data_files": data_files,
                     },
-                    toolset=tuple(SANDBOX_TOOL_NAMES),
+                    toolset=tuple(tool_names),
                     tool_tier="execute",
                     budgets=budgets,
                     output_schema_id="sandbox-run-report.v1",
@@ -2754,7 +2806,7 @@ class DataPreparationNode(LlmSkillNode):
                 services,
                 supervisor,
                 self._registry,
-                self._review_spec(ctx, plan_slice, data_files, target_columns),
+                self._review_spec(ctx, plan_slice, data_files, target_columns, language),
                 first=first,
                 sandbox_wave=sandbox_wave,
                 max_runs=total_runs,
@@ -2791,9 +2843,10 @@ class DataPreparationNode(LlmSkillNode):
         plan_slice: Mapping[str, Any],
         data_files: Sequence[str],
         target_columns: Sequence[str],
+        language: str = "python",
     ) -> _ReviewSpec:
         """清洗审稿口径：材料 = 准备方案 / 数据文件 / 脚本正文 / 影响面 / 复跑 / 清洗摘要 / 上一轮反馈。"""
-        script_path = f"steps/{ctx.step_id}/main.py"
+        script_path = f"steps/{ctx.step_id}/{script_filename('main', language)}"
         # 上一轮反馈（s37）：回退重做时审稿人拿上一轮清洗审稿的阻断意见与影响面对照核查
         previous_round = cleaning_reviewer_note(ctx)
 
@@ -2831,6 +2884,7 @@ class DataPreparationNode(LlmSkillNode):
         return _ReviewSpec(
             prompt_id=self.review_prompt_id,
             output_schema_id="cleaning-review.v1",
+            language=language,
             goal="独立核查清洗脚本是否忠实于数据准备方案、清洗产物与影响面统计是否可信",
             progress_kind="cleaning_review",
             task_label="cleaning_review",
@@ -3890,6 +3944,10 @@ class ExperimentExecutionNode(LlmSkillNode):
             return NodeResult.failed(f"实验无法读取上传的数据：{detail}",
                                      error_code=ErrorCode.INPUT_INSUFFICIENT.value)
         data_files = _experiment_data_files(ctx, services, files)
+        probe = _env_fingerprint(ctx, services)
+        variables["available_packages"] = _language_packages(
+            probe, language, self._available_packages
+        )
         device_execution = services.extras.get("device_experiment_files")
         if device_execution:
             device_execution(data_files)
@@ -3917,7 +3975,7 @@ class ExperimentExecutionNode(LlmSkillNode):
             label=template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
         )
-        env_fingerprint = language_env_fingerprint(_env_fingerprint(ctx, services), language)
+        env_fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
         run_tool = sandbox_run_tool(language)
         limits = _sandbox_limits(services)
@@ -4000,7 +4058,11 @@ class ExperimentExecutionNode(LlmSkillNode):
             report = run_sandbox_task(
                 task,
                 chat=chat,
-                execute_tools=_sandbox_tool_executor(ctx, services, capture, tool_names, criteria),
+                execute_tools=_sandbox_tool_executor(
+                    ctx, services, capture, tool_names, criteria,
+                    trial=brief_suffix is None and not device_execution,
+                ),
+                cold_executor=_sandbox_tool_executor(ctx, services, capture, tool_names, criteria),
                 workspace_files=lambda: _workspace_files(ctx, services),
                 read_text=_workspace_reader(ctx, services),
                 env_fingerprint=env_fingerprint,
@@ -4023,10 +4085,48 @@ class ExperimentExecutionNode(LlmSkillNode):
                 report["env_fingerprint"] = capture.device_execution["env_fingerprint"]
             return report, capture, final_answer
 
-        report, capture, final_answer = sandbox_wave(None, total_runs)
+        memo = None
+        params = ctx.inputs.get("params") or {}
+        if (not device_execution and ctx.attempt == 1 and not ctx.iteration_feedback
+                and params.get("memoize_experiments") is True and not (cancelled and cancelled())):
+            memo = services.extras.get("experiment_report_memo")
+        memo_context = (
+            system_prompt,
+            ctx.inputs,
+            ctx.review_decisions,
+            ctx.initial_check_criteria,
+            historical_sources,
+            env_fingerprint,
+            SANDBOX_SEEDS,
+            str(limits),
+            services.extras.get("memo_user_notes"),
+            ctx.run_id,
+            services.extras.get("lane_id"),
+        )
+        original_files = memo.snapshot() if memo else None
+
+        def report_key(files):
+            return memo.key(
+                ctx.step_id, experiment_script_path(language), language, memo_context, files
+            )
+
+        cached_wave = memo.get(report_key(original_files)) if memo else None
+        if cached_wave:
+            report, capture, final_answer = cached_wave
+            waves.append(capture)
+            criteria.observe(capture.code, capture.metrics, language)
+            _emit_progress(
+                services,
+                {
+                    "kind": "agent_note",
+                    "text": "已核对脚本、数据和产物摘要，复用本步实验报告，开始独立冷复核。",
+                },
+            )
+        else:
+            report, capture, final_answer = sandbox_wave(None, total_runs)
         usage = {
-            "runs": int(report["usage"]["runs"]),
-            "waves": int(report["attempts"]),
+            "runs": 0 if cached_wave else int(report["usage"]["runs"]),
+            "waves": 0 if cached_wave else int(report["attempts"]),
         }
         if report["status"] != "passed":
             failed_assertions = [
@@ -4121,6 +4221,23 @@ class ExperimentExecutionNode(LlmSkillNode):
             script_path = _stage_final_script(ctx, services, capture.code, language)
         # 所有波的产物并集：同名只留采用波那份，首波独有的引用要留
         artifacts = _published_artifacts(waves, capture)
+        rerun = review.get("rerun") or {}
+        if (
+            memo
+            and original_files is not None
+            and len(waves) == 1
+            and rerun.get("consistent")
+            and rerun.get("executed")
+            and review.get("verdict") == "accept"
+            and not _unresolved_blockers(review)
+        ):
+            retained = memo.snapshot()
+            if retained is not None and all(
+                retained.get(path) == digest for path, digest in original_files.items()
+            ):
+                memo.put(report_key(retained), (report, capture, final_answer))
+        if cached_wave:
+            node_metrics["report_memo_hit"] = True
 
         return NodeResult.succeeded(
             outputs={
@@ -4984,6 +5101,7 @@ class ValidationNode(LlmSkillNode):
         focus = self._focus_assumptions(ctx)
         focus_ids = [row["id"] for row in focus]
         data_files = _experiment_data_files(ctx, services, files)
+        probe = _env_fingerprint(ctx, services)
         system_prompt = template.render({
             "chosen_plan": json.dumps(plan, ensure_ascii=False),
             "experiment_summary": str(
@@ -4994,7 +5112,7 @@ class ValidationNode(LlmSkillNode):
             "risk_points": risk_points,
             "model_assumptions": assumption_material(focus),
             "data_files": ("\n".join(f"- {path}" for path in data_files) or "无") + _workbook_context(ctx, services),
-            "available_packages": self._available_packages,
+            "available_packages": _language_packages(probe, language, self._available_packages),
         })
 
         limits = _sandbox_limits(services)
@@ -5006,7 +5124,7 @@ class ValidationNode(LlmSkillNode):
             label=template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
         )
-        fingerprint = language_env_fingerprint(_env_fingerprint(ctx, services), language)
+        fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
         run_tool = sandbox_run_tool(language)
         waves: list[_SandboxCapture] = []
@@ -6620,6 +6738,7 @@ class PaperWritingNode(LlmSkillNode):
 
         experiment = dict(ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {})
         metrics = dict(experiment.get("metrics") or {})
+        probe = _env_fingerprint(ctx, services)
         system_prompt = template.render({
             "title": title,
             "figures_wanted": "\n".join(
@@ -6630,7 +6749,7 @@ class PaperWritingNode(LlmSkillNode):
             "data_files": "\n".join(f"- {path}" for path in data_files) or "无",
             "metrics": json.dumps(metrics, ensure_ascii=False),
             "frozen_numbers": str(variables.get("frozen_numbers") or "无"),
-            "available_packages": self._available_packages,
+            "available_packages": _language_packages(probe, language, self._available_packages),
         })
         expected = tuple(item["file"] for item in plan)
         llm_calls = {"count": 0}
@@ -6639,7 +6758,7 @@ class PaperWritingNode(LlmSkillNode):
             label=figures_template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
         )
-        fingerprint = language_env_fingerprint(_env_fingerprint(ctx, services), language)
+        fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
         run_tool = sandbox_run_tool(language)
         limits = _sandbox_limits(services)

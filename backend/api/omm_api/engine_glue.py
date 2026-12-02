@@ -72,8 +72,10 @@ from omm_agent_skills import (
     load_default_registry,
 )
 from omm_agent_tools.web_research import PublicWeb
-from omm_agent_tools.runners import ProcessLimits
+from omm_agent_tools.run_memo import ExperimentReportMemo
+from omm_agent_tools.runners import ProcessLimits, local_lane_limit
 from omm_agent_tools.workspace import dependency_files
+from omm_agent_tools.runners import local_languages, restrict_planning_languages
 from omm_agent_tools import (
     KNOWLEDGE_READ_TOOL,
     KNOWLEDGE_SEARCH_TOOL,
@@ -108,7 +110,7 @@ from .device_experiment_store import (
     baseline_plan, checked_experiment, enqueue_spec, find_job, paired_device, pin_baseline, retry_baseline,
 )
 from .device_leases import cancel_device_jobs
-from .device_profiles import first_run_readiness
+from .device_profiles import FirstRunCapabilities, first_run_readiness
 from .device_replay_jobs import enqueue_stage
 from .device_experiment import SPEC, CompletenessReport, ViewsReport
 from .errors import ApiError
@@ -121,6 +123,7 @@ from .orm import (
     ApprovalRequestRow,
     ArtifactRow,
     DeviceFirstRunRow,
+    ExecutorDeviceRow,
     DomainEventRow,
     DeviceHarnessInvocationRow,
     ProjectRow,
@@ -505,10 +508,34 @@ def _implementation_languages() -> tuple[str, ...]:
     """
     available = [
         language
-        for language, spec in LANGUAGE_SPECS.items()
-        if language != "python" and probe_language(spec).available
+        for language in local_languages()
+        if language != "python" and probe_language(LANGUAGE_SPECS[language]).available
     ]
-    return ("python", *available)
+    return restrict_planning_languages(("python", *available))
+
+
+def _planning_languages(session: Session, run: TaskRunRow) -> tuple[str, ...]:
+    target = (run.params or {}).get("device_first_run")
+    if not target:
+        return _implementation_languages()
+    if device_harness.requires_isolated_cuda(run):
+        return restrict_planning_languages(("python",))
+    # Experiment runs on the paired device, validation and paper figures on this
+    # worker. Only offer an optional language if both execution sites support it.
+    eligible = tuple(name for name in _implementation_languages() if name in ("python", "r"))
+    if not eligible:
+        raise ValueError("设备隔离首跑需要部署允许 Python 或 R")
+    device = session.get(ExecutorDeviceRow, target["device_id"])
+    owner = session.get(ProjectRow, run.project_id).owner
+    if device and device.owner == owner and device.token_hash and device.first_run_probe:
+        capabilities = FirstRunCapabilities.model_validate(device.first_run_probe)
+        if capabilities.harness_first_runs:
+            supported = capabilities.available_languages()
+            common = tuple(name for name in eligible if name in supported)
+            if common:
+                return common
+    # Queue the deployment's first eligible language until the paired device is ready.
+    return eligible[:1]
 
 
 @lru_cache(maxsize=1)
@@ -610,9 +637,13 @@ _PROMPT_NODE_IDS = {
     "paper_figures_review.default": TaskState.PAPER_WRITING.value,
     # R 沙盒 variant（ADR-0021 §7）：与 Python 卡同阶段归账
     "data_cleaning.sandbox.r": TaskState.DATA_PREPARATION.value,
+    "data_cleaning.sandbox.matlab": TaskState.DATA_PREPARATION.value,
     "experiment_code.sandbox.r": TaskState.EXPERIMENTING.value,
+    "experiment_code.sandbox.matlab": TaskState.EXPERIMENTING.value,
     "validating.sandbox.r": TaskState.VALIDATING.value,
+    "validating.sandbox.matlab": TaskState.VALIDATING.value,
     "paper_figures.sandbox.r": TaskState.PAPER_WRITING.value,
+    "paper_figures.sandbox.matlab": TaskState.PAPER_WRITING.value,
 }
 
 #: 提示词 → 设置中心「智能路由」的任务类型（ADR-0015 决策 3）。数据准备阶段
@@ -644,9 +675,13 @@ _PROMPT_TASK_KINDS = {
     "paper_figures_review.default": "coding",
     # R 沙盒 variant：写码跑码，按编程任务路由
     "data_cleaning.sandbox.r": "coding",
+    "data_cleaning.sandbox.matlab": "coding",
     "experiment_code.sandbox.r": "coding",
+    "experiment_code.sandbox.matlab": "coding",
     "validating.sandbox.r": "coding",
+    "validating.sandbox.matlab": "coding",
     "paper_figures.sandbox.r": "coding",
+    "paper_figures.sandbox.matlab": "coding",
 }
 
 
@@ -1287,9 +1322,7 @@ def _llm_wiring_impl(
             TaskState.MODEL_PLANNING: ModelPlanningNode(
                 registry,
                 knowledge=load_knowledge_library(),
-                implementation_languages=("python",)
-                if device_harness.requires_isolated_cuda(run)
-                else _implementation_languages(),
+                implementation_languages=_planning_languages(session, run),
             ),
             # 实验审稿人（§8.4）拿同一个知识库的两个只读工具：知识端口在场即列入
             # 子代理工具清单（工具本体已随知识库注册进 ToolBus）
@@ -1308,6 +1341,7 @@ def _llm_wiring_impl(
         }.items()
     }
     extras: dict[str, Any] = {
+        "memo_user_notes": user_notes,
         "web_research": PublicWeb(runtime_settings().web_research_enabled,
                                   runtime_settings().brave_search_api_key.get_secret_value()).research,
         "paper_user_requirements": [text for scope, text in user_notes if scope in (None, "PAPER_WRITING", "global")],
@@ -2254,7 +2288,11 @@ def _build_engine(
         scheduler=scheduler,
         shadow=shadow,
         on_divergence=_divergence_logger(run.id),
-        lane_parallelism=runtime_settings().lane_parallelism,
+        lane_parallelism=(
+            runtime_settings().lane_parallelism
+            if (run.params or {}).get("device_first_run")
+            else local_lane_limit(runtime_settings().lane_parallelism)
+        ),
     )
     return engine, services, sink
 
@@ -2453,6 +2491,10 @@ def open_engine(
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件）
         shared = TaskWorkspace(runtime_settings().workspaces_dir, run.id)
         services.extras["discard_workspace_files"] = shared.discard
+        def open_memo_artifact(ref):
+            return get_blobstore().open(ref.sha256)
+
+        services.extras["experiment_report_memo"] = ExperimentReportMemo(shared, open_memo_artifact)
 
         def lane_services(
             key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *,
@@ -2460,7 +2502,8 @@ def open_engine(
         ) -> NodeServices:
             workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256),
                                         paper=paper, resume=resume)
-            extras = {**services.extras, "discard_workspace_files": workspace.discard}
+            extras = {**services.extras, "discard_workspace_files": workspace.discard,
+                      "experiment_report_memo": ExperimentReportMemo(workspace, open_memo_artifact)}
             llm = services.llm
             if lane_id is not None:
                 if experiment is None:

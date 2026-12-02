@@ -1,6 +1,6 @@
 # ADR-0021：多语言 Runner——`code_run(language)` 统一入口、语言随方案确认钉死、R 先行
 
-- 状态：Accepted（已落地。地基层：`agents/tools` 的 Runner / `code_run` / `env_probe` 多语言探测，harness 执行体的语言路由，skills 的非 Python 诚实降级与 R 沙盒模板；接线（2026-09-19）：实验 / 检验 / 论文补图三处沙盒按方案语言选模板 variant 并走 `code_run`、脚本按语言命名落盘、复跑 / 静态检查 / 符号核验传 `language`，API 与 worker 同构注册 `code_run` 并同计账本，`IMPLEMENTATION_LANGUAGES` 随本机探测解锁；方案确认 R 的运行全链真跑 `Rscript` 有端到端测试。清洗沙盒暂固定 Python——数据准备在方案确认之前，没有语言可读，运行级语言偏好另议）
+- 状态：Accepted。Python、R 执行链与本地 MATLAB 执行器已接线。MATLAB 正版许可证冷启动待实测。
 - 日期：2026-09-09
 - 关联：ADR-0011（编排选型：有界循环与节点注册表）、ADR-0013（终态可返工）、设计文档 §7「执行体：沙盒 Agent 与多语言运行」（§7.2 沙箱分级、§7.3 可复现性、§7.4 多语言 Runner 与 v3.42 语言范围拍板、§7.5 运行记忆化）、§13.3 本地执行器与能力路由
 
@@ -16,7 +16,7 @@
 
 `agents/tools` 新增 `code_run`（`CodeRunSandbox`，tier `execute`）：`arguments = {code, language?, timeout_s?}`，`language` 缺省 `python`，别名归一（`python3 / py → python`、`rscript → r`，与 skills 的方案卡别名表逐字同口径，测试锁对照）。每种语言一个 `LanguageSpec`（脚本名、启动参数模板、可执行文件候选、额外环境透传、探测方式），共用同一个 `SubprocessRunner` 执行核——脚本落 `steps/<step>/<main.ext>`、cwd = 工作区根、环境白名单、超时、stdout / stderr 截断、新建文件按后缀采集为产物；指标协议语言中立（`OMM_METRICS_JSON:` 行 / `metrics.json`）。
 
-路由三条硬纪律：语言已登记但本部署无执行器（MATLAB / Julia）→ `failed` + 文案「尚无执行器…当前可用：python、r。不会自动换用其它语言运行」；语言认得但未启用或运行时未安装 → `failed` + 可行动的安装提示；认不出 → `[E210]` 参数错误。**绝不**替模型换语言。
+路由按已登记语言、部署启用状态和运行时探测结果分别报错。未知语言返回 E210，执行阶段只运行 G1 确认的语言。
 
 `python_run`（`PythonSandbox`）改为同一执行核的薄壳：名字、构造签名、输出键集、文案逐字不变——预算账本（`tool == python_run` 计沙箱次数）、评测金轨迹、既有装配点继续工作，迁移到 `code_run` 是装配层的事。
 
@@ -44,18 +44,18 @@ harness `SandboxTask` 新增 `language`（缺省 `python`）与 `run_tool`（缺
 
 `<stage>.sandbox.<lang>`：`experiment_code / data_cleaning / validating / paper_figures` 各有 `.sandbox.r` 变体，与 Python 卡同阶段、同占位符、同必填输出键（节点换模板不换变量与终答校验），正文换成 R 纪律（`code_run` + language 固定、`--vanilla` 相对路径、只准基础 R / recommended / 可用包且禁 `install.packages()`、`set.seed`、`sprintf` 指标行、显式 `png()/svg()` + `dev.off()`、`tryCatch` 隔离画图、`stop()` 非零退出）。节点按任务卡语言选 variant、`experiment.R` 路径、`engine_glue` 的 prompt → 节点 / 任务类型映射补四个 id 归接线刀。
 
-### 8. 明确不做（本阶段）
+### 8. 本地执行和复算
 
-- MATLAB Runner：按当前顺位挂本地执行代理（§13.3）之后；今天只登记为「已知语言、尚无执行器」让路由文案对得上 G1。
-- Tier-L 资源限额 / 禁网：随本地执行代理批次；Tier0 的诚实边界不变（网络与孙进程未拦截，只是超时现在能杀干净）。
-- 不给模型「Python or R？」的选择权：语言在方案阶段由归约人在可用列表里选、G1 确认，执行阶段只执行。
-- 不用 PDF 做图件、不引入 AI 生成示意图：图件必须是真实数据画出的 png / svg。
+G1 的候选语言取运行时探测结果。部署可用 `OMM_IMPLEMENTATION_LANGUAGES=python,r` 收窄候选。配对设备承担实验时，R 需要设备报告隔离 R 能力，并且承担验证和绘图的 worker 可以运行 R。隔离 CUDA 任务使用 Python。设备离线时，作业排队等待。
 
-## 结果
+本机操作者用进程环境变量 `OMM_LOCAL_MATLAB=1` 启用 MATLAB，必要时用 `OMM_MATLAB_EXECUTABLE` 指定绝对路径。执行器用 `-batch` 验证许可证、版本和工具箱，按所选语言发布 `.m` 代码。清洗发生在 G1 之前，默认为 Python，可用运行参数 `cleaning_language` 指定。验证、补图和独立复跑沿用已确认语言。
 
-- `code_run` 在两种语言上跑通统一契约（同一执行核、同一产物采集、同一指标协议）；本机与 CI（`r-lib/actions/setup-r`）都有真 R 用例，无 R 时用例如实 skip 而不是假绿。
-- 方案阶段确认的语言到执行阶段不会被模型或系统悄悄换掉；换语言的每一次尝试都留下一条可审计的退回观察。
-- 沙箱超时对多进程运行时真正生效，孙进程不再拖住管道。
-- 代价与边界：R 冷启动约 1 s / 次；探测首次调用起子进程（进程内缓存）；非 Python 脚本的静态检查与符号核验为空档，靠审稿人与人补位，材料里明写。
-- 接线刀清单（2026-09-19 已全部落地）：节点任务卡带语言与 `code_run`、模板按语言选 variant、API / worker 注册 `code_run` 并给 `env_probe` 接入 `code_run.probes`、账本并计 `code_run`、`IMPLEMENTATION_LANGUAGES` 随探测解锁、静态检查 / 符号核验传 `language`；评测的脚本化工具面本就按「非工作区工具即运行」处理 `code_run`，无需改动。
-- 接线后的边界：清洗沙盒仍固定 Python（数据准备先于方案确认）；缺某语言的沙盒模板时实验节点显式失败点名模板 id、检验 / 补图如实跳过，都不换语言；补图的 R 渲染链有模板但未走查；MATLAB Runner 按当前顺位仍待。
+确定性实验可设置 `params.memoize_experiments=true`。连续试算命中时复用上一次成功的产物。相同步骤重新进入时，worker 核对脚本、工作区文件、参数、运行时和已采用产物的 SHA-256，再复用此前冷复核通过的沙盒报告。缓存保存在当前 worker 进程内，最多保留八份报告。显式重做、审稿修复、收尾重放和独立复核都走实际执行。
+
+`params.matlab_warm=true` 让同一步骤的初次试算共用一个 MATLAB 进程，每个 worker 同时使用一个执行席位。切换步骤、冷复核、取消或超时会回收会话；空闲 30 秒自动退出。有进程资源配额的试算使用独立进程。
+
+独立设备工具的 `--run-task --isolated` 支持 Windows AppContainer + Job Object 和 Linux x86_64 bubblewrap。执行器校验选定的脚本和输入，只导出清单声明的文件；v6 回执记录隔离策略与配额，冷复算要求原系统和策略。仅离线任务可用命令行显式授权客户端联网，复算时须再次授权。配对 Harness 的远程首次执行仍使用 Linux 隔离运行时。MATLAB 使用本机信任的原生执行路径。使用方法见[设备执行器](../../backend/device/README.md)。
+
+## 验收
+
+Python、R 使用实际解释器测试。R 覆盖附件清洗、方案确认、实验、检验、论文补图与独立复跑。MATLAB 的接口与会话协议有独立回归，持证机器使用 `python tools/verify-local-matlab.py` 验证实际冷启动、冷复算、热会话复位和输出摘要。

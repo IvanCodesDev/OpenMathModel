@@ -31,6 +31,7 @@ from omm_agent_skills import (
     ValidationNode,
     load_default_registry,
 )
+from omm_agent_tools.runners import local_languages, restrict_planning_languages
 from omm_agent_tools import LANGUAGE_SPECS, load_knowledge_library, probe_language
 
 from .runtime import WorkerConfig, WorkerRuntime
@@ -91,10 +92,10 @@ def available_implementation_languages() -> tuple[str, ...]:
     """
     available = [
         language
-        for language, spec in LANGUAGE_SPECS.items()
-        if language != "python" and probe_language(spec).available
+        for language in local_languages()
+        if language != "python" and probe_language(LANGUAGE_SPECS[language]).available
     ]
-    return ("python", *available)
+    return restrict_planning_languages(("python", *available))
 
 
 def build_real_nodes(

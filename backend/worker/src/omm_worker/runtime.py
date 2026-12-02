@@ -72,7 +72,8 @@ from omm_agent_tools import (
     sandbox_workspace_specs,
     table_profile_spec,
 )
-from omm_agent_tools.runners import OUTPUT_LIMIT, ProcessLimits
+from omm_agent_tools.run_memo import ExperimentReportMemo
+from omm_agent_tools.runners import OUTPUT_LIMIT, ProcessLimits, local_lane_limit
 
 from .code_identity import StampingSink, process_code
 from .event_store import JsonlEventStore
@@ -349,7 +350,7 @@ class WorkerRuntime:
             scheduler=scheduler,
             shadow=shadow,
             on_divergence=on_divergence,
-            lane_parallelism=self.config.lane_parallelism,
+            lane_parallelism=local_lane_limit(self.config.lane_parallelism),
         )
         return engine, services
 
@@ -386,6 +387,14 @@ class WorkerRuntime:
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件；
         # 与 API 侧 open_engine 同构）
         services.extras["discard_workspace_files"] = workspace.discard
+        run_root = TaskWorkspace(self.config.workspaces_dir, snapshot.run_id)
+        def open_memo_artifact(ref):
+            path = run_root.resolve(f"artifacts/{ref.artifact_id}/{Path(ref.uri).name}")
+            return path.open("rb") if path.is_file() else None
+
+        services.extras["experiment_report_memo"] = ExperimentReportMemo(
+            workspace, open_memo_artifact
+        )
         limits = self.config.sandbox_limits
         if limits is not None:
             services.extras["sandbox_limits"] = limits

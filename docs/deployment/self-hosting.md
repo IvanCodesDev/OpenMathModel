@@ -285,6 +285,10 @@ curl --fail http://127.0.0.1:8000/api/health
 
 更新前备份并等待在途步骤完成。独立部署时先停止工作流 Worker，再停止 API。更新代码和依赖、完成 Alembic 迁移与前端构建后，先启动 API 并检查健康接口，再启动同版本的 Worker。已排队的设备作业保存在数据库中，设备恢复连接后可继续领取。当前没有完整应用的镜像发布、集群部署或滚动升级方案。
 
+### 本机多语言建模
+
+在启动 API 和 worker 的进程环境中设置 `OMM_IMPLEMENTATION_LANGUAGES` 可限制 G1 的语言列表，例如 `python,r`。要在本机启用持证 MATLAB，再设置 `OMM_LOCAL_MATLAB=1`；安装位置不在 PATH 或标准目录时可指定 `OMM_MATLAB_EXECUTABLE`。重启相应进程后，G1 按实际探测结果列出语言。运行参数 `cleaning_language`、`memoize_experiments` 与 `matlab_warm` 分别控制清洗语言、确定性试算复用及 MATLAB 试算会话。执行和复核规则见 [ADR-0021](../adr/0021-multi-language-runner-and-code-run.md)。
+
 ## 论文草稿同步
 
 登录后，项目编辑器将正文保存到项目草稿。其他设备打开同一项目即可恢复。云端版本已更新时，编辑器保留本页内容并提示选择版本。若看到“云端未同步”，可在连接恢复后点击“立即保存”。阶段论文与交付包保留各自的版本和审批记录。
