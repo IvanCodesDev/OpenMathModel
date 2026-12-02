@@ -9,6 +9,10 @@ from sqlalchemy import and_, case, delete, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from .device_experiment import SPEC, DeviceTaskManifest
+from .device_first_jobs import cancel_first, first_candidate, reserve_first
+from .device_harness import release_run_journal
+from .device_replay_jobs import cancel_replays, release_replays, replay_candidate, reserve_replay
+from .device_types import LEASE_SECONDS, MAX_ATTEMPTS, ReplayProgram
 from .device_profiles import (
     ExecutionReceipt,
     ExecutorProfile,
@@ -19,10 +23,7 @@ from .orm import DeviceExperimentAttemptRow as Attempt
 from .orm import DeviceExperimentRow, ExecutorDeviceRow
 from .orm import DeviceOutputChunkRow as Chunk
 from .orm import DeviceProbeRow as Probe
-
-MAX_ATTEMPTS = 3
-LEASE_SECONDS = 120
-
+from .orm import DeviceReplayJobRow as Replay
 
 class Lease(BaseModel):
     lease: str = Field(min_length=1, max_length=128)
@@ -89,6 +90,12 @@ def cancel_device_jobs(
 ) -> None:
     if (run_id is None) == (device_id is None):
         raise ValueError("需要一个取消范围")
+    cancel_first(db, run_id=run_id, device_id=device_id)
+    if run_id is None:
+        release_replays(db, Replay.device_id == device_id, "revoked", int(time.time()))
+    else:
+        cancel_replays(db, Replay.run_id == run_id, int(time.time()))
+        release_run_journal(db, run_id)
     for model in (Probe, DeviceExperimentRow):
         scope = model.run_id == run_id if run_id is not None else model.device_id == device_id
         db.execute(
@@ -122,6 +129,12 @@ def claim_next(
     chunked_rows: bool = False,
     chunked_outputs: bool = False,
     execution_events: bool = False,
+    replay_programs: tuple[ReplayProgram, ...] = (),
+    native_cuda_evidence: bool = False,
+    first_languages: tuple[str, ...] = (),
+    harness_first_runs: bool = False,
+    return_first_runtime: bool = False,
+    first_cuda_target=None,
 ) -> dict | None:
     """Reserve the oldest eligible job across the requested queues in one transaction."""
     now = int(time.time())
@@ -139,10 +152,32 @@ def claim_next(
         .exists()
         for model in models
     ]
+    programs = [
+        (p.language, p.code_sha256)
+        for p in replay_programs
+        if profile and p.language in profile.languages and profile.languages[p.language].available
+    ]
+    ready = []
+    if first_languages or first_cuda_target:
+        candidate = first_candidate(
+            db,
+            device,
+            first_languages,
+            now,
+            harness_first_runs=harness_first_runs,
+            cuda_target=first_cuda_target,
+        )
+        work.append(candidate.exists())
+        ready.append(candidate)
+    if programs:
+        fingerprint = profile.digest()
+        candidate = replay_candidate(
+            db, device, programs, fingerprint, now, native_cuda=native_cuda_evidence,
+        )
+        work.append(candidate.exists())
+        ready.append(candidate)
     if not db.scalar(select(or_(*work))):
         return None
-
-    ready = []
     for model in models:
         reconcile_leases(db, device.id, now, model)
         kind = "probe" if model is Probe else "experiment"
@@ -172,8 +207,31 @@ def claim_next(
     if first is None:
         return None
     kind, job_id = first
-    model = Probe if kind == "probe" else DeviceExperimentRow
     lease = secrets.token_urlsafe(24)
+    if kind == "first_run":
+        return reserve_first(
+            db,
+            device,
+            job_id,
+            lease,
+            digest(lease),
+            now,
+            return_runtime=return_first_runtime,
+            languages=first_languages,
+            cuda_target=first_cuda_target,
+        )
+    if kind == "replay":
+        return reserve_replay(
+            db,
+            device,
+            job_id,
+            lease,
+            digest(lease),
+            fingerprint,
+            now,
+            native_cuda=native_cuda_evidence,
+        )
+    model = Probe if kind == "probe" else DeviceExperimentRow
     values = {
         "status": "leased",
         "lease_hash": digest(lease),

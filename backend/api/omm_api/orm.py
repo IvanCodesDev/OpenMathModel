@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -82,6 +83,15 @@ class ExecutorDeviceRow(Base):
     token_hash: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
     profile: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
     last_seen_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+    first_run_probe: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True))
+    first_run_probe_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+
+
+class ExperimentDeviceDefaultRow(Base):
+    __tablename__ = "experiment_device_defaults"
+
+    owner: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("executor_devices.id", ondelete="CASCADE"))
 
 
 class DeviceLeaseFields:
@@ -121,6 +131,87 @@ class DeviceExperimentRow(DeviceLeaseFields, Base):
     spec: Mapped[dict[str, Any]] = mapped_column(JSON)
     artifact_id: Mapped[Optional[str]] = mapped_column(String(64))
     output_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+
+
+class DeviceFirstRunRow(DeviceLeaseFields, Base):
+    """Pinned input bundle and its first result, scoped to a run and paired device."""
+
+    __tablename__ = "device_first_runs"
+    __table_args__ = (
+        UniqueConstraint("run_id", "device_id", "task_sha256", name="uq_first_run_target_task"),
+        Index("ix_first_run_claim", "device_id", "status", "language", "created_at"),
+    )
+    language: Mapped[str] = mapped_column(String(16))
+    task_sha256: Mapped[str] = mapped_column(String(64))
+    code_sha256: Mapped[str] = mapped_column(String(64))
+    package: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    result: Mapped[Optional[bytes]] = mapped_column(LargeBinary, deferred=True)
+    failure_reason: Mapped[Optional[str]] = mapped_column(String(16))
+    result_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    retry_from: Mapped[int] = mapped_column(Integer)
+    requires_cuda: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    cuda_image: Mapped[Optional[str]] = mapped_column(String(71))
+    cuda_device: Mapped[Optional[str]] = mapped_column(String(48))
+    runtime_returns: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+
+
+class DeviceHarnessInvocationRow(Base):
+    """Ordered Harness journal; an interrupted tool call may already have an assigned job."""
+    __tablename__ = "device_harness_invocations"
+    run_id: Mapped[str] = mapped_column(ForeignKey("task_runs.id", ondelete="CASCADE"), primary_key=True)
+    step_id: Mapped[str] = mapped_column(ForeignKey("step_runs.id", ondelete="CASCADE"), primary_key=True)
+    lane_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[Optional[str]] = mapped_column(ForeignKey("device_first_runs.id", ondelete="CASCADE"), unique=True)
+    request_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    # Retain the source ID even if evidence is unavailable. A reviewer must never
+    # fall through to ordinary workspace publication when its source is missing.
+    review_source_job_id: Mapped[Optional[str]] = mapped_column(String(64))
+    record: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True), deferred=True)
+    output_state: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True), deferred=True)
+    result: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True), deferred=True)
+
+
+class DeviceReplayJobRow(DeviceLeaseFields, Base):
+    """A background reproduction of one immutable experiment version and lane."""
+
+    __tablename__ = "device_replay_jobs"
+    __table_args__ = (
+        UniqueConstraint("stage_output_id", "lane_key", name="uq_device_replay_stage_lane"),
+        Index("ix_device_replay_claim", "status", "language", "code_sha256", "created_at"),
+        Index("ix_device_replay_run", "run_id", "stage_version"),
+    )
+
+    device_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("executor_devices.id", ondelete="SET NULL")
+    )
+    stage_output_id: Mapped[str] = mapped_column(ForeignKey("stage_outputs.id", ondelete="CASCADE"))
+    stage_version: Mapped[int] = mapped_column(Integer)
+    lane_id: Mapped[Optional[str]] = mapped_column(Text)
+    lane_key: Mapped[str] = mapped_column(String(64))
+    retry_from: Mapped[int] = mapped_column(Integer)
+    language: Mapped[Optional[str]] = mapped_column(String(16))
+    code_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    task_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    result_sha256: Mapped[Optional[str]] = mapped_column(String(64))
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+
+
+class DeviceReplayAttemptRow(Base):
+    __tablename__ = "device_replay_attempts"
+
+    job_id: Mapped[str] = mapped_column(
+        ForeignKey("device_replay_jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    delivery: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(64))
+    profile_sha256: Mapped[str] = mapped_column(String(64))
+    lease_hash: Mapped[str] = mapped_column(String(64))
+    claimed_at: Mapped[int] = mapped_column(BigInteger)
+    ended_at: Mapped[Optional[int]] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(20))
     error: Mapped[Optional[str]] = mapped_column(String(500))
 
 
@@ -252,6 +343,18 @@ class StageOutputRow(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ReplayVerificationRow(Base):
+    __tablename__ = "experiment_replay_verifications"
+
+    stage_output_id: Mapped[str] = mapped_column(
+        ForeignKey("stage_outputs.id", ondelete="CASCADE"), primary_key=True
+    )
+    result_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    lane_id: Mapped[Optional[str]] = mapped_column(String(200))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    report: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
 
 
 class RunNoteRow(Base):
