@@ -5,8 +5,10 @@ import hashlib
 import io
 import os
 import tempfile
+from http.client import IncompleteRead
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +21,13 @@ UV_RELEASES = {
         "43/0e/eba3b430e236a062ecb6a3fc953071ef62fd02fd978edfd69be8c498c25d",
         "win_amd64",
         "a49cf2bde46a181f3d22927221a8e9f1254c38b7d810a3d3a697c42f5053537f",
+        21586117,
     ),
     "linux-x64": (
         "ea/e6/b8f4c5f3b01ec504207edf733ffa51e896bd4b87479fc83261f3b5ba3cb2",
         "manylinux_2_17_x86_64.manylinux2014_x86_64",
         "3bb292d959fa73000d524159cd5f3c1aa1cf2db9cc3005ccdec06911a9998e84",
+        23553966,
     ),
 }
 
@@ -39,13 +43,51 @@ def source(archive: ZipFile, name: str, path: Path) -> None:
     add(archive, name, path.read_text(encoding="utf-8").encode())
 
 
+def download_wheel(url: str, size: int) -> bytes:
+    """Keep completed ranges when a build host's download connection drops."""
+    data = bytearray()
+    while len(data) < size:
+        start = len(data)
+        end = min(start + 2 * 1024 * 1024, size) - 1
+        request = Request(url, headers={"Range": f"bytes={start}-{end}"})
+        for attempt in range(3):
+            try:
+                with urlopen(request, timeout=30) as response:
+                    if response.status == 200:  # The server ignored Range.
+                        whole = response.read(size + 1)
+                        if len(whole) != size:
+                            raise OSError("Incomplete uv wheel download")
+                        return whole
+                    if (
+                        response.status != 206
+                        or response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}"
+                    ):
+                        raise ValueError("Unexpected byte range while downloading the uv wheel")
+                    block = response.read(end - start + 2)
+                    if len(block) != end - start + 1:
+                        raise OSError(f"Incomplete uv wheel range {start}-{end}")
+                data.extend(block)
+                break
+            except (OSError, IncompleteRead) as exc:
+                if isinstance(exc, HTTPError) and exc.code < 500 and exc.code not in (408, 429):
+                    raise
+                if attempt == 2:
+                    raise OSError(
+                        f"Could not download uv bytes {start}-{end}; use --uv-wheel with a cached copy"
+                    ) from exc
+    return bytes(data)
+
+
 def add_bootstrap(archive: ZipFile, target: str, local_wheel: Path | None) -> None:
-    upstream_path, tag, digest = UV_RELEASES[target]
+    upstream_path, tag, digest, size = UV_RELEASES[target]
     filename = f"uv-{UV_VERSION}-py3-none-{tag}.whl"
     url = f"https://files.pythonhosted.org/packages/{upstream_path}/{filename}"
-    with local_wheel.open("rb") if local_wheel else urlopen(url, timeout=90) as stream:
-        payload = stream.read(32 * 1024 * 1024)
-    if hashlib.sha256(payload).hexdigest() != digest:
+    if local_wheel:
+        with local_wheel.open("rb") as stream:
+            payload = stream.read(size + 1)
+    else:
+        payload = download_wheel(url, size)
+    if len(payload) != size or hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError(f"Expected SHA-256 {digest} for {filename}")
     windows = target == "windows-x64"
     executable = "uv.exe" if windows else "uv"

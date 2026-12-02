@@ -7,9 +7,10 @@ import logging
 import os
 import platform
 import re
+import secrets
 import sys
-import tempfile
 import time
+from contextlib import suppress
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -156,10 +157,13 @@ class OutputSnapshot:
                 ],
                 separators=(",", ":"),
             ).encode()
-            with tempfile.NamedTemporaryFile(
-                dir=self.path.parent, prefix=self.identity + "-", suffix=".partial", delete=False
-            ) as out:
-                temporary = Path(out.name)
+            # Windows tempfile retries PermissionError as a possible name collision.
+            # This cache is optional: try one exclusive, private name and yield to transfer.
+            candidate = self.path.with_name(f"{self.identity}-{secrets.token_hex(16)}.partial")
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            fd = os.open(candidate, flags, 0o600)
+            temporary = candidate
+            with os.fdopen(fd, "wb") as out:
                 out.write(len(metadata).to_bytes(4, "big"))
                 out.write(self.tag(metadata))
                 out.write(metadata)
@@ -173,11 +177,9 @@ class OutputSnapshot:
         except OSError:
             logging.warning("Device output cache unavailable; continuing with in-memory outputs")
         finally:
-            if temporary:
-                try:
+            if temporary is not None:
+                with suppress(OSError):
                     temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     def discard(self):
         try:

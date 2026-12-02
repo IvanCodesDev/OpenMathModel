@@ -1,0 +1,79 @@
+name: Device script execution
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &device_paths
+      - '.github/workflows/device-science.yml'
+      - 'backend/device/**'
+      - 'backend/api/omm_api/device_*.py'
+      - 'agents/core/**'
+      - 'agents/tools/**'
+      - 'tools/build-device-bundle.py'
+      - 'tools/verify-device-science.py'
+      - 'tools/verify-device-first-run.py'
+  pull_request:
+    paths: *device_paths
+
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: windows-latest
+            target: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and unpack native distribution
+        shell: bash
+        run: |
+          python tools/build-device-bundle.py device.zip --target "${{ matrix.target }}"
+          python -m zipfile -e device.zip "device install"
+      - name: Install locked profiles and replay offline
+        run: python tools/verify-device-science.py "device install"
+      - name: Verify Windows refuses both v1 and Harness v2 first execution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& ".\device install\.venv\Scripts\python.exe" -I tools/verify-device-first-run.py "device install" --expect-unavailable'
+
+  isolated-first-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install distribution runtimes and bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap libseccomp2 r-base-core
+          # Keep Ubuntu's global user-namespace policy; grant only the distro
+          # bubblewrap executable its required permission on this disposable runner.
+          if ! /usr/bin/bwrap --unshare-user --disable-userns --ro-bind /usr /usr \
+              --symlink usr/lib /lib --symlink usr/lib64 /lib64 -- /usr/bin/true; then
+            sudo apparmor_parser --add <<'PROFILE'
+          abi <abi/4.0>,
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+      - name: Prepare locked device installation
+        run: |
+          python tools/build-device-bundle.py device.zip --target linux-x64
+          python -m zipfile -e device.zip "device install"
+          sh "device install/device.sh" --doctor
+      - name: Verify v1 output files and Harness v2 stdout metrics in isolated Python and R
+        run: '"device install/.venv/bin/python" -I tools/verify-device-first-run.py "device install"'

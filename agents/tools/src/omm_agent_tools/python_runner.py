@@ -33,6 +33,7 @@ process group. Scripts retain the account's filesystem and network access.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -66,25 +67,27 @@ _MAX_ARTIFACTS = MAX_ARTIFACTS
 _MAX_ARTIFACT_BYTES = MAX_ARTIFACT_BYTES
 _KIND_BY_SUFFIX = KIND_BY_SUFFIX
 
-#: GPU probe budget. Generous because a cold torch import plus CUDA driver
-#: init can take tens of seconds on Windows; callers cache the result so the
-#: cost is paid once per process.
+#: Cold torch imports and CUDA driver initialization can take tens of seconds on Windows.
 _GPU_PROBE_TIMEOUT_S = 60.0
 
-#: Executed via ``python -I -c`` under the exact sandbox conditions. Prints a
-#: single JSON line; ``{"cuda": false}`` covers torch missing, a CPU-only
-#: torch build, and no usable device alike — callers need no distinction.
+#: Check a kernel and its result on the same interpreter used for native tasks.
 _GPU_PROBE_SCRIPT = """\
 import json
 info = {"cuda": False}
 try:
     import torch
-    if torch.cuda.is_available() and torch.cuda.device_count() > 0:
+    if torch.version.cuda and torch.cuda.is_available():
+        values = torch.tensor([17, 25], device="cuda:0", dtype=torch.int64)
+        if not values.is_cuda or values.sum().item() != 42:
+            raise RuntimeError("CUDA arithmetic check failed")
         props = torch.cuda.get_device_properties(0)
         info = {
             "cuda": True,
-            "name": torch.cuda.get_device_name(0),
-            "vram_gb": round(props.total_memory / 1024 ** 3, 1),
+            "device_name": props.name,
+            "total_memory_mib": props.total_memory // (1024 * 1024),
+            "compute_capability": f"{props.major}.{props.minor}",
+            "torch_version": str(torch.__version__),
+            "cuda_version": torch.version.cuda,
         }
 except Exception:
     pass
@@ -97,12 +100,8 @@ def _sandbox_env() -> dict[str, str]:
     return runner_env(PYTHON_SPEC)
 
 
-def parse_gpu_probe_output(stdout: str) -> str | None:
-    """Extract a GPU descriptor from probe stdout, or None for CPU-only.
-
-    Scans from the last line backwards because stray package warnings may
-    precede the probe's own JSON line.
-    """
+def _gpu_info(stdout: str) -> dict:
+    """Ignore package banners before the probe's JSON line."""
     for line in reversed(stdout.strip().splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -113,30 +112,11 @@ def parse_gpu_probe_output(stdout: str) -> str | None:
             continue
         if not isinstance(info, dict):
             continue
-        if info.get("cuda") is not True:
-            return None
-        name = str(info.get("name") or "").strip() or "CUDA GPU"
-        vram_gb = info.get("vram_gb")
-        if isinstance(vram_gb, (int, float)) and vram_gb > 0:
-            return f"{name}, {vram_gb} GB VRAM"
-        return name
-    return None
+        return info if info.get("cuda") is True else {}
+    return {}
 
 
-def probe_sandbox_gpu(
-    python_executable: str | None = None,
-    timeout_s: float = _GPU_PROBE_TIMEOUT_S,
-) -> str | None:
-    """Report the CUDA GPU usable from sandbox code, or None for CPU-only.
-
-    Probes with the exact conditions ``python_run`` uses — same interpreter,
-    ``-I -X utf8`` isolation, scrubbed environment — because that is the only honest
-    answer to "will generated GPU code actually run here?" (e.g. torch
-    installed only in user site-packages imports fine in the parent process
-    but not under ``-I``). Every failure mode — no torch, CPU-only build,
-    driver trouble, timeout — degrades to None so callers fall back to CPU
-    wording instead of steering code onto hardware that is not there.
-    """
+def _run_gpu_probe(python_executable: str | None, timeout_s: float) -> str:
     try:
         proc = subprocess.run(
             [python_executable or sys.executable, "-I", "-X", "utf8", "-c", _GPU_PROBE_SCRIPT],
@@ -148,10 +128,52 @@ def probe_sandbox_gpu(
             timeout=timeout_s,
         )
     except (subprocess.TimeoutExpired, OSError):
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def probe_native_cuda(
+    python_executable: str | None = None, timeout_s: float = _GPU_PROBE_TIMEOUT_S,
+) -> dict | None:
+    """Return measured facts for the native interpreter's first visible CUDA device."""
+    return parse_native_cuda(_run_gpu_probe(python_executable, timeout_s))
+
+
+def parse_native_cuda(stdout: str) -> dict | None:
+    """Validate the five measured facts shared by native and container CUDA probes."""
+    info = _gpu_info(stdout)
+    text_fields = {"device_name": 128, "torch_version": 64, "cuda_version": 32}
+    facts = {}
+    for key, limit in text_fields.items():
+        value = info.get(key)
+        if not isinstance(value, str) or not 1 <= len(value) <= limit or not value.isprintable():
+            return None
+        facts[key] = value
+    capability = info.get("compute_capability")
+    memory = info.get("total_memory_mib")
+    if not isinstance(capability, str) or not re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}", capability):
         return None
-    if proc.returncode != 0:
+    if type(memory) is not int or not 0 < memory <= 16777216:
         return None
-    return parse_gpu_probe_output(proc.stdout)
+    return {**facts, "compute_capability": capability, "total_memory_mib": memory}
+
+
+def parse_gpu_probe_output(stdout: str) -> str | None:
+    """Render both current and legacy probe records for the modeling prompt."""
+    info = _gpu_info(stdout)
+    if not info:
+        return None
+    name = str(info.get("device_name") or info.get("name") or "CUDA GPU").strip()
+    memory = info.get("total_memory_mib")
+    gb = round(memory / 1024, 1) if type(memory) is int else info.get("vram_gb")
+    return f"{name}, {gb} GB VRAM" if isinstance(gb, (int, float)) and gb > 0 else name
+
+
+def probe_sandbox_gpu(
+    python_executable: str | None = None, timeout_s: float = _GPU_PROBE_TIMEOUT_S,
+) -> str | None:
+    """Describe CUDA to the modeling prompt after executing with python_run's environment."""
+    return parse_gpu_probe_output(_run_gpu_probe(python_executable, timeout_s))
 
 
 def _artifact_kind(name: str) -> str:

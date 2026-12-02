@@ -200,10 +200,14 @@ _PYTHON_PACKAGE_CANDIDATES: tuple[str, ...] = (
 #: 的诚实答案（GPU 探针的同一教训：用户 site-packages 里的包在父进程 import 得到、
 #: 在 -I 下不行）。
 _PYTHON_PROBE_SCRIPT = (
-    "import importlib.util, json, platform\n"
+    "import importlib.metadata as meta, importlib.util, json, platform\n"
     f"cands = {json.dumps(list(_PYTHON_PACKAGE_CANDIDATES))}\n"
     "pk = [n for n in cands if importlib.util.find_spec(n) is not None]\n"
-    "info = {'version': platform.python_version(), 'packages': pk}\n"
+    "versions = {}\n"
+    "for name in pk:\n"
+    "    try: versions[name] = meta.version('scikit-learn' if name == 'sklearn' else name)\n"
+    "    except meta.PackageNotFoundError: pass\n"
+    "info = {'version': platform.python_version(), 'packages': pk, 'package_versions': versions}\n"
     "print('OMM_PROBE_JSON: ' + json.dumps(info))\n"
 )
 
@@ -225,9 +229,11 @@ PYTHON_SPEC = LanguageSpec(
     version_argv=("--version",),
     probe_argv=("{executable}", "-I", "-X", "utf8", "-c", _PYTHON_PROBE_SCRIPT),
     package_candidates=_PYTHON_PACKAGE_CANDIDATES,
+    env_passthrough=("CUDA_VISIBLE_DEVICES",),
     env_overrides=(
         ("PYTHONIOENCODING", "utf-8"),
         ("PYTHONUTF8", "1"),
+        ("MPLBACKEND", "Agg"),
         ("MPLCONFIGDIR", MPLCONFIGDIR),
     ),
 )
@@ -256,9 +262,11 @@ _R_PROBE_SCRIPT = (
     f"pk <- c({_R_PACKAGE_VECTOR}); "
     "ok <- vapply(pk, function(p) suppressWarnings(requireNamespace(p, quietly = TRUE)), "
     "logical(1)); "
+    'vers <- vapply(pk[ok], function(p) as.character(utils::packageVersion(p)), character(1)); '
     'cat("OMM_PROBE_JSON: {\\"version\\": \\"", R.version$major, ".", R.version$minor, '
     '"\\", \\"packages\\": [", paste(sprintf("\\"%s\\"", pk[ok]), collapse = ", "), '
-    '"]}\\n", sep = "")'
+    '"], \\"package_versions\\": {", paste(sprintf("\\"%s\\":\\"%s\\"", pk[ok], vers), collapse = ","), '
+    '"}}\\n", sep = "")'
 )
 
 R_SPEC = LanguageSpec(
@@ -319,6 +327,11 @@ def runner_env(spec: LanguageSpec) -> dict[str, str]:
         if key in os.environ:
             env[key] = os.environ[key]
     env.update(spec.env_overrides)
+    # Matplotlib uses WINDIR to discover installed fonts on the first render.
+    if os.name == "nt" and spec.language == "python":
+        windows_dir = os.environ.get("WINDIR") or env.get("SYSTEMROOT")
+        if windows_dir:
+            env["WINDIR"] = windows_dir
     # Windows R's UCRT rejects the POSIX name C.UTF-8 and silently parses UTF-8
     # script literals in the C code page. Keep C sorting and a UTF-8 character set.
     locale = (env.get("LC_ALL") or env.get("LANG", "")).lower()
@@ -399,6 +412,8 @@ class LanguageProbe:
     executable: str | None
     packages: tuple[str, ...]
     detail: str
+    # None indicates a legacy or version-only probe. An empty mapping was actually measured.
+    package_versions: tuple[tuple[str, str], ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -420,9 +435,10 @@ def clear_probe_cache() -> None:
         _probe_cache.clear()
 
 
-def _parse_probe_output(text: str) -> tuple[str | None, tuple[str, ...]]:
+def _parse_probe_output(text: str) -> tuple[str | None, tuple[str, ...], dict[str, str] | None]:
     version: str | None = None
     packages: tuple[str, ...] = ()
+    versions = None
     for match in _PROBE_LINE.finditer(text):
         try:
             payload = json.loads(match.group(1))
@@ -435,12 +451,18 @@ def _parse_probe_output(text: str) -> tuple[str | None, tuple[str, ...]]:
         raw_packages = payload.get("packages")
         if isinstance(raw_packages, list):
             packages = tuple(str(item) for item in raw_packages if str(item).strip())
-    return version, packages
+            raw_versions = payload.get("package_versions")
+            if isinstance(raw_versions, dict):
+                versions = {
+                    name: value for name, value in raw_versions.items()
+                    if name in packages and isinstance(value, str) and value
+                }
+    return version, packages, versions
 
 
 def _run_probe(
     spec: LanguageSpec, executable: str, timeout_s: float
-) -> tuple[str | None, tuple[str, ...], str]:
+) -> tuple[str | None, tuple[str, ...], dict[str, str] | None, str]:
     """跑一次探测子进程：优先带包清单的 probe_argv，退回只探版本的 version_argv。
 
     与正式运行走同一个 :func:`run_process_tree`（同环境、同超时杀树语义）：探测挂住
@@ -457,24 +479,24 @@ def _run_probe(
                 timeout_s=timeout_s,
             )
         except OSError as exc:
-            return None, (), f"探测子进程失败：{type(exc).__name__}: {exc}"
+            return None, (), None, f"探测子进程失败：{type(exc).__name__}: {exc}"
         if done.timed_out:
-            return None, (), f"探测子进程超过 {timeout_s}s 被杀"
-        version, packages = _parse_probe_output(done.stdout + "\n" + done.stderr)
+            return None, (), None, f"探测子进程超过 {timeout_s}s 被杀"
+        version, packages, versions = _parse_probe_output(done.stdout + "\n" + done.stderr)
         if version:
-            return version, packages, "probe"
+            return version, packages, versions, "probe"
     try:
         done = run_process_tree(
             [executable, *spec.version_argv], cwd=cwd, env=env, timeout_s=timeout_s
         )
     except OSError as exc:
-        return None, (), f"版本探测失败：{type(exc).__name__}: {exc}"
+        return None, (), None, f"版本探测失败：{type(exc).__name__}: {exc}"
     if done.timed_out:
-        return None, (), f"版本探测超过 {timeout_s}s 被杀"
+        return None, (), None, f"版本探测超过 {timeout_s}s 被杀"
     match = _VERSION_IN_TEXT.search(done.stdout + "\n" + done.stderr)
     if match is None:
-        return None, (), f"版本探测无法解析（退出码 {done.returncode}）"
-    return match.group(1), (), "version"
+        return None, (), None, f"版本探测无法解析（退出码 {done.returncode}）"
+    return match.group(1), (), None, "version"
 
 
 def probe_language(
@@ -512,7 +534,7 @@ def probe_language(
             ),
         )
     else:
-        version, packages, how = _run_probe(spec, resolved, timeout_s)
+        version, packages, versions, how = _run_probe(spec, resolved, timeout_s)
         if version is None:
             result = LanguageProbe(
                 language=spec.language,
@@ -530,6 +552,7 @@ def probe_language(
                 executable=resolved,
                 packages=packages,
                 detail=f"{spec.label} {version}（{how}）",
+                package_versions=tuple(sorted(versions.items())) if versions is not None else None,
             )
     if use_cache:
         with _probe_lock:
