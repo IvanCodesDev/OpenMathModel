@@ -9,8 +9,7 @@ cwd = 工作区根、环境白名单、超时杀进程、stdout / stderr 截断�
 
 每语言一个 :class:`LanguageSpec`（启动命令、脚本名、可执行文件候选、额外需要
 透传的环境变量、版本 / 包探测），共用同一个 :class:`SubprocessRunner` 执行核。
-本刀落地 Python 与 R；MATLAB 只登记为「已知语言、尚无执行器」，
-路由到它们**显式失败、不静默换语言**（§7.4 硬约束）。
+Python、R 可直接使用。MATLAB 由运行机器的所有者显式启用并通过许可证探测。
 
 沙箱边界与 python_runner 相同（Tier0，§7.2）：Windows 回收 Job 内的后代进程，
 POSIX 回收同一进程组；脚本仍使用当前账号的文件与网络权限。R 的前端在 POSIX 上是 shell 脚本、在 Windows 上要
@@ -35,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +45,7 @@ from omm_agent_core import ArtifactRef, ToolResult
 from omm_agent_core.ports import ArtifactStore
 
 from .registry import ToolCallContext
+from .run_memo import ExperimentTrialMemo
 from .workspace import TaskWorkspace, WorkspaceArtifactStore, WorkspaceViolation
 
 __all__ = [
@@ -137,7 +138,6 @@ LANGUAGE_ALIASES: Mapping[str, str] = {
 #: §7.4 v3.42 拍板的后续语言：已登记、本刀无执行器。路由到它们时错误文案说清
 #: 「尚无执行器」而不是「未知语言」，好让方案阶段的 G1 确认与执行阶段的失败对得上。
 PLANNED_LANGUAGES: Mapping[str, str] = {
-    "matlab": "MATLAB（仅本地，随本地执行代理切片 ②）",
     "julia": "Julia（未列入 v3.42 拍板范围）",
 }
 
@@ -175,7 +175,22 @@ class LanguageSpec:
     env_overrides: tuple[tuple[str, str], ...] = ()
     search_globs: tuple[str, ...] = ()
 
-    def command(self, executable: str, script: str) -> list[str]:
+    def command(self, executable: str, script: str, *, cwd: Path | None = None) -> list[str]:
+        if self.language == "matlab":
+            file = Path(script).absolute()
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,62}", file.stem):
+                raise ValueError("MATLAB 脚本名需要是有效的 MATLAB 标识符")
+            root = (cwd or file.parent).absolute()
+            def literal(path: Path) -> str:
+                return "'" + str(path).replace("'", "''") + "'"
+
+            # run(file) changes the current folder to the script's folder. Resolve
+            # the script on the search path so its relative data/output paths use cwd.
+            statement = (
+                f"cd({literal(root)}); addpath({literal(file.parent)},'-begin'); "
+                f"assert(strcmp(which('{file.stem}'),{literal(file)})); {file.stem}"
+            )
+            return [executable, *_MATLAB_FLAGS, "-sd", str(root), "-batch", statement]
         return [
             part.replace("{executable}", executable).replace("{script}", script)
             for part in self.argv
@@ -305,11 +320,63 @@ R_SPEC = LanguageSpec(
     ),
 )
 
-#: 本刀有执行器的语言，按 §7.4 顺位。
+_MATLAB_FLAGS = ("-wait", "-noFigureWindows") if os.name == "nt" else ("-nodisplay",)
+_MATLAB_PROBE = (
+    "assert(license('test','MATLAB')); p=struct(); "
+    "t={'optim','Optimization_Toolbox';'stats','Statistics_Toolbox';'signal','Signal_Toolbox';"
+    "'images','Image_Toolbox';'symbolic','Symbolic_Toolbox';"
+    "'parallel','Distrib_Computing_Toolbox'}; "
+    "for i=1:size(t,1), v=ver(t{i,1}); "
+    "if ~isempty(v) && license('test',t{i,2}), "
+    "p.(t{i,1})=v(1).Version; end; end; "
+    "disp(['OMM_PROBE_JSON: ' jsonencode(struct('version',version,"
+    "'packages',{fieldnames(p)'},'package_versions',p))])"
+)
+MATLAB_SPEC = LanguageSpec(
+    language="matlab", label="MATLAB", script_name="main.m", argv=(),
+    executables=("matlab",), version_argv=(),
+    probe_argv=("{executable}", *_MATLAB_FLAGS, "-batch", _MATLAB_PROBE),
+    package_candidates=("optim", "stats", "signal", "images", "symbolic", "parallel"),
+    env_passthrough=("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                     "MLM_LICENSE_FILE", "LM_LICENSE_FILE"),
+    search_globs=("{ProgramFiles}/MATLAB/R*/bin/matlab.exe", "/usr/local/MATLAB/R*/bin/matlab",
+                  "/Applications/MATLAB_R*.app/bin/matlab"),
+)
+
+
 LANGUAGE_SPECS: Mapping[str, LanguageSpec] = {
     PYTHON_SPEC.language: PYTHON_SPEC,
     R_SPEC.language: R_SPEC,
+    MATLAB_SPEC.language: MATLAB_SPEC,
 }
+
+
+def restrict_planning_languages(available: Sequence[str]) -> tuple[str, ...]:
+    policy = os.environ.get("OMM_IMPLEMENTATION_LANGUAGES", "").strip()
+    if not policy:
+        return tuple(available)
+    allowed = {normalize_language(item) for item in policy.split(",") if item.strip()}
+    if unknown := allowed - LANGUAGE_SPECS.keys():
+        raise ValueError("OMM_IMPLEMENTATION_LANGUAGES 包含未知语言 " + ", ".join(sorted(unknown)))
+    selected = tuple(name for name in available if name in allowed)
+    if not selected:
+        raise ValueError("OMM_IMPLEMENTATION_LANGUAGES 指定的运行时均不可用")
+    return selected
+
+
+def local_lane_limit(configured: int) -> int:
+    affinity = getattr(os, "sched_getaffinity", None)
+    try:
+        cores = len(affinity(0)) if affinity else (os.cpu_count() or 1)
+    except OSError:
+        cores = os.cpu_count() or 1
+    return min(configured, max(cores, 1))
+
+
+def local_languages() -> tuple[str, ...]:
+    """MATLAB licenses belong to the local operator. A run cannot opt the host in."""
+    enabled = os.environ.get("OMM_LOCAL_MATLAB", "").strip().lower() in {"true", "1", "yes"}
+    return tuple(name for name in LANGUAGE_SPECS if name != "matlab" or enabled)
 
 
 # -- 环境与可执行文件 -----------------------------------------------------------
@@ -368,6 +435,10 @@ def resolve_executable(spec: LanguageSpec, override: str | None = None) -> str |
     ``override`` 是装配方指定的路径 / 命令名（例如测试注入的 Rscript 替身、或
     ExecutorProfile 指定的解释器）——给了就只认它，不再回落候选表。
     """
+    if spec.language == "matlab" and not override:
+        if "matlab" not in local_languages():
+            return None
+        override = os.environ.get("OMM_MATLAB_EXECUTABLE") or None
     candidates = (override,) if override else spec.executables
     for candidate in candidates:
         if not candidate:
@@ -391,7 +462,7 @@ def resolve_executable(spec: LanguageSpec, override: str | None = None) -> str |
             )
     if not hits:
         return None
-    hits.sort(key=_version_key, reverse=True)
+    hits.sort(key=lambda path: (_version_key(path), path), reverse=True)
     return hits[0]
 
 
@@ -483,8 +554,10 @@ def _run_probe(
         if done.timed_out:
             return None, (), None, f"探测子进程超过 {timeout_s}s 被杀"
         version, packages, versions = _parse_probe_output(done.stdout + "\n" + done.stderr)
-        if version:
+        if version and done.returncode == 0:
             return version, packages, versions, "probe"
+        if not spec.version_argv:
+            return None, (), None, f"运行时或许可证自检失败（退出码 {done.returncode}）"
     try:
         done = run_process_tree(
             [executable, *spec.version_argv], cwd=cwd, env=env, timeout_s=timeout_s
@@ -503,7 +576,7 @@ def probe_language(
     spec: LanguageSpec,
     executable: str | None = None,
     *,
-    timeout_s: float = PROBE_TIMEOUT_S,
+    timeout_s: float | None = None,
     use_cache: bool = True,
 ) -> LanguageProbe:
     """探测某语言：解析可执行文件 → 子进程报版本与可用包。结果按 (语言, 指定路径) 缓存。
@@ -512,14 +585,14 @@ def probe_language(
     会把不存在的能力写进 ExecutorProfile。任何失败都收成 ``available=False`` +
     可行动的 detail，不抛异常——探测器不该让 env_probe 工具崩溃。
     """
-    key = (spec.language, executable)
+    resolved = resolve_executable(spec, executable)
+    key = (spec.language, resolved if spec.language == "matlab" else executable)
     if use_cache:
         with _probe_lock:
             cached = _probe_cache.get(key)
         if cached is not None:
             return cached
 
-    resolved = resolve_executable(spec, executable)
     if resolved is None:
         where = "、".join(spec.executables) or spec.label
         result = LanguageProbe(
@@ -534,7 +607,12 @@ def probe_language(
             ),
         )
     else:
-        version, packages, versions, how = _run_probe(spec, resolved, timeout_s)
+        timeout = (
+            timeout_s
+            if timeout_s is not None
+            else (90 if spec.language == "matlab" else PROBE_TIMEOUT_S)
+        )
+        version, packages, versions, how = _run_probe(spec, resolved, timeout)
         if version is None:
             result = LanguageProbe(
                 language=spec.language,
@@ -778,6 +856,11 @@ class SubprocessRunner:
         self.output_limit = output_limit
         self._should_stop = should_stop
         self._process_limits = process_limits
+        self._trial_memo = ExperimentTrialMemo()
+        self._warm_session = None
+        self._warm_scope: tuple[str, str] | None = None
+        self._close_warm = None
+        self._matlab_lock = threading.Lock()
 
     @property
     def language(self) -> str:
@@ -790,11 +873,88 @@ class SubprocessRunner:
         return probe_language(self.spec, self._executable_override, use_cache=use_cache)
 
     def available(self) -> bool:
+        if self.language == "matlab":
+            return self.probe().available
         return self.resolve_executable() is not None
+
+    def _matlab_run(self, command, ctx, cwd, env, limit, warm):
+        from .matlab_session import MatlabTrialSession, run_cold
+
+        scope = (ctx.run_id, ctx.step_id)
+        # Per-process CPU/memory quotas and all independent reviews use a fresh process.
+        warm = warm and not self._process_limits.requested
+        with self._matlab_lock:
+            session = self._warm_session
+            if session and (not warm or self._warm_scope != scope or session.done.is_set()):
+                self._close_warm()
+                self._warm_session = session = None
+            if warm and session is None:
+                session = MatlabTrialSession.open(command, env)
+                if session:
+                    self._warm_session = session
+                    self._warm_scope = scope
+                    self._close_warm = weakref.finalize(self, session.close)
+            if session:
+                try:
+                    return session.execute(command[-1], limit, self._should_stop, self.output_limit)
+                except (OSError, ValueError, KeyError, TypeError):
+                    self._close_warm()
+                    self._warm_session = None
+                    raise
+            return run_cold(
+                command, cwd, env, limit, self._should_stop, self.output_limit, self._process_limits
+            )
+
+    def close(self) -> None:
+        """Release a retained local license immediately when the caller finishes."""
+        with self._matlab_lock:
+            if self._warm_session is not None:
+                self._close_warm()
+                self._warm_session = None
 
     def run(
         self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
-        *, check_figure_layout: bool | str = False,
+        *, check_figure_layout: bool | str = False, memoize: bool = False, warm: bool = False,
+    ) -> ToolResult:
+        if not memoize or (self._should_stop and self._should_stop()):
+            return self._execute(
+                code, ctx, timeout_s, check_figure_layout=check_figure_layout, warm=warm
+            )
+        probe = self.probe()
+        options = {
+            "run": ctx.run_id,
+            "step": ctx.step_id,
+            "timeout": capped_timeout(timeout_s, self.timeout_s),
+            "layout": check_figure_layout,
+            "warm": warm,
+        }
+        memo = self._trial_memo
+        before = memo.snapshot(self._workspace)
+        key = memo.key_for(before, code, probe, options)
+        hit = memo.lookup(key)
+        if hit is not None:
+            return hit
+        result = self._execute(
+            code, ctx, timeout_s, check_figure_layout=check_figure_layout, warm=warm
+        )
+        retained = None
+        if (
+            key is not None
+            and result.ok
+            and result.output.get("artifact_capture_complete") is not False
+        ):
+            after = memo.snapshot(self._workspace)
+            own_script = f"steps/{ctx.step_id}/{self.spec.script_name}"
+            if after is not None and all(
+                after.get(name) == digest for name, digest in before.items() if name != own_script
+            ):
+                retained = memo.key_for(after, code, probe, options)
+        memo.record(retained, result)
+        return result
+
+    def _execute(
+        self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
+        *, check_figure_layout: bool | str = False, warm: bool = False,
     ) -> ToolResult:
         """运行一段代码；输出 dict = exit_code / stdout / stderr / files[/ skipped_files]，
         另有本次新建 / 改写 / 删掉的工作区相对路径（created_files / modified_files /
@@ -817,7 +977,7 @@ class SubprocessRunner:
         before = self._workspace.file_states()
 
         check_layout = check_figure_layout in (True, "advisory") and self.language in {"python", "r"}
-        command = self.spec.command(executable, str(script_path))
+        command = self.spec.command(executable, str(script_path), cwd=scan_root)
         env = runner_env(self.spec)
         observations = [] if check_layout else None
         with tempfile.TemporaryDirectory() if check_layout else contextlib.nullcontext() as scratch:
@@ -834,11 +994,14 @@ class SubprocessRunner:
                     OMM_R_FIGURE_LAYOUT=scratch,
                 )
             try:
-                completed = run_process_tree(
-                    command, cwd=str(scan_root), env=env,
-                    timeout_s=limit, should_stop=self._should_stop,
-                    output_limit=self.output_limit, process_limits=self._process_limits,
-                )
+                if self.language == "matlab":
+                    completed = self._matlab_run(command, ctx, scan_root, env, limit, warm)
+                else:
+                    completed = run_process_tree(
+                        command, cwd=str(scan_root), env=env,
+                        timeout_s=limit, should_stop=self._should_stop,
+                        output_limit=self.output_limit, process_limits=self._process_limits,
+                    )
             except OSError as exc:
                 return ToolResult(status="failed", error=f"{self.spec.label} 执行器错误：{exc}")
             if scratch is not None and not completed.timed_out and not completed.stopped:

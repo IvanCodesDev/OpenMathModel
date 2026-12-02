@@ -34,6 +34,7 @@ from .runners import (
     SubprocessRunner,
     capped_timeout,
     describe_available,
+    local_languages,
     normalize_language,
 )
 from .workspace import TaskWorkspace
@@ -49,7 +50,7 @@ DEFAULT_LANGUAGE = "python"
 class CodeRunSandbox:
     """统一入口：一个工具名、按 ``language`` 分发到各语言的执行核。
 
-    ``languages`` 决定本部署启用哪些语言（缺省 = 本刀有执行器的全部：python、r）；
+    ``languages`` 决定本部署启用哪些语言（缺省 Python、R；本地显式启用时含 MATLAB）；
     ``executables`` 按语言指定可执行文件（测试注入替身、ExecutorProfile 指定解释器）。
     启用但运行时没装的语言留在表里——调用时显式失败并说明装什么，探测时报
     ``available=False``，好让 §13.3 的能力路由和 §7.4 的 ``IMPLEMENTATION_LANGUAGES``
@@ -79,7 +80,7 @@ class CodeRunSandbox:
         wanted = (
             [normalize_language(item) for item in languages]
             if languages is not None
-            else list(LANGUAGE_SPECS)
+            else local_languages()
         )
         self._runners: dict[str, SubprocessRunner] = {}
         for language in wanted:
@@ -158,7 +159,9 @@ class CodeRunSandbox:
 
         timeout_s = capped_timeout(arguments.get("timeout_s"), self.timeout_s)
         result = runner.run(
-            code, ctx, timeout_s, check_figure_layout=arguments.get("check_figure_layout", False)
+            code, ctx, timeout_s, check_figure_layout=arguments.get("check_figure_layout", False),
+            memoize=arguments.get("_memoize_trial") is True,
+            warm=language == "matlab" and arguments.get("_warm_matlab") is True,
         )
         output = dict(result.output)
         output["language"] = language

@@ -24,8 +24,8 @@ def _limit(resource_id, value):
     resource.setrlimit(resource_id, (bounded, bounded))
 
 
-def _apply_policy(cpu, memory):
-    """Set hard rlimits, then an inherited, single-process, no-socket policy."""
+def _apply_policy(cpu, memory, allow_network=False):
+    """Set hard resource limits and the inherited single-process network policy."""
     _limit(resource.RLIMIT_CPU, cpu)
     _limit(resource.RLIMIT_AS, memory * MIB)
     _limit(resource.RLIMIT_FSIZE, FILE_LIMIT)
@@ -45,7 +45,7 @@ def _apply_policy(cpu, memory):
     # No worker processes or threads: the CPU/address-space ceilings apply to
     # the entire script. Pin supported architectures on the host side.
     blocked = (
-        "socket socketpair io_uring_setup io_uring_enter io_uring_register "
+        "socketpair io_uring_setup io_uring_enter io_uring_register "
         "fork vfork clone clone3 unshare setns mount umount2 "
         "ptrace process_vm_readv process_vm_writev pidfd_open pidfd_getfd pidfd_send_signal "
         "kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo "
@@ -53,6 +53,27 @@ def _apply_policy(cpu, memory):
         "keyctl add_key request_key userfaultfd open_by_handle_at"
     )
     try:
+        if allow_network:
+            # Permit client IP sockets only. The host network namespace may also
+            # contain local IPC sockets, which remain outside the task's grants.
+            class ArgComparison(ctypes.Structure):
+                _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_int),
+                            ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
+            add_array = lib.seccomp_rule_add_array
+            add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
+                                  ctypes.c_uint, ctypes.POINTER(ArgComparison)]
+            socket_nr = lib.seccomp_syscall_resolve_name(b"socket")
+            # libseccomp LT=2, EQ=4, GT=6. Linux x86_64 AF_INET=2, AF_INET6=10.
+            denied = [(2, 2), (6, 10), *((4, value) for value in range(3, 10))]
+            for op, value in denied:
+                comparison = ArgComparison(0, op, value, 0)
+                if add_array(
+                    policy, 0x00050000 | errno.EPERM, socket_nr, 1, ctypes.byref(comparison)
+                ):
+                    raise OSError("IP client policy unavailable")
+            blocked += " listen accept accept4"
+        else:
+            blocked += " socket"
         for name in blocked.split():
             number = lib.seccomp_syscall_resolve_name(name.encode("ascii"))
             deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO(EPERM)
@@ -106,7 +127,8 @@ def _outputs(names):
 
 
 def main():
-    language, script, outputs, cpu, memory = json.loads(sys.argv[1])
+    language, script, outputs, cpu, memory, *network = json.loads(sys.argv[1])
+    allow_network = network == [True]
     if language == "python":
         command = ["/usr/bin/python3", "-I", "-B", "-X", "utf8", f"/work/{script}"]
     else:
@@ -117,7 +139,7 @@ def main():
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        preexec_fn=lambda: _apply_policy(cpu, memory),
+        preexec_fn=lambda: _apply_policy(cpu, memory, allow_network),
     ) as process:
         response = _logs(process)
         response["returncode"] = process.wait()

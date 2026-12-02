@@ -26,7 +26,7 @@ from typing import Any
 from omm_agent_core import ToolResult
 
 from .registry import ToolCallContext, ToolHandler, ToolSpec
-from .runners import LANGUAGE_SPECS, LanguageProbe, probe_language
+from .runners import LANGUAGE_SPECS, LanguageProbe, local_languages, probe_language
 from .workspace import TaskWorkspace, WorkspaceViolation
 
 __all__ = [
@@ -89,7 +89,7 @@ def language_fingerprint(probe: LanguageProbe) -> dict[str, Any]:
 
 def _default_probes() -> Mapping[str, LanguageProbe]:
     """未注入 code_run 时按各语言缺省候选探测（缓存在 runners 里，进程内只跑一次）。"""
-    return {language: probe_language(spec) for language, spec in LANGUAGE_SPECS.items()}
+    return {language: probe_language(LANGUAGE_SPECS[language]) for language in local_languages()}
 
 
 def env_fingerprint(probes: ProbeSource | None = None) -> dict[str, Any]:

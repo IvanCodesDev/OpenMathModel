@@ -80,13 +80,14 @@ def _command(
     outputs: Sequence[str],
     cpu: int,
     memory: int,
+    *, allow_network: bool = False,
 ) -> list[str]:
     command = [
         _BWRAP,
         "--unshare-user",
         "--disable-userns",
         "--unshare-pid",
-        "--unshare-net",
+        *([] if allow_network else ["--unshare-net"]),
         "--unshare-ipc",
         "--unshare-uts",
         "--new-session",
@@ -95,6 +96,10 @@ def _command(
         "ALL",
         "--clearenv",
     ]
+    if allow_network:
+        for config in ("/etc/resolv.conf", "/etc/ssl/certs/ca-certificates.crt"):
+            if Path(config).is_file():
+                command += ["--ro-bind", config, config]
     # Distribution-owned runtime only. No home, worker venv, installation
     # directory, /run sockets, /proc, or host temp directory enters this namespace.
     python = Path("/usr/bin/python3").resolve()
@@ -176,7 +181,9 @@ def _command(
         "-I",
         "-B",
         "/runner.py",
-        json.dumps([language, script, list(outputs), cpu, memory]),
+        json.dumps(
+            [language, script, list(outputs), cpu, memory, *([True] if allow_network else [])]
+        ),
     ]
     return command
 
@@ -216,6 +223,7 @@ def run_isolated_script(
     timeout_s: float,
     should_stop: Callable[[], bool] | None = None,
     process_limits: ProcessLimits = _DEFAULT_LIMITS,
+    allow_network: bool = False,
 ) -> CompletedRun:
     """Run a verified, staged task. Export declared output bytes on success."""
     _check_runtime(language)
@@ -229,7 +237,9 @@ def run_isolated_script(
     output_limit = 4 * ((_TOTAL_LIMIT + 2) // 3) + _MIB
     try:
         result = run_process_tree(
-            _command(language, work, script, inputs, outputs, cpu, memory),
+            _command(
+                language, work, script, inputs, outputs, cpu, memory, allow_network=allow_network
+            ),
             cwd="/",
             env={},
             timeout_s=timeout_s,
@@ -264,6 +274,7 @@ def run_isolated_script(
         False,
         resources={
             "isolation": ISOLATION_PROFILE,
+            **({"network": "operator-enabled"} if allow_network else {}),
             "cpu_seconds_limit": cpu,
             "memory_mib_limit": memory,
         },

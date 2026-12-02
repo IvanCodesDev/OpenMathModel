@@ -1,10 +1,7 @@
 """运行记忆化原语（设计 §7.5「本地最大效率四抓手」之三，H7）。
 
-同一份脚本 × 同一批输入数据 × 同一组参数 / 种子 × 同一语言运行时，按 §7.3 可复现性硬要求冷启动
-重跑指标应一致——那就没必要再烧一次沙箱：命中直接复用既有 SandboxRunReport（与产物引用）。
-这里只做**纯原语**：指纹计算、数据文件哈希、存取端口与两个实现（内存 / 目录文件）。什么时候查、
-命中后怎么用（复用报告、事件里标 memo 命中、**复现验收仍以冷启动为准**、用户显式「重跑」时绕过）
-归节点侧接线刀，不在这里预设。
+ExperimentTrialMemo 复用同一步骤的成功试算，ExperimentReportMemo 在产物核验后复用已冷复核的报告。
+两个缓存都绑定原工作区。独立验收和显式重做由节点指定冷启动。模块另提供可独立使用的指纹与文件存储原语。
 
 指纹口径（缺一维就可能把不同实验当成同一个）：
 
@@ -22,13 +19,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
+import uuid
+from collections import OrderedDict
+from copy import deepcopy
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
-from .workspace import TaskWorkspace
+from omm_agent_core import ToolResult
+
+from .workspace import TaskWorkspace, WorkspaceViolation
 
 __all__ = [
     "DEFAULT_DATA_PREFIXES",
@@ -46,6 +49,120 @@ DEFAULT_DATA_PREFIXES: tuple[str, ...] = ("data/", "cleaned/")
 
 #: 指纹格式版本：口径变了就换号，旧条目自然全部不命中（不必清目录）。
 _FINGERPRINT_VERSION = 1
+
+
+class ExperimentTrialMemo:
+    """One successful deterministic trial in this runner's workspace and stage.
+
+    Reuse requires the exact code, runtime, policy and the complete retained
+    workspace after execution. Changed or missing outputs force execution too.
+    Large workspaces and special files simply continue through the normal runner.
+    """
+
+    def __init__(self) -> None:
+        self.key: str | None = None
+        self.result: ToolResult | None = None
+
+    @staticmethod
+    def snapshot(workspace: TaskWorkspace) -> dict[str, str] | None:
+        hashes = {}
+        try:
+            files = workspace.file_states()
+            if len(files) > 2048 or sum(size for size, _ in files.values()) > 64 * 1024**2:
+                return None
+            for path, state in files.items():
+                data = workspace.read_snapshot_file(path, state)
+                hashes[path.relative_to(workspace.root).as_posix()] = hashlib.sha256(
+                    data
+                ).hexdigest()
+        except (OSError, WorkspaceViolation):
+            return None
+        return hashes
+
+    @staticmethod
+    def key_for(hashes, code, probe, parameters) -> str | None:
+        if hashes is None or not probe.available or not probe.version:
+            return None
+        return run_fingerprint(
+            code=code, language=probe.language, runtime_version=probe.version,
+            deps_hash=_sha256(_canonical(probe.package_versions)),
+            data_hashes=hashes,
+            params={**parameters, "exact_source": _sha256(code), "executable": probe.executable},
+        )
+
+    def lookup(self, key: str | None) -> ToolResult | None:
+        if key is None or key != self.key or self.result is None:
+            return None
+        result = deepcopy(self.result)
+        for name in ("created_files", "modified_files", "deleted_files", "process_resources"):
+            result.output.pop(name, None)
+        result.output.update(memo_hit=True, workspace_unchanged=True)
+        return replace(result, duration_ms=0)
+
+    def record(self, key: str | None, result: ToolResult) -> None:
+        self.key = key
+        self.result = deepcopy(result) if key is not None and result.ok else None
+
+
+class ExperimentReportMemo:
+    """Keep reviewed waves in the worker process, scoped to the original run and step."""
+
+    _reports: ClassVar[OrderedDict[str, tuple]] = OrderedDict()
+    _lock = threading.Lock()
+
+    def __init__(self, workspace, open_artifact):
+        self.workspace = workspace
+        self.open_artifact = open_artifact
+
+    def snapshot(self):
+        return ExperimentTrialMemo.snapshot(self.workspace)
+
+    def key(self, step, script, language, context, files):
+        from .runners import LANGUAGE_SPECS, probe_language
+
+        if files is None or script not in files:
+            return None
+        probe = probe_language(LANGUAGE_SPECS[language])
+        if not probe.available or not probe.version:
+            return None
+        return _sha256(_canonical([str(self.workspace.root), step, files, context,
+                                   probe.executable, probe.version, probe.package_versions]))
+
+    def get(self, key):
+        with self._lock:
+            wave = self._reports.get(key)
+        if wave is None:
+            return None
+        _, capture, _ = wave
+        try:
+            for ref in capture.history.values():
+                stream = self.open_artifact(ref)
+                if stream is None:
+                    return None
+                with stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != ref.sha256:
+                        return None
+        except (OSError, ValueError, WorkspaceViolation):
+            return None
+        return deepcopy(wave)
+
+    def put(self, key, wave):
+        report, capture, final = wave
+        if key is None or len(capture.history) > 256:
+            return
+        # Bound retained model output as well as the number of reports per process.
+        if (
+            len(capture.code)
+            + len(capture.stdout)
+            + len(_canonical([report, final, capture.metrics]))
+            > 512_000
+        ):
+            return
+        with self._lock:
+            self._reports[key] = deepcopy(wave)
+            self._reports.move_to_end(key)
+            while len(self._reports) > 8:
+                self._reports.popitem(last=False)
 
 
 def normalize_code(code: str) -> str:
@@ -179,7 +296,7 @@ class FileRunMemo:
 
     def _path(self, fingerprint: str) -> Path:
         safe = "".join(ch for ch in str(fingerprint) if ch in "0123456789abcdef")
-        if len(safe) != 64:
+        if len(safe) != 64 or safe != fingerprint:
             raise ValueError(f"fingerprint must be a 64-hex sha256, got {fingerprint!r}")
         return self.directory / f"{safe}.json"
 
@@ -200,9 +317,14 @@ class FileRunMemo:
 
     def put(self, entry: MemoEntry) -> None:
         path = self._path(entry.fingerprint)
-        temp = path.with_suffix(f".{os.getpid()}.tmp")
-        temp.write_text(json.dumps(entry.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(temp, path)
+        temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(
+                json.dumps(entry.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def __len__(self) -> int:
         return sum(1 for _ in self.directory.glob("*.json"))

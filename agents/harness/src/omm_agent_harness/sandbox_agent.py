@@ -512,10 +512,10 @@ class _RunTracker:
         )
         return results
 
-    def finalize(self, index: int) -> ToolResult:
+    def finalize(self, index: int, cold_executor: ToolExecutor | None = None) -> ToolResult:
         """收尾运行：``history[index]`` 那次模型运行的调用原样再跑一遍（不计 R2 预算）。"""
         self.finalized_from.add(index)
-        return self._execute(self.history[index].call)
+        return self._execute(self.history[index].call, cold_executor)
 
     def can_reuse(self, index: int) -> bool:
         """Only explicit, successful, non-mutating diagnostics may follow a run."""
@@ -570,9 +570,9 @@ class _RunTracker:
         created = frozenset({path}) if output.get("created") else frozenset()
         self._timeline.append(_Writes(created=created, written=frozenset({path})))
 
-    def _execute(self, call: ToolCall) -> ToolResult:
+    def _execute(self, call: ToolCall, executor: ToolExecutor | None = None) -> ToolResult:
         self.last_code = str(call.arguments.get("code") or "")
-        outcome = list(self._inner([call]))[0]
+        outcome = next(iter((executor or self._inner)([call])))
         self.last_result = outcome
         self._timeline.append(_run_writes(outcome))
         for ref in outcome.artifacts:
@@ -810,6 +810,7 @@ def run_sandbox_task(
     *,
     chat: ChatFn,
     execute_tools: ToolExecutor,
+    cold_executor: ToolExecutor | None = None,
     workspace_files: Callable[[], Sequence[str]],
     read_text: Callable[[str], str],
     env_fingerprint: Mapping[str, Any],
@@ -926,7 +927,7 @@ def run_sandbox_task(
             return None
         if on_finalize is not None:
             on_finalize(index + 1)
-        tracker.finalize(index)
+        tracker.finalize(index, cold_executor)
         stale = tracker.leftovers(index) if discard_files is not None else {}
         results, ok = _evaluate(task, evidence_of(tracker.last_result, workspace_files(), stale))
         if ok and stale and discard_files is not None:
