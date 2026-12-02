@@ -3,7 +3,7 @@ import { attachRowDetail, createStreamItem, formatElapsed, markActivity, wireExp
 import { artifactDownloadUrl } from "./paper-figures";
 import { renderWebSources } from "./stream-item";
 import type { WebSource } from "../tasks/conversation-log";
-import { ACCEPT_ATTRIBUTE } from "../attachments/formats";
+import { ACCEPT_ATTRIBUTE, describeFormat } from "../attachments/formats";
 import { uploadSupplement } from "../attachments/upload";
 import { TERMINAL_TASK_RUN_STATUSES, type ModelingWorkspaceView } from "@openmathmodel/contracts";
 import { mountComposerAttachments } from "../attachments/composer-attachments";
@@ -1997,6 +1997,76 @@ function createArtifactRow(
   return row;
 }
 
+type DeliveryFile = ModelingWorkspaceView["artifacts"][number];
+
+function deliveryFileCategory(file: DeliveryFile): string {
+  const format = describeFormat(file.name, file.media_type);
+  if (file.kind === "log") return "运行日志";
+  if (file.kind === "code" || file.kind === "model") return "代码与模型";
+  if (file.kind === "figure" || format.artwork === "image") return "图件";
+  if (format.artwork === "json") return "结构化数据";
+  if (file.kind === "table" || format.artwork === "csv" || format.artwork === "excel") return "数据表格";
+  if (format.route === "archive") return "压缩包";
+  if (file.kind === "paper" || file.kind === "report" || format.artifactKind === "paper"
+    || format.artifactKind === "report") return "文档与报告";
+  return file.kind === "dataset" ? "数据文件" : "其他文件";
+}
+
+const deliveryListState = new WeakMap<HTMLElement, { runId: string; signature: string }>();
+
+function renderDeliveryFolders(list: HTMLElement, runId: string, files: DeliveryFile[]): void {
+  const previous = deliveryListState.get(list);
+  const signature = JSON.stringify([currentLocale(), files]);
+  if (previous?.runId === runId && previous.signature === signature) return;
+  const open = new Set(previous?.runId === runId
+    ? Array.from(list.querySelectorAll<HTMLDetailsElement>("details[open]"), item => item.dataset.folder)
+    : []);
+  deliveryListState.set(list, { runId, signature });
+  const header = list.querySelector<HTMLElement>(":scope > .deliverable-head");
+  list.querySelectorAll(":scope > .deliverable, :scope > details").forEach(item => item.remove());
+  list.classList.toggle("delivery-folders", files.length > 0);
+  if (!files.length) {
+    list.append(createEmptyArtifactRow());
+    return;
+  }
+
+  const stages = new Map<string, Map<string, DeliveryFile[]>>();
+  for (const file of files) {
+    const stage = file.producer_node ?? "";
+    const types = stages.get(stage) ?? new Map<string, DeliveryFile[]>();
+    stages.set(stage, types);
+    const type = deliveryFileCategory(file);
+    if (!types.has(type)) types.set(type, []);
+    types.get(type)!.push(file);
+  }
+  function folder(key: string[], label: string, count: number): HTMLDetailsElement {
+    const details = document.createElement("details");
+    details.dataset.folder = JSON.stringify(key);
+    details.open = open.has(details.dataset.folder);
+    const summary = document.createElement("summary");
+    const title = document.createElement("span");
+    title.textContent = t(label);
+    const total = document.createElement("small");
+    total.textContent = String(count) + " " + t("个文件");
+    summary.append(title, total);
+    details.append(summary);
+    return details;
+  }
+
+  for (const [stage, types] of stages) {
+    const label = stage ? STAGE_OUTPUT_LABELS[stage] ?? (stage === "COMPLETED" ? "最终成果" : stage) : "原始附件";
+    const size = Array.from(types.values()).reduce((total, items) => total + items.length, 0);
+    const group = folder([stage], label, size);
+    for (const [type, items] of types) {
+      const subgroup = folder([stage, type], type, items.length);
+      if (header) subgroup.append(header.cloneNode(true));
+      subgroup.append(...items.map(createArtifactRow));
+      group.append(subgroup);
+    }
+    list.append(group);
+  }
+}
+
 function createEmptyArtifactRow(): HTMLDivElement {
   const row = document.createElement("div");
   row.className = "deliverable";
@@ -2023,6 +2093,11 @@ function renderArtifacts(root: HTMLElement, screen: ScreenId, view: ModelingWork
     const artifacts = allowed === null
       ? pageArtifacts
       : pageArtifacts.filter(artifact => allowed.has(artifact.kind));
+    if (screen === "complete" && panel.dataset.workspacePanel === "final-summary") {
+      renderDeliveryFolders(list, view.run_id, artifacts);
+      list.dataset.workspaceSource = "api";
+      return;
+    }
     list.querySelectorAll(":scope > .deliverable").forEach(row => row.remove());
     list.append(...(artifacts.length ? artifacts.map(createArtifactRow) : [createEmptyArtifactRow()]));
     list.dataset.workspaceSource = "api";

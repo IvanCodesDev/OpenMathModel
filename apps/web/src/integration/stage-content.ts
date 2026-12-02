@@ -2701,6 +2701,62 @@ function summaryRow(label: string, content: string | HTMLElement): HTMLElement {
   return row;
 }
 
+const deliveryMetricLabels = new Map([
+  ["cv_accuracy", "交叉验证准确率"], ["cv_baseline_accuracy", "基线准确率"],
+  ["cv_accuracy_gain", "准确率提升"], ["cv_accuracy_se", "准确率标准误"],
+  ["model_selected", "选用模型"], ["model_selection", "模型选择"],
+  ["evaluation_protocol", "评估方案"], ["checks", "检查结果"],
+]);
+
+function deliveryMetrics(entries: [string, unknown][]): HTMLElement {
+  const block = el("div", "delivery-metrics");
+  const numeric = entries.filter(([, value]) => typeof value === "number" && Number.isFinite(value));
+  const priority = ["cv_accuracy", "cv_baseline_accuracy", "cv_accuracy_gain"];
+  const featured = [
+    ...priority.flatMap(key => numeric.filter(([name]) => name === key)),
+    ...numeric.filter(([key]) => !priority.includes(key)),
+  ].slice(0, 3);
+  if (featured.length) {
+    const strip = el("dl", "delivery-metric-strip");
+    for (const [key, raw] of featured) {
+      const value = Number(raw);
+      let display = Math.abs(value) > 0 && Math.abs(value) < 0.0001
+        ? value.toExponential(2) : formatMetricValue(value);
+      if (priority.includes(key)) {
+        const percent = (value * 100).toLocaleString(currentLocale(), { maximumFractionDigits: 2 });
+        display = key === "cv_accuracy_gain"
+          ? (value > 0 ? "+" : "") + percent + " " + t("个百分点")
+          : percent + "%";
+      }
+      const item = el("div");
+      item.append(el("dt", "", t(deliveryMetricLabels.get(key) ?? key)), el("dd", "", display));
+      strip.append(item);
+    }
+    block.append(strip);
+  }
+
+  const details = el("details", "delivery-metric-details");
+  details.append(el("summary", "", t("全部指标") + " (" + entries.length + ")"));
+  const list = el("dl", "delivery-metric-list");
+  for (const [key, value] of entries) {
+    const item = el("div");
+    const data = el("dd");
+    if (value !== null && typeof value === "object") {
+      const nested = el("details");
+      nested.append(el("summary", "", t("查看内容") + " (" + Object.keys(value).length + ")"),
+        el("pre", "", JSON.stringify(value, null, 2)));
+      data.append(nested);
+    } else {
+      data.textContent = value == null ? "—" : String(value);
+    }
+    item.append(el("dt", "", key), data);
+    list.append(item);
+  }
+  details.append(list);
+  block.append(details);
+  return block;
+}
+
 function formatTimestamp(value: string): string {
   const ms = new Date(value).getTime();
   if (!Number.isFinite(ms)) return value;
@@ -2727,7 +2783,7 @@ function renderCompletePanel(root: HTMLElement, manifest: DeliveryManifest): voi
   const rows: HTMLElement[] = [];
   const metricEntries = Object.entries(manifest.key_metrics ?? {});
   if (metricEntries.length) {
-    rows.push(summaryRow(t("关键指标"), metricEntries.map(([key, value]) => `${key} = ${String(value)}`).join(" / ")));
+    rows.push(summaryRow(t("关键指标"), deliveryMetrics(metricEntries)));
   }
   if (manifest.validation_verdict) {
     const verdict = VERDICT_COPY[manifest.validation_verdict]?.label ?? manifest.validation_verdict;
