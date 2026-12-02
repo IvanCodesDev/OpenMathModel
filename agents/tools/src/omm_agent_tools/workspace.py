@@ -22,7 +22,7 @@ import shutil
 import stat
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -31,6 +31,16 @@ from omm_agent_core import ArtifactRef
 
 class WorkspaceViolation(Exception):
     """A path escaped the workspace or exceeded its quota."""
+
+
+def dependency_files(
+    dependencies: dict[str, list[ArtifactRef]], folder: str,
+) -> Iterator[tuple[str, ArtifactRef]]:
+    """Yield the paths a branch receives, in declared dependency order."""
+    for index, refs in enumerate(dependencies.values(), 1):
+        for ref in refs:
+            name = Path(ref.uri.replace("\\", "/")).name
+            yield f"data/{folder}/{index}/{name}", ref
 
 
 class TaskWorkspace:
@@ -174,12 +184,20 @@ class TaskWorkspace:
         return self.root.parent / ".lanes" / run_key
 
     def for_lane(self, key: str, experiment: str | None, dependencies: dict[str, list[ArtifactRef]],
-                 read_artifact: Callable[[ArtifactRef], BinaryIO | None], *, paper: bool = False) -> TaskWorkspace:
+                 read_artifact: Callable[[ArtifactRef], BinaryIO | None], *, paper: bool = False,
+                 resume: bool = False) -> TaskWorkspace:
         """Materialize an isolated attempt from the accepted experiment and dependency files."""
         def digest(token: str) -> str:
             return hashlib.sha256(token.encode()).hexdigest()[:24]
 
         base = self._lane_base()
+        if resume:
+            # The key comes from the original LANE_STARTED event. Never create an
+            # empty replacement for the files that a replayed ws_write already produced.
+            path = base / digest(key)
+            if not path.is_dir() or path.resolve() != path.absolute():
+                raise WorkspaceViolation("待恢复的分支工作区不存在或已被替换")
+            return TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
         target = TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
         if any(target.root.iterdir()):
             raise WorkspaceViolation("分支工作区标识已使用")
@@ -210,27 +228,24 @@ class TaskWorkspace:
 
         copy(self.root if experiment is None else base / digest(experiment), shared=experiment is None)
         folder = "validation-inputs" if experiment else "lane-inputs"
-        for index, refs in enumerate(dependencies.values(), 1):
-            for ref in refs:
-                name = Path(ref.uri.replace("\\", "/")).name
-                path = f"data/{folder}/{index}/{name}"
-                if target.exists(path):
-                    raise WorkspaceViolation(f"分支结果文件重名：{path}")
-                stream = read_artifact(ref)
-                if stream is None and paper:
-                    continue  # The paper evidence reader diagnoses and repairs missing sources.
-                if stream is None:
-                    raise WorkspaceViolation(f"缺少已采用的分支产物 {ref.artifact_id}")
-                with stream:
-                    if ref.size > target.quota_bytes - size:
-                        raise WorkspaceViolation("分支输入超过工作区容量")
-                    data = stream.read(ref.size + 1)
-                if len(data) != ref.size or hashlib.sha256(data).hexdigest() != ref.sha256:
-                    if paper:
-                        continue
-                    raise WorkspaceViolation(f"分支输入未通过哈希核验：{ref.artifact_id}")
-                size += len(data)
-                target.write_bytes(path, data)
+        for path, ref in dependency_files(dependencies, folder):
+            if target.exists(path):
+                raise WorkspaceViolation(f"分支结果文件重名：{path}")
+            stream = read_artifact(ref)
+            if stream is None and paper:
+                continue  # The paper evidence reader diagnoses and repairs missing sources.
+            if stream is None:
+                raise WorkspaceViolation(f"缺少已采用的分支产物 {ref.artifact_id}")
+            with stream:
+                if ref.size > target.quota_bytes - size:
+                    raise WorkspaceViolation("分支输入超过工作区容量")
+                data = stream.read(ref.size + 1)
+            if len(data) != ref.size or hashlib.sha256(data).hexdigest() != ref.sha256:
+                if paper:
+                    continue
+                raise WorkspaceViolation(f"分支输入未通过哈希核验：{ref.artifact_id}")
+            size += len(data)
+            target.write_bytes(path, data)
         return target
 
 

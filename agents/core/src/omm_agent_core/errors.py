@@ -19,6 +19,16 @@ from enum import Enum
 from typing import Any
 
 
+class DeviceExecutionPending(Exception):
+    """A device job for this node was durably queued; resume this same attempt."""
+
+    def __init__(self, job_id: str) -> None:
+        if not isinstance(job_id, str) or not job_id.strip():
+            raise ValueError("a device wait requires a job id")
+        super().__init__(job_id)
+        self.job_id = job_id
+
+
 class ErrorCode(str, Enum):
     """Stable error codes; the string value is what gets persisted."""
 

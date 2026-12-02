@@ -31,6 +31,7 @@ class EventType(str, Enum):
     STATE_CHANGED = "STATE_CHANGED"
     DEVICE_BASELINE_REASSIGNED = "DEVICE_BASELINE_REASSIGNED"
     STEP_STARTED = "STEP_STARTED"
+    STEP_WAITING_FOR_DEVICE = "STEP_WAITING_FOR_DEVICE"
     STEP_SUCCEEDED = "STEP_SUCCEEDED"
     STEP_FAILED = "STEP_FAILED"
     LANE_STARTED = "LANE_STARTED"
@@ -159,6 +160,8 @@ class StepRun:
     artifacts: list[ArtifactRef] = field(default_factory=list)
     lane_order: list[str] = field(default_factory=list)
     lanes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    device_waits: dict[str, dict[str, str]] = field(default_factory=dict)
+    device_lane_workspaces: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +176,9 @@ class StepRun:
             "metrics": self.metrics,
             "artifacts": [ref.to_dict() for ref in self.artifacts],
             **({"lane_order": self.lane_order, "lanes": self.lanes} if self.lane_order else {}),
+            **({"device_waits": self.device_waits} if self.device_waits else {}),
+            **({"device_lane_workspaces": self.device_lane_workspaces}
+               if self.device_lane_workspaces else {}),
         }
 
     @staticmethod
@@ -190,6 +196,8 @@ class StepRun:
             artifacts=[ArtifactRef.from_dict(item) for item in raw.get("artifacts") or []],
             lane_order=list(raw.get("lane_order", [])),
             lanes=dict(raw.get("lanes", {})),
+            device_waits={key: dict(value) for key, value in raw.get("device_waits", {}).items()},
+            device_lane_workspaces=dict(raw.get("device_lane_workspaces", {})),
         )
 
 

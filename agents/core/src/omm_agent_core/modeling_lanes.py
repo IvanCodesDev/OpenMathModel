@@ -10,6 +10,8 @@ from .models import ArtifactRef, StepRun, TaskRunSnapshot
 from .nodes import NodeContext, NodeResult
 from .states import TaskState
 
+LANE_TABLE_SUFFIXES = (".csv", ".tsv", ".json", ".xlsx")
+
 
 def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, Any]) -> NodeContext:
     key = question["id"]
@@ -68,7 +70,7 @@ def lane_tables(record: dict[str, Any], stage: TaskState) -> list[ArtifactRef]:
         ArtifactRef.from_dict(ref)
         for ref in record["artifacts"]
         if ref["artifact_id"] in accepted
-        and ref["uri"].lower().endswith((".csv", ".tsv", ".json", ".xlsx"))
+        and ref["uri"].lower().endswith(LANE_TABLE_SUFFIXES)
     ]
 
 

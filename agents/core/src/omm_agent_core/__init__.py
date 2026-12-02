@@ -5,7 +5,7 @@ SDK。工具、技能与执行环境通过端口注入，因此本包位于依�
 """
 
 from .engine import INTERRUPTED_STEP_ERROR, AdvanceOutcome, TaskRunEngine
-from .errors import CATALOG, AgentError, Disposition, ErrorCode, ErrorInfo
+from .errors import CATALOG, AgentError, DeviceExecutionPending, Disposition, ErrorCode, ErrorInfo
 from .graph import (
     DEFAULT_GRAPH_MODE,
     GRAPH_MODE_ENV,
@@ -81,6 +81,7 @@ __all__ = [
     "CATALOG",
     "Clock",
     "DEFAULT_GRAPH_MODE",
+    "DeviceExecutionPending",
     "Disposition",
     "ErrorCode",
     "ErrorInfo",

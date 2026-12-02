@@ -26,7 +26,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .errors import AgentError, ErrorCode
+from .errors import AgentError, DeviceExecutionPending, ErrorCode
 from .graph import (
     DivergenceHook,
     GraphScheduler,
@@ -220,14 +220,21 @@ class TaskRunEngine:
 
         snapshot.force_rerun = False
         active = snapshot.steps[-1] if snapshot.steps else None
-        continuing = (active is not None and active.state is target
-                      and active.status is StepStatus.RUNNING and bool(active.lane_order))
+        continuing = False
+        device_job = None
+        if active and active.state is target and active.status is StepStatus.RUNNING:
+            if not active.lane_order:
+                device_job = self._device_job(active, None)
+            continuing = bool(active.lane_order or device_job or self._has_checkpoint(active, None))
+        if active and device_job and not self._device_ready(device_job):
+            self._device_wait(snapshot, active, None, device_job, events)
+            return AdvanceOutcome(AdvanceOutcome.IDLE, snapshot, events)
         questions: list[dict[str, Any]] = []
         failure = baseline if baseline and baseline.status == NodeResult.FAILED else None
         try:
             scheduler = self._scheduler
             # An open map keeps its semantics if the deployment's default later changes.
-            if continuing or (target in (TaskState.VALIDATING, TaskState.PAPER_WRITING) and
+            if (continuing and active and active.lane_order) or (target in (TaskState.VALIDATING, TaskState.PAPER_WRITING) and
                               "lane_outputs" in snapshot.outputs.get("EXPERIMENTING", {})):
                 if not getattr(getattr(scheduler, "spec", None), "maps", ()):
                     scheduler = GraphScheduler(modeling_v2())
@@ -252,11 +259,14 @@ class TaskRunEngine:
             result = failure
         elif questions:
             joined = self._advance_lanes(snapshot, step, questions, events)
-            if joined is None:
-                return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
+            if isinstance(joined, str):
+                return AdvanceOutcome(joined, snapshot, events)
             result = joined
         else:
             result = self._run_node(snapshot, target, step_id, attempt)
+            if isinstance(result, DeviceExecutionPending):
+                self._device_wait(snapshot, step, None, result.job_id, events)
+                return AdvanceOutcome(AdvanceOutcome.IDLE, snapshot, events)
 
         if result.status == NodeResult.SUCCEEDED or result.status == NodeResult.NEEDS_REVIEW:
             if plan and target is TaskState.MODEL_PLANNING:
@@ -391,7 +401,8 @@ class TaskRunEngine:
         """
         events: list[AgentEvent] = []
         for step in snapshot.steps:
-            if step.status is StepStatus.RUNNING and not step.lane_order:
+            if (step.status is StepStatus.RUNNING and not step.lane_order
+                    and not self._device_job(step, None) and not self._has_checkpoint(step, None)):
                 self._record(
                     snapshot,
                     EventType.STEP_FAILED,
@@ -645,35 +656,101 @@ class TaskRunEngine:
             return {}
         return dict(budget(snapshot, source) or {})
 
+    def _device_job(self, step: StepRun, lane: str | None) -> str | None:
+        if step.state is not TaskState.EXPERIMENTING:
+            return None
+        # The queue can commit just before the waiting event, or a node may have
+        # consumed one result and durably queued another before the executor exits.
+        checkpoint = self._services.extras.get("device_checkpoint_job")
+        if checkpoint:
+            with self._event_lock:
+                job = checkpoint(step.step_id, lane)
+            if job:
+                return job
+        return step.device_waits.get(lane or "", {}).get("job_id")
+
+    def _device_ready(self, job_id: str) -> bool:
+        ready = self._services.extras.get("device_execution_ready")
+        with self._event_lock:
+            return bool(ready and ready(job_id))
+
+    def _has_checkpoint(self, step: StepRun, lane: str | None) -> bool:
+        check = self._services.extras.get("device_has_checkpoint")
+        if step.state is TaskState.EXPERIMENTING and check:
+            with self._event_lock:
+                return bool(check(step.step_id, lane))
+        return False
+
+    def _device_wait(
+        self, snapshot: TaskRunSnapshot, step: StepRun, lane: str | None,
+        job_id: str, events: list[AgentEvent], workspace: str | None = None,
+    ) -> None:
+        if step.device_waits.get(lane or "", {}).get("job_id") != job_id:
+            self._record(snapshot, EventType.STEP_WAITING_FOR_DEVICE, {
+                "step_id": step.step_id, "job_id": job_id,
+                **({"lane_id": lane, "workspace": workspace} if lane is not None else {}),
+            }, events)
+
     def _advance_lanes(
         self, snapshot: TaskRunSnapshot, step: StepRun, questions: list[dict[str, Any]],
         events: list[AgentEvent],
-    ) -> NodeResult | None:
+    ) -> NodeResult | str:
         """Checkpoint ready questions as they finish and publish only a complete join."""
         remaining = {q["id"]: q for q in questions if q["id"] not in step.lanes}
         identity = {"node_id": step.state.value.lower(), "step_id": step.step_id}
+        resumed: dict[str, str] = {}
+        checked: set[str] = set()
+        waiting: set[str] = set()
 
         def can_dispatch() -> bool:
             return step.status is StepStatus.RUNNING and not snapshot.paused
 
         def ready(slots: int) -> list[dict[str, Any]]:
-            return [
-                question for question in remaining.values()
-                if all(dep in step.lanes for dep in question["depends_on"])
-            ][:slots]
+            available = []
+            if not can_dispatch():
+                return available
+            for key, question in remaining.items():
+                if len(available) >= slots:
+                    break
+                if key in waiting or not all(dep in step.lanes for dep in question["depends_on"]):
+                    continue
+                if key not in checked:
+                    checked.add(key)
+                    job = self._device_job(step, key)
+                    if job or self._has_checkpoint(step, key):
+                        workspace = step.device_lane_workspaces[key]
+                        if job and not self._device_ready(job):
+                            self._device_wait(snapshot, step, key, job, events, workspace)
+                            waiting.add(key)
+                            continue
+                        resumed[key] = workspace
+                available.append(question)
+            return available
 
         def start(key: str) -> str | None:
             with self._event_lock:
                 if not can_dispatch():
                     return None
                 del remaining[key]
-                started = self._record(snapshot, EventType.LANE_STARTED, {**identity, "lane_id": key}, events)
-                return f"{step.step_id}/{started.seq}/{self._ids.new_id('lane')}"
+                if key in resumed:
+                    return resumed[key]
+                workspace = f"{step.step_id}/{snapshot.last_event_seq + 1}/{self._ids.new_id('lane')}"
+                payload = {**identity, "lane_id": key}
+                if step.state is TaskState.EXPERIMENTING and (
+                    self._services.extras.get("device_checkpoint_job")
+                    or self._services.extras.get("device_has_checkpoint")
+                ):
+                    payload["workspace"] = workspace
+                self._record(snapshot, EventType.LANE_STARTED, payload, events)
+                return workspace
 
-        def checkpoint(key: str, workspace: str, result: NodeResult) -> NodeResult | None:
+        def checkpoint(key: str, workspace: str, result: NodeResult | DeviceExecutionPending) -> NodeResult | None:
             with self._event_lock:
                 # A concurrent cancel or redo has already closed this attempt.
                 if step.status is not StepStatus.RUNNING:
+                    return None
+                if isinstance(result, DeviceExecutionPending):
+                    self._device_wait(snapshot, step, key, result.job_id, events, workspace)
                     return None
                 if result.status not in (NodeResult.SUCCEEDED, NodeResult.NEEDS_REVIEW):
                     failure = NodeResult.failed(
@@ -699,12 +776,12 @@ class TaskRunEngine:
             key = question["id"]
             workspace = start(key)
             if workspace is None:
-                return None
-            failure = checkpoint(key, workspace, self._run_lane(snapshot, step, question, workspace))
+                return AdvanceOutcome.IDLE
+            failure = checkpoint(key, workspace, self._run_lane(snapshot, step, question, workspace, key in resumed))
             if failure is not None:
                 return failure
         elif available:
-            pending: dict[Future[NodeResult], tuple[str, str]] = {}
+            pending: dict[Future[NodeResult | DeviceExecutionPending], tuple[str, str]] = {}
             with ThreadPoolExecutor(max_workers=self._lane_parallelism, thread_name_prefix="omm-lane") as pool:
                 while available or pending:
                     for question in available:
@@ -712,7 +789,7 @@ class TaskRunEngine:
                         workspace = start(key)
                         if workspace is None:
                             break
-                        future = pool.submit(self._run_lane, snapshot, step, question, workspace)
+                        future = pool.submit(self._run_lane, snapshot, step, question, workspace, key in resumed)
                         pending[future] = (key, workspace)
                     if not pending:
                         break
@@ -725,11 +802,14 @@ class TaskRunEngine:
                     available = ready(self._lane_parallelism - len(pending))
         if can_dispatch() and len(step.lanes) == len(questions):
             return join_lanes(step)
-        return None
+        if step.device_waits and not ready(1):
+            return AdvanceOutcome.IDLE
+        return AdvanceOutcome.ADVANCED
 
     def _run_lane(
         self, snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, Any], workspace: str,
-    ) -> NodeResult:
+        resume: bool = False,
+    ) -> NodeResult | DeviceExecutionPending:
         key = question["id"]
         services = self._services
         try:
@@ -738,7 +818,8 @@ class TaskRunEngine:
             if factory is not None:
                 source = snapshot.outputs.get("EXPERIMENTING", {}).get("lane_workspaces", {}).get(key)
                 deps = {dep: lane_tables(step.lanes[dep], step.state) for dep in question["depends_on"]}
-                services = factory(workspace, source if step.state is TaskState.VALIDATING else None, deps, lane_id=key)
+                services = factory(workspace, source if step.state is TaskState.VALIDATING else None, deps,
+                                   lane_id=key, **({"resume": True} if resume else {}))
             elif services.tools is not None:
                 raise ValueError("分支未绑定独立工作区")
             return self._invoke(ctx, services)
@@ -747,7 +828,7 @@ class TaskRunEngine:
 
     def _run_node(
         self, snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int
-    ) -> NodeResult:
+    ) -> NodeResult | DeviceExecutionPending:
         ctx = NodeContext.for_step(snapshot, state, step_id, attempt)
         services = self._services
         factory = services.extras.get("lane_services")
@@ -768,12 +849,16 @@ class TaskRunEngine:
             }})
         return self._invoke(ctx, services)
 
-    def _invoke(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+    def _invoke(self, ctx: NodeContext, services: NodeServices) -> NodeResult | DeviceExecutionPending:
         node = self._nodes.get(ctx.state)
         if node is None:
             return NodeResult.failed(f"no node registered for state {ctx.state.value}")
         try:
             return node.run(ctx, services)
+        except DeviceExecutionPending as pending:
+            if ctx.state is TaskState.EXPERIMENTING:
+                return pending
+            return NodeResult.failed("设备执行等待仅适用于实验阶段")
         except AgentError as error:
             # 目录内的失败（D2.1）：人话 + 码进 STEP_FAILED，不是一段 traceback
             return NodeResult.failed(str(error), error_code=error.code.value)

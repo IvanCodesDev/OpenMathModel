@@ -138,6 +138,26 @@ def _on_artifact_produced(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     step.artifacts.append(ArtifactRef.from_dict(event.payload["artifact"]))
 
 
+def _on_device_wait(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
+    payload = event.payload
+    step = _require_step(snapshot, payload["step_id"])
+    lane = payload.get("lane_id")
+    if (
+        step.status is not StepStatus.RUNNING or step.state is not TaskState.EXPERIMENTING
+        or (lane not in step.lane_order if step.lane_order else lane is not None)
+        or lane in step.lanes or not isinstance(payload.get("job_id"), str) or not payload["job_id"]
+    ):
+        raise ReduceError("device wait outside an active experiment")
+    entry = {"job_id": payload["job_id"]}
+    if lane is not None:
+        workspace = payload.get("workspace")
+        if not workspace or workspace != step.device_lane_workspaces.get(lane, workspace):
+            raise ReduceError("device wait must identify the active lane workspace")
+        entry["workspace"] = workspace
+        step.device_lane_workspaces[lane] = workspace
+    step.device_waits[lane or ""] = entry
+
+
 def _on_lane_event(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     payload = event.payload
     step = _require_step(snapshot, payload["step_id"])
@@ -148,8 +168,12 @@ def _on_lane_event(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     question = next((q for q in questions if q["id"] == key), None)
     if question is None or any(dep not in step.lanes for dep in question["depends_on"]):
         raise ReduceError("lane event outside the active step or dependency order")
+    if event.event_type is EventType.LANE_STARTED and "workspace" in payload:
+        step.device_lane_workspaces[key] = payload["workspace"]
     if event.event_type is EventType.LANE_SUCCEEDED:
         step.lanes[key] = dict(payload["result"])
+        step.device_waits.pop(key, None)
+        step.device_lane_workspaces.pop(key, None)
 
 
 def _on_step_succeeded(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
@@ -158,6 +182,8 @@ def _on_step_succeeded(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     if step.lane_order and set(step.lanes) != set(step.lane_order):
         raise ReduceError("stage completed before all lanes succeeded")
     step.status = StepStatus.SUCCEEDED
+    step.device_waits.clear()
+    step.device_lane_workspaces.clear()
     step.ended_at = event.created_at
     step.outputs = dict(payload.get("outputs") or {})
     step.metrics = dict(payload.get("metrics") or {})
@@ -169,6 +195,8 @@ def _on_step_failed(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     payload = event.payload
     step = _require_step(snapshot, payload["step_id"])
     step.status = StepStatus.FAILED
+    step.device_waits.clear()
+    step.device_lane_workspaces.clear()
     step.ended_at = event.created_at
     step.error = payload.get("error")
 
@@ -386,9 +414,11 @@ def _on_run_resumed(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
 def _on_run_cancelled(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     snapshot.cancel_requested = True
     for step in snapshot.steps:
-        if step.lane_order and step.status is StepStatus.RUNNING:
+        if (step.lane_order or step.device_waits) and step.status is StepStatus.RUNNING:
             step.status = StepStatus.CANCELLED
             step.ended_at = event.created_at
+            step.device_waits.clear()
+            step.device_lane_workspaces.clear()
 
 
 def _on_run_retried(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
@@ -430,6 +460,8 @@ def _on_run_redo(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     for step in snapshot.steps:
         if step.status is StepStatus.RUNNING:
             step.status = StepStatus.CANCELLED
+            step.device_waits.clear()
+            step.device_lane_workspaces.clear()
             step.ended_at = event.created_at
             step.error = f"superseded: redo from {target.value}"
     snapshot.review = None
@@ -479,6 +511,7 @@ _HANDLERS = {
     EventType.STATE_CHANGED: _on_state_changed,
     EventType.STEP_STARTED: _on_step_started,
     EventType.LANE_STARTED: _on_lane_event,
+    EventType.STEP_WAITING_FOR_DEVICE: _on_device_wait,
     EventType.LANE_SUCCEEDED: _on_lane_event,
     EventType.ARTIFACT_PRODUCED: _on_artifact_produced,
     EventType.STEP_SUCCEEDED: _on_step_succeeded,
