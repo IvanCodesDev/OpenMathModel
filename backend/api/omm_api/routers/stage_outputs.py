@@ -58,6 +58,7 @@ def download_experiment_replay_package(
     request: Request,
     version: int | None = Query(None, ge=1, le=2**31 - 1),
     lane_id: str | None = Query(None, min_length=1, max_length=200),
+    preserve_output_layout: bool = Query(False, description="在复算清单中保留首跑时预建的输出目录"),
     expect: list[Annotated[str, Field(min_length=1, max_length=240)]] | None = Query(
         None, max_length=16
     ),
@@ -65,11 +66,15 @@ def download_experiment_replay_package(
     session: Session = Depends(get_session),
 ) -> Response:
     run = get_owned_run(session, ctx, run_id)
-    return replay_package(session, run, request.app.state.blobs, version, lane_id, expect)
+    return replay_package(
+        session, run, request.app.state.blobs, version, lane_id, expect,
+        preserve_output_layout=preserve_output_layout,
+    )
 
 
 def replay_package(
-    session, run, blobs, version, lane_id, expect=None, *, job: DeviceReplayJobRow | None = None
+    session, run, blobs, version, lane_id, expect=None, *, job: DeviceReplayJobRow | None = None,
+    preserve_output_layout: bool = False,
 ) -> Response:
     with tempfile.TemporaryDirectory(prefix="omm-replay-download-") as scratch:
         archive = Path(scratch) / "experiment.zip"
@@ -82,6 +87,7 @@ def replay_package(
                 expect,
                 version=version,
                 lane_id=lane_id,
+                preserve_output_layout=preserve_output_layout,
             )
         except ExperimentVersionNotFoundError as exc:
             raise NotFoundError(str(exc)) from exc

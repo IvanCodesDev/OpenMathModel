@@ -2425,6 +2425,12 @@ def open_engine(
     events = _load_core_events(session, run.id)
     snapshot = replay_events(run.id, run.project_id, events)
     sink.follow(snapshot)
+    if device := services.extras.get("device_experiment"):
+        device.bind_tool_recorder(
+            (e.payload["device_call_key"] for e in events
+             if e.event_type is EventType.TOOL_CALLED and "device_call_key" in e.payload),
+            lambda payload: engine.record_external(snapshot, EventType.TOOL_CALLED, payload),
+        )
     if services.llm is not None:
         # 工具事件要挂在当前快照的事件序列上，因此在快照重放之后绑定。
         services.extras["paper_paginator"] = PaperPaginator(

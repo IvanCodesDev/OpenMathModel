@@ -62,6 +62,22 @@ sh ./device.sh --api https://model.example.org --isolated-first-runs --isolated-
 
 创建建模任务时设置 `params.device_first_run = {"device_id":"dev_…","requires_cuda":true}`。Harness 为这次实验提供 Python 和 PyTorch CUDA 的运行说明。设备通过容器自检后才可领取，首次领取会绑定镜像 ID 和设备选择器。租约重试和审稿复跑沿用这组目标。设备离线或自检失败时，作业保留在队列；状态接口的 `readiness` 会说明原因。容器自检说明显卡可用，具体算法是否使用显卡仍取决于实验脚本。
 
+维护者可在配好 CDI 的 Linux 主机上验收发布包。下面的命令用同一个镜像和显卡执行两个独立的 Harness v5 作业，在 GPU 上求和并比较两次产物。报告保留执行器摘要、两个作业的任务与结果摘要，以及容器实测的环境。
+
+```sh
+python tools/verify-device-cuda.py ./release --harness-first-run --isolated-cuda-image "$IMAGE" --isolated-cuda-device 0 --report harness-cuda.json
+```
+
+### 离线核对已完成的设备首跑
+
+用项目账号从同一作业下载三份文件。以 `/api/v1/task-runs/{run_id}/device-first-runs/{job_id}` 为基准地址，保存该地址的 JSON 为 `job.json`，从 `/package` 下载 `task.zip`，从 `/result` 下载 `result.zip`。将三份文件放到同一目录后运行：
+
+```sh
+sh ./device.sh --verify-task task.zip --result result.zip --first-run-record job.json
+```
+
+Windows 可用 `device.cmd` 执行相同参数。核验逐项检查登记的作业、脚本、输入及结果摘要，GPU 作业还检查首次领取时绑定的镜像和设备。这个命令只读取文件，可在没有原解释器或显卡的设备上核对。成功时输出登记的设备 ID、隔离方式和各个产物的摘要。设备 ID 来自项目账号保存的作业记录。
+
 ### 在本地容器首次执行 GPU 实验
 
 在 Linux 设备上准备好上述镜像和单张 CDI 显卡。下例使用同目录的 `experiment.py` 和 `data/in.csv`，脚本应将结果写入 `metrics.csv`。把 `IMAGE` 换成本机镜像的完整 ID。
@@ -103,13 +119,13 @@ sh ./device.sh --verify-task task.json --result result.zip --replay --isolated-c
 
 ## 自动领取实验复算
 
-将允许自动执行的 Python 或 R 建模脚本放进本机专用目录，启动已配对的设备。例如在 Windows 上运行
+将允许自动复算的脚本放进本机专用目录，然后启动已配对的设备。例如在 Windows 上运行
 
 ```powershell
 .\device.cmd --api https://model.example.org --replay-programs "D:\ModelPrograms"
 ```
 
-目录最多登记 64 个直接子文件，扩展名为 `.py` 或 `.R`。服务端按程序语言和源码字节的 SHA-256 匹配本账号的作业。设备每五分钟刷新目录，启动脚本前再核对一次。作业持续排队时，用 `--doctor --replay-programs "D:\ModelPrograms"` 查看本机摘要，与作业的 `code_sha256` 对照。换行也会改变摘要。脚本以当前设备账户权限运行，应只放入已审阅且允许处理项目数据的程序。
+目录最多登记 64 个直接子文件，支持 Python（`.py`）、R（`.R`）和 MATLAB（`.m`）。执行 MATLAB 脚本需在该设备启用已激活的解释器。服务端按语言和源码字节的 SHA-256 匹配本账号的作业。设备每五分钟刷新目录，启动脚本前再次核对。作业持续排队时，用 `--doctor --replay-programs "D:\ModelPrograms"` 查看本机摘要，与作业的 `code_sha256` 对照。换行也会改变摘要。脚本以当前设备账户权限运行，应只放入已审阅且允许处理项目数据的程序。
 
 每次领取对应一个实验版本和一个子问题。执行器校验原始数据、复算所有采用产物，并自动回传。当解释器报告缺少依赖，且设备探测确认该包缺失时，作业回到队列。升级依赖后的本机或其他匹配设备可以接手。[后台复算的服务端设置](../../docs/deployment/self-hosting.md#自动派发实验复算)
 
@@ -128,7 +144,7 @@ sh device.sh --api https://model.example.org --isolated-first-runs
 
 脚本只能读取挂载的系统运行库和本次任务的脚本、数据。输入文件只读，脚本的临时文件放在私有内存文件系统中，进程无法创建网络套接字。每次执行限一个进程和一个线程，最长 300 秒，地址空间上限 1 GiB。完成后仅导出清单指定的文件和有长度限制的日志。解释器和包版本以隔离自检结果为准。[服务端派发与取回结果](../../docs/deployment/self-hosting.md#在设备上首次执行实验脚本)
 
-## 在本机复算 Python 或 R 脚本
+## 在本机复算实验脚本
 
 每个任务可携带一个不超过 1 MiB 的脚本，最多声明 16 个输入和 16 个输出。输入、输出单文件上限均为 8 MiB，每组总量上限为 32 MiB。
 
@@ -145,3 +161,16 @@ sh device.sh --api https://model.example.org --isolated-first-runs
 任务默认限时 60 秒，可用 `--timeout-seconds` 调整。Windows 将脚本和子进程纳入同一 Job Object。准备清单时用 `--cpu-seconds` 和 `--memory-mib` 指定整组进程的配额，设备可通过 `OMM_SANDBOX_CPU_SECONDS` 和 `OMM_SANDBOX_MEMORY_MIB` 进一步收紧。回执记录系统读回的配额、用户态 CPU 时间和内存峰值。Linux 使用进程组回收，收到当前平台无法执行的资源配额时会报错。脚本沿用本机账号的文件和网络权限。
 
 本地复算支持 v1 和 v2 结果回执。新生成的 v2 回执包含架构与实测包版本。原生 Python 的 CUDA 自检通过时还会记录显卡环境，离线交换这类结果包时两端均需使用支持 CUDA 记录的执行器。`--replay` 成功后，`environment_comparison` 列出系统、架构、解释器和包版本差异，两次都有 CUDA 记录时还会给出 `cuda_matches`。包版本差异为空对象表示两次观测相同，`null` 表示缺少记录。[登记复算结果](../../docs/deployment/self-hosting.md#登记设备复算结果)
+
+### 离线隔离执行
+
+在 Windows 或支持 bubblewrap 的 Linux x86_64 设备上，对 Python、R 任务加 `--isolated`。以同一任务包复算时，执行器从 v6 回执读取原隔离策略。以下命令在本机完成，无需配对。
+
+```powershell
+.\device.cmd --run-task sources.zip --isolated --output isolated-result.zip
+.\device.cmd --verify-task sources.zip --result isolated-result.zip --replay
+```
+
+Windows 为每次执行创建独立 AppContainer，默认禁网；Job Object 实测 CPU 和内存配额。Python 使用只读的解释器和标准库副本，R 使用本机 AppContainer 可访问的 R 安装。Linux 使用独立网络命名空间和只读输入。隔离任务最长 300 秒，内存上限 1024 MiB。需要从网络取数时，本机操作者可在 `--run-task --isolated` 命令上加 `--allow-network`，回执记录此次授权。联网任务冷复算时须再次传入同一选项。配对设备拉取任务无法指定此选项。原生任务和旧回执继续使用原执行方式。
+
+本机已激活 MATLAB 时，设置 `OMM_LOCAL_MATLAB=1`，可用 `--prepare-task task.json --script model.m` 登记可信脚本并使用原生 `--run-task`。设备只自动领取操作者放入 `--replay-programs` 目录、语言与源码摘要均匹配的复算。仓库验收命令为 `python tools/verify-local-matlab.py`，非标准安装位置可传 `--executable`。

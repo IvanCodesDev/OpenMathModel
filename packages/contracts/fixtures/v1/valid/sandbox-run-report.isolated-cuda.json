@@ -1,0 +1,45 @@
+{
+  "status": "passed",
+  "attempts": 1,
+  "final_code_artifact": "art_script",
+  "produced_artifacts": [
+    "art_script",
+    "art_result"
+  ],
+  "metrics_source_artifact": "art_result",
+  "assertions": [],
+  "seeds": {
+    "torch": 42
+  },
+  "env_fingerprint": {
+    "runtime": "python",
+    "version": "3.12.4",
+    "deps_hash": "ebc6f74bdf4aabb8c7d9e4bb8eb803990c5988d426f40b7fd9cedfbf3653d9d1",
+    "execution_device": {
+      "device_id": "dev_fixture",
+      "job_id": "first_fixture",
+      "system": "Linux",
+      "architecture": "x86_64",
+      "isolation": "linux-podman-cdi-v1",
+      "package_versions": {
+        "torch": "2.5.1+cu124"
+      },
+      "task_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cuda": {
+        "image": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "device": "0",
+        "device_name": "Fixture GPU",
+        "compute_capability": "8.9",
+        "total_memory_mib": 8192,
+        "torch_version": "2.5.1+cu124",
+        "cuda_version": "12.4"
+      }
+    }
+  },
+  "usage": {
+    "runs": 1,
+    "tokens": 0,
+    "duration_ms": 1000
+  }
+}

@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 
+from omm_contracts.v1.sandbox_run_report import EnvFingerprint
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -25,6 +27,38 @@ class EvidenceReadError(ValueError):
     def __init__(self, code: str, detail: str):
         super().__init__(detail)
         self.code = code
+
+
+def adopted_device_fingerprint(body: Mapping, language: str) -> EnvFingerprint | None:
+    """Read only the environment bound to the adopted job in this stage version and lane."""
+    target = body.get("device_execution")
+    report = body.get("sandbox_report")
+    if (
+        language not in ("python", "r")
+        or not isinstance(target, Mapping)
+        or not isinstance(report, Mapping)
+        or report.get("status") != "passed"
+    ):
+        return None
+    try:
+        fingerprint = EnvFingerprint.model_validate(report.get("env_fingerprint"))
+    except ValidationError:
+        return None
+    device = fingerprint.execution_device
+    if (
+        device is None
+        or not fingerprint.version
+        or fingerprint.runtime != language
+        or device.job_id != target.get("job_id")
+        or device.device_id != target.get("device_id")
+        or (device.isolation.value == "linux-podman-cdi-v1") != (device.cuda is not None)
+        or (
+            device.cuda is not None
+            and device.package_versions.get("torch") != device.cuda.torch_version
+        )
+    ):
+        return None
+    return fingerprint
 
 
 def _selected(prior, problems):
@@ -67,7 +101,7 @@ class StageEvidenceReader:
     MAX_FILE_BYTES = 2 * 1024 * 1024
     MAX_TEXT_CHARS = 80_000
     MAX_TOTAL_CHARS = 240_000
-    TEXT_SUFFIXES = {".py", ".r", ".csv", ".tsv", ".json", ".txt"}
+    TEXT_SUFFIXES = frozenset({".py", ".r", ".m", ".csv", ".tsv", ".json", ".txt"})
 
     def __init__(self, blobs: ArtifactBlobStore, bind, run_id: str, project_id: str):
         self.blobs, self.bind = blobs, bind

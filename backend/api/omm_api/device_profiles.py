@@ -23,6 +23,7 @@ from .orm import (
     DeviceHarnessInvocationRow,
     DeviceOutputChunkRow,
     ExecutorDeviceRow,
+    ExperimentDeviceDefaultRow,
 )
 
 PROFILE_ONLINE_SECONDS = 120
@@ -96,11 +97,13 @@ class DeviceInventoryItem(BaseModel):
     last_seen_at: int | None
     profile: ExecutorProfile | None
     experiment_default: bool = False
+    experiment_default_requires_cuda: bool = False
     first_run_probe: FirstRunObservation | None = None
 
 
 def inventory_item(
-    device, now: int, *, default_device_id: str | None = None
+    device, now: int, *, default_device_id: str | None = None,
+    default: ExperimentDeviceDefaultRow | None = None,
 ) -> DeviceInventoryItem:
     if not device.token_hash:
         if not device.pairing_hash:
@@ -124,12 +127,14 @@ def inventory_item(
             observed_at=device.first_run_probe_at,
             fresh=device.first_run_probe_at + PROFILE_ONLINE_SECONDS > now,
         )
+    selected = device.id == (default.device_id if default is not None else default_device_id)
     return DeviceInventoryItem(
         device_id=device.id,
         state=state,
         last_seen_at=device.last_seen_at,
         profile=device.profile,
-        experiment_default=device.id == default_device_id,
+        experiment_default=selected,
+        experiment_default_requires_cuda=selected and default is not None and default.requires_cuda,
         first_run_probe=observation,
     )
 

@@ -26,6 +26,7 @@ from .device_script import (
     TOTAL_BYTES,
     OutputFile,
     ScriptEnvironment,
+    ScriptReceipt,
     StageOrigin,
     StageOutputPin,
     TaskPath,
@@ -36,6 +37,7 @@ from .device_script import (
 )
 from .orm import ArtifactRow, ReplayVerificationRow, StageOutputRow, TaskRunRow
 from .serialize import artifact_file_name, as_utc, utcnow
+from .stage_evidence import adopted_device_fingerprint
 from .workbook_input import stage_workbook
 
 MAX_INPUT_BYTES = 10 * 1024 * 1024
@@ -67,6 +69,21 @@ class MatchedReplayFile(OutputFile):
     artifact_id: str
 
 
+class ReplayPackageChange(BaseModel):
+    recorded: str | None
+    replayed: str | None
+
+
+class AdoptedEnvironmentComparison(BaseModel):
+    source_job_id: str
+    source_result_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    system_matches: bool
+    runtime_version_matches: bool
+    architecture_matches: bool | None
+    package_version_changes: dict[str, ReplayPackageChange] | None
+    cuda_matches: bool | None
+
+
 class ReplayVerification(BaseModel):
     run_id: str
     stage_output_id: str
@@ -79,10 +96,33 @@ class ReplayVerification(BaseModel):
     coverage: Literal["all_adopted_outputs", "selected_adopted_outputs"]
     adopted_output_count: int = Field(ge=1)
     matched_outputs: list[MatchedReplayFile] = Field(min_length=1, max_length=16)
-    language: Literal["python", "r"]
+    language: Literal["python", "r", "matlab"]
     device_reported_runtime: str
     device_reported_system: str
     device_reported_environment: ScriptEnvironment | None
+    environment_comparison: AdoptedEnvironmentComparison | None = None
+
+
+def _compare_adopted_environment(
+    body: dict, receipt: ScriptReceipt
+) -> AdoptedEnvironmentComparison | None:
+    fingerprint = adopted_device_fingerprint(body, receipt.task.language)
+    if fingerprint is None or fingerprint.execution_device is None:
+        return None
+    device = fingerprint.execution_device
+    try:
+        previous = ScriptEnvironment(
+            architecture=device.architecture,
+            package_versions=device.package_versions,
+            cuda=device.cuda.model_dump(exclude={"device", "image"}) if device.cuda else None,
+        )
+    except ValidationError:
+        return None
+    return AdoptedEnvironmentComparison(
+        source_job_id=device.job_id,
+        source_result_sha256=device.result_sha256,
+        **receipt.compare_with_recorded(device.system, fingerprint.version, previous),
+    )
 
 
 def verified_bytes(
@@ -302,7 +342,8 @@ def _stage_manifest(
     timeout_seconds: int = 300,
     lane_id: str | None = None,
     version: int | None = None,
-) -> Iterator[tuple[Path, StageOrigin, int]]:
+    preserve_output_layout: bool = False,
+) -> Iterator[tuple[Path, StageOrigin, int, dict[str, Any]]]:
     """Reconstruct the same manifest for download and for server-side comparison."""
     stage, body, report, code_row, data = experiment_sources(
         session, run, blobs, lane_id=lane_id, version=version
@@ -311,11 +352,11 @@ def _stage_manifest(
         raise ValueError("Experiment script did not pass the recorded sandbox checks")
     output_paths, pins = _expected_outputs(session, run, blobs, body, report, outputs)
     language = body.get("language", "python")
-    if language not in ("python", "r"):
-        raise ValueError("Device task export supports Python and R")
+    if language not in ("python", "r", "matlab"):
+        raise ValueError("Device task export supports Python, R and MATLAB")
     if language == "python":
         python_preflight(data.decode("utf-8-sig"))
-    script = "experiment.py" if language == "python" else "experiment.R"
+    script = {"python": "experiment.py", "r": "experiment.R", "matlab": "experiment.m"}[language]
     with tempfile.TemporaryDirectory(prefix="omm-stage-export-") as scratch:
         workspace = TaskWorkspace(scratch, "sources", quota_bytes=TOTAL_BYTES + 2 * MIB)
         stage_replay_inputs(session, run, blobs, workspace, stage, body, max_files=16)
@@ -324,6 +365,8 @@ def _stage_manifest(
         inputs = [p for p in workspace.list_files() if Path(p).name != ".worksheet-views.json"]
         workspace.write_bytes(script, data)
         manifest = workspace.root / "task.json"
+        fingerprint = adopted_device_fingerprint(body, language) if preserve_output_layout else None
+        device = fingerprint.execution_device if fingerprint else None
         origin = StageOrigin(
             run_id=run.id,
             stage_output_id=stage.id,
@@ -331,12 +374,16 @@ def _stage_manifest(
             code_artifact_id=code_row.id,
             lane_id=lane_id,
             outputs=pins,
+            output_directories=(
+                sorted(path.root for path in device.output_directories)
+                if device and device.output_directories else []
+            ),
         )
         prepare_local_task(
             manifest, script, inputs, output_paths, timeout_seconds=timeout_seconds, origin=origin
         )
         adopted_count = len(set(report["adopted_artifacts"])) if pins else 0
-        yield manifest, origin, adopted_count
+        yield manifest, origin, adopted_count, body
 
 
 def export_device_task(
@@ -349,6 +396,7 @@ def export_device_task(
     timeout_seconds: int = 300,
     lane_id: str | None = None,
     version: int | None = None,
+    preserve_output_layout: bool = False,
 ) -> StageOrigin:
     with _stage_manifest(
         session,
@@ -358,7 +406,8 @@ def export_device_task(
         timeout_seconds=timeout_seconds,
         lane_id=lane_id,
         version=version,
-    ) as (manifest, origin, _):
+        preserve_output_layout=preserve_output_layout,
+    ) as (manifest, origin, _, _body):
         bundle_task(manifest, destination)
         return origin
 
@@ -403,7 +452,8 @@ def verify_stage_result(
         version=hint.stage_version,
         lane_id=hint.lane_id,
         timeout_seconds=declaration.timeout_seconds,
-    ) as (manifest, origin, adopted_count):
+        preserve_output_layout=bool(hint.output_directories),
+    ) as (manifest, origin, adopted_count, body):
         if len(origin.outputs) != len(declaration.outputs):
             raise ValueError("该实验版本没有为每项所选输出登记产物摘要，无法回验")
         try:
@@ -434,6 +484,7 @@ def verify_stage_result(
         device_reported_runtime=receipt.runtime_version,
         device_reported_system=receipt.system,
         device_reported_environment=receipt.environment,
+        environment_comparison=_compare_adopted_environment(body, receipt),
     )
     table = ReplayVerificationRow.__table__
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert

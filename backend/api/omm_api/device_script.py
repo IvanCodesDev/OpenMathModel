@@ -130,6 +130,14 @@ class StageOrigin(BaseModel):
     code_artifact_id: str = Field(min_length=1, max_length=200)
     lane_id: str | None = Field(default=None, min_length=1, max_length=200)
     outputs: dict[TaskPath, StageOutputPin] = Field(default_factory=dict, max_length=16)
+    output_directories: list[TaskPath] = Field(default_factory=list, max_length=16)
+
+    @model_serializer(mode="wrap")
+    def serialize_origin(self, handler):
+        fields = handler(self)
+        if not self.output_directories:
+            fields.pop("output_directories", None)
+        return fields
 
 
 class ScriptTask(BaseModel):
@@ -137,7 +145,7 @@ class ScriptTask(BaseModel):
     version: Literal["openmathmodel/script-task/v1", "openmathmodel/script-task/v2"]
     requires_cuda: Literal[True] | None = None
     invocation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    language: Literal["python", "r"]
+    language: Literal["python", "r", "matlab"]
     script: PinnedFile
     inputs: list[PinnedFile] = Field(max_length=16)
     outputs: list[TaskPath] = Field(max_length=16)
@@ -162,17 +170,25 @@ class ScriptTask(BaseModel):
             raise ValueError("脚本、输入、输出和回执须使用不同的文件名")
         files = {name.casefold() for name in names}
         folders: dict[str, str] = {}
-        for name in names:
-            for parent in Path(name).parents:
-                directory = parent.as_posix()
-                key = directory.casefold()
-                if key in files or folders.setdefault(key, directory) != directory:
-                    raise ValueError("任务文件与目录路径冲突")
+        parents = [parent for name in names for parent in Path(name).parents]
+        for name in self.origin.output_directories if self.origin else ():
+            directory = Path(name)
+            parents.append(directory)
+            parents.extend(directory.parents)
+        for parent in parents:
+            directory_name = parent.as_posix()
+            key = directory_name.casefold()
+            if key in files or folders.setdefault(key, directory_name) != directory_name:
+                raise ValueError("任务文件与目录路径冲突")
         if "/" in self.script.name:
             raise ValueError("脚本须位于任务根目录")
         if self.origin and self.origin.outputs.keys() - set(self.outputs):
             raise ValueError("阶段产物超出声明的输出范围")
-        extension = ".py" if self.language == "python" else ".r"
+        extension = {"python": ".py", "r": ".r", "matlab": ".m"}[self.language]
+        if self.language == "matlab" and not re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_]{0,62}\.m", self.script.name
+        ):
+            raise ValueError("MATLAB 脚本名须为有效标识符并以 .m 结尾")
         if not self.script.name.lower().endswith(extension):
             raise ValueError("脚本扩展名与执行语言不一致")
         return self
@@ -273,6 +289,7 @@ class ScriptReceipt(BaseModel):
         "openmathmodel/script-result/v3",
         "openmathmodel/script-result/v4",
         "openmathmodel/script-result/v5",
+        "openmathmodel/script-result/v6",
     ]
     task_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     task: ScriptTask
@@ -310,6 +327,42 @@ class ScriptReceipt(BaseModel):
                 limit = resources.get(key)
                 if type(limit) is not int or not 1 <= limit <= ceiling:
                     raise ValueError("隔离 CUDA 执行配额与清单不符")
+        cpu_policies = {
+            "Linux": device_isolation.ISOLATION_PROFILE,
+            "Windows": "windows-appcontainer-job-v1",
+        }
+        cpu_isolated = self.version in (
+            "openmathmodel/script-result/v3",
+            "openmathmodel/script-result/v6",
+        )
+        if cpu_isolated != (resources.get("isolation") in cpu_policies.values()):
+            raise ValueError("CPU 隔离策略与回执版本不符")
+        network = resources.get("network", "denied")
+        if network != "denied" and (
+            self.version != "openmathmodel/script-result/v6" or network != "operator-enabled"
+        ):
+            raise ValueError("执行回执的网络策略无效")
+        if self.version == "openmathmodel/script-result/v6":
+            if (cpu_policies.get(self.system) != resources.get("isolation")
+                    or self.task.timeout_seconds > 300 or self.task.language not in ("python", "r")
+                    or not self.environment or self.environment.cuda):
+                raise ValueError("本地 CPU 隔离回执与运行环境不符")
+            for key, ceiling in (
+                (
+                    "cpu_seconds_limit",
+                    min(self.task.cpu_seconds or 300, self.task.timeout_seconds, 300),
+                ),
+                ("memory_mib_limit", min(self.task.memory_mib or 1024, 1024)),
+            ):
+                value = resources.get(key)
+                if type(value) is not int or not 1 <= value <= ceiling:
+                    raise ValueError("本地 CPU 隔离执行配额与清单不符")
+            if self.system == "Windows" and (
+                resources.get("backend") != "windows_job"
+                or resources.get("cpu_limit_seconds") != resources["cpu_seconds_limit"]
+                or resources.get("memory_limit_mib") != resources["memory_mib_limit"]
+            ):
+                raise ValueError("Windows 隔离回执缺少 Job Object 实测配额")
         if (self.version != "openmathmodel/script-result/v1") != (self.environment is not None):
             raise ValueError("执行环境记录与回执版本不符")
         if (harness_cuda or self.version == "openmathmodel/script-result/v3") != (
@@ -340,8 +393,13 @@ class ScriptReceipt(BaseModel):
         return self
 
     def compare_environment(self, replay: ScriptReceipt) -> dict:
-        previous = self.environment
-        current = replay.environment
+        return replay.compare_with_recorded(self.system, self.runtime_version, self.environment)
+
+    def compare_with_recorded(
+        self, system: str, runtime_version: str, previous: ScriptEnvironment | None
+    ) -> dict:
+        """Compare measured facts from the original execution with this replay."""
+        current = self.environment
         packages = None
         if (
             previous
@@ -356,8 +414,8 @@ class ScriptReceipt(BaseModel):
                 if before.get(key) != after.get(key)
             }
         return {
-            "system_matches": self.system == replay.system,
-            "runtime_version_matches": self.runtime_version == replay.runtime_version,
+            "system_matches": system == self.system,
+            "runtime_version_matches": runtime_version == self.runtime_version,
             "architecture_matches": _architecture_matches(
                 previous.architecture, current.architecture
             )
@@ -429,8 +487,8 @@ def prepare_local_task(
         raise ValueError("任务清单需要 .json 扩展名")
     script = portable_name(script)
     suffix = Path(script).suffix.lower()
-    if suffix not in (".py", ".r"):
-        raise ValueError("脚本须为 .py 或 .R")
+    if suffix not in (".py", ".r", ".m"):
+        raise ValueError("脚本须为 .py、.R 或 .m")
     if len(inputs) > 16 or len(outputs) > 16:
         raise ValueError("最多允许 16 个输入和 16 个输出")
     if manifest.name.casefold() in {
@@ -446,7 +504,7 @@ def prepare_local_task(
     script_bytes = _read_file(manifest.parent / script, MIB)
     task = ScriptTask(
         version="openmathmodel/script-task/v1",
-        language="python" if suffix == ".py" else "r",
+        language={".py": "python", ".r": "r", ".m": "matlab"}[suffix],
         script=PinnedFile(name=script, sha256=hashlib.sha256(script_bytes).hexdigest()),
         inputs=pins,
         outputs=list(outputs),
@@ -517,12 +575,24 @@ def _effective_limit(requested: int | None, key: str) -> int | None:
 
 
 def execute_local_task(
-    manifest: Path, destination: Path, *, cuda_image: str | None = None, cuda_device: str = "0"
+    manifest: Path, destination: Path, *, cuda_image: str | None = None, cuda_device: str = "0",
+    isolated: bool = False,
+    allow_network: bool = False,
 ) -> ScriptReceipt:
     with _local_manifest(manifest) as path:
+        if allow_network and not isolated:
+            raise ValueError("单独网络授权仅适用于本机隔离任务")
+        if isolated and cuda_image is not None:
+            raise ValueError("请选择一种隔离执行方式")
         if cuda_image is not None:
             return _execute_cuda_manifest(path, destination, cuda_image, cuda_device)
-        return _execute_manifest(path, destination, observe_native_cuda=True)
+        return _execute_manifest(
+            path,
+            destination,
+            isolated=isolated,
+            observe_native_cuda=not isolated,
+            allow_network=allow_network,
+        )
 
 
 def _execute_cuda_manifest(
@@ -594,14 +664,14 @@ def registered_programs(directory: Path) -> list[ReplayProgram]:
     programs = []
     for path in directory.iterdir():
         suffix = path.suffix.lower()
-        if suffix not in (".py", ".r"):
+        if suffix not in (".py", ".r", ".m"):
             continue
         if len(programs) >= 64:
             raise ValueError("一个设备最多登记 64 个复算脚本")
         data = _read_file(path, MIB)
         programs.append(
             ReplayProgram(
-                language="python" if suffix == ".py" else "r",
+                language={".py": "python", ".r": "r", ".m": "matlab"}[suffix],
                 code_sha256=hashlib.sha256(data).hexdigest(),
             )
         )
@@ -636,8 +706,14 @@ def execute_registered_replay(
             or origin.outputs.keys() != set(task.outputs)
         ):
             raise ValueError("任务包与领取的实验版本、分支或产物清单不一致")
-        if task.timeout_seconds > 300 or task.script.name != (
-            "experiment.py" if task.language == "python" else "experiment.R"
+        if (
+            task.timeout_seconds > 300
+            or task.script.name
+            != (
+                {"python": "experiment.py", "r": "experiment.R", "matlab": "experiment.m"}[
+                    task.language
+                ]
+            )
         ):
             raise ValueError("自动复算任务的脚本名或时限不符合约定")
         if any(
@@ -657,9 +733,11 @@ def execute_registered_replay(
 
 
 def _check_first_task(task: ScriptTask) -> None:
+    if task.language not in ("python", "r"):
+        raise ValueError("该隔离首跑执行器只支持 Python 和 R")
     if task.origin is not None:
         raise ValueError("首次执行任务不能绑定已采用的阶段产物")
-    if task.script.name != ("experiment.py" if task.language == "python" else "experiment.R"):
+    if task.script.name != {"python": "experiment.py", "r": "experiment.R"}[task.language]:
         raise ValueError("首次执行需要标准实验脚本名称")
     if task.timeout_seconds > 300:
         raise ValueError("首次执行的时限最多为 300 秒")
@@ -747,6 +825,50 @@ def verify_first_run(
         return receipt
 
 
+class CompletedFirstRun(BaseModel):
+    """Fields used from the owner's job-status response, including older CPU jobs."""
+
+    model_config = ConfigDict(strict=True)
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    run_id: str = Field(min_length=1, max_length=64)
+    device_id: str = Field(min_length=1, max_length=64)
+    status: Literal["completed"]
+    task_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    code_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    result_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    requires_cuda: bool = False
+    cuda_target: IsolatedCudaTarget | None = None
+
+    @model_validator(mode="after")
+    def check_target(self) -> CompletedFirstRun:
+        if self.requires_cuda != (self.cuda_target is not None):
+            raise ValueError("GPU 首跑记录必须包含首次领取时绑定的镜像与设备")
+        return self
+
+
+def verify_recorded_first_run(
+    bundle: Path, result: Path, record_path: Path
+) -> tuple[CompletedFirstRun, ScriptReceipt]:
+    """Check the exact downloaded bytes against the owner's completed job without running code."""
+    record = CompletedFirstRun.model_validate_json(_read_file(record_path, 64 * 1024))
+    data = _read_file(result, ARCHIVE_BYTES)
+    if hashlib.sha256(data).hexdigest() != record.result_sha256:
+        raise ValueError("下载的结果 ZIP 与作业登记的 SHA-256 不一致")
+    # Keep the bytes whose hash was checked stable throughout receipt verification.
+    with tempfile.TemporaryDirectory(prefix="omm-first-verify-") as scratch:
+        snapshot = Path(scratch) / "result.zip"
+        snapshot.write_bytes(data)
+        receipt = verify_first_run(
+            bundle, snapshot, run_id=record.run_id, job_id=record.id, cuda_target=record.cuda_target
+        )
+    if (
+        receipt.task_sha256 != record.task_sha256
+        or receipt.task.script.sha256 != record.code_sha256
+    ):
+        raise ValueError("任务清单或实验脚本与作业登记的 SHA-256 不一致")
+    return record, receipt
+
+
 def _observe_replay_cuda(
     executable: str, should_stop: Callable[[], bool] | None,
 ) -> dict | None:
@@ -764,6 +886,8 @@ def _execute_manifest(
     should_stop: Callable[[], bool] | None = None,
     *,
     first_execution: FirstExecution | None = None,
+    isolated: bool = False,
+    allow_network: bool = False,
     observe_native_cuda: bool = False,
     requires_cuda: bool = False,
 ) -> ScriptReceipt:
@@ -776,11 +900,20 @@ def _execute_manifest(
     if task.version == "openmathmodel/script-task/v2" and first_execution is None:
         raise ValueError("Harness 设备任务需要通过首次执行租约在隔离环境中运行")
     spec = LANGUAGE_SPECS[task.language]
-    if first_execution:
+    if allow_network and (not isolated or first_execution is not None):
+        raise ValueError("配对设备首跑及复算不能授权联网")
+    isolation_backend = device_isolation
+    if isolated and first_execution is None and platform.system() == "Windows":
+        from omm_agent_tools import windows_local_isolation as isolation_backend
+    isolated = isolated or first_execution is not None
+    if isolated:
         if should_stop and should_stop():
             raise ValueError("设备执行已停止")
-        _check_first_task(task)
-        runtime = device_isolation.probe_isolated_language(task.language, should_stop=should_stop)
+        if first_execution:
+            _check_first_task(task)
+        elif task.language not in ("python", "r") or task.timeout_seconds > 300:
+            raise ValueError("本地隔离执行支持不超过 300 秒的 Python 或 R 任务")
+        runtime = isolation_backend.probe_isolated_language(task.language, should_stop=should_stop)
         if should_stop and should_stop():
             raise ValueError("设备执行已停止")
     else:
@@ -792,7 +925,7 @@ def _execute_manifest(
     cuda = None
     if (
         (observe_native_cuda or requires_cuda)
-        and not first_execution
+        and not isolated
         and task.language == "python"
         and "torch" in runtime.packages
     ):
@@ -812,11 +945,11 @@ def _execute_manifest(
             target = work / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        if first_execution:
+        if isolated:
             if should_stop and should_stop():
                 raise ValueError("设备执行已停止")
             try:
-                done = device_isolation.run_isolated_script(
+                done = isolation_backend.run_isolated_script(
                     task.language,
                     work=work,
                     script=task.script.name,
@@ -824,6 +957,7 @@ def _execute_manifest(
                     outputs=task.outputs,
                     timeout_s=task.timeout_seconds,
                     should_stop=should_stop,
+                    **({"allow_network": True} if allow_network else {}),
                     process_limits=ProcessLimits(
                         min(limits.cpu_seconds or task.timeout_seconds, task.timeout_seconds),
                         min(limits.memory_mib or 1024, 1024),
@@ -833,17 +967,20 @@ def _execute_manifest(
                 if should_stop and should_stop():
                     raise ValueError("设备执行已停止") from exc
                 # An individual script can exceed limits even while the runtime is healthy.
-                check = device_isolation.probe_isolated_language(
+                check = isolation_backend.probe_isolated_language(
                     task.language, should_stop=should_stop,
                 )
                 if should_stop and should_stop():
                     raise ValueError("设备执行已停止") from exc
-                if not check.available:
+                if first_execution and not check.available:
                     raise FirstRuntimeWithdrawn(check.detail) from exc
                 raise ScriptRuntimeUnavailable(str(exc)) from exc
         else:
+            if task.origin:
+                for directory in task.origin.output_directories:
+                    (work / directory).mkdir(parents=True, exist_ok=True)
             done = run_process_tree(
-                spec.command(runtime.executable, str(work / task.script.name)),
+                spec.command(runtime.executable, str(work / task.script.name), cwd=work),
                 cwd=str(work),
                 env=runner_env(spec),
                 timeout_s=task.timeout_seconds,
@@ -889,6 +1026,8 @@ def _execute_manifest(
             version=(
                 "openmathmodel/script-result/v3"
                 if first_execution
+                else "openmathmodel/script-result/v6"
+                if isolated
                 else "openmathmodel/script-result/v2"
             ),
             task_sha256=hashlib.sha256(raw).hexdigest(),
@@ -1055,11 +1194,15 @@ def _verify_manifest(manifest: Path, result: Path) -> ScriptReceipt:
 
 
 def replay_local_result(
-    manifest: Path, result: Path, *, cuda_image: str | None = None, cuda_device: str = "0"
+    manifest: Path, result: Path, *, cuda_image: str | None = None, cuda_device: str | None = None,
+    allow_network: bool = False,
 ) -> tuple[ScriptReceipt, ScriptReceipt]:
     """Return both observed receipts only after the cold run reproduced every file."""
     with _local_manifest(manifest) as path:
         receipt = _verify_manifest(path, result)
+        recorded_network = (receipt.process_resources or {}).get("network") == "operator-enabled"
+        if recorded_network != allow_network:
+            raise ValueError("复算的显式网络授权必须与已核验回执一致")
         with tempfile.TemporaryDirectory(prefix="omm-replay-") as scratch:
             destination = Path(scratch) / "replayed.zip"
             if receipt.version in (
@@ -1068,21 +1211,35 @@ def replay_local_result(
             ):
                 if cuda_image != receipt.process_resources["image"]:
                     raise ValueError("隔离 CUDA 复算需要显式指定原回执的镜像 ID")
+                if receipt.first_execution:
+                    bound_device = receipt.process_resources["device"]
+                    if cuda_device is not None and cuda_device != bound_device:
+                        raise ValueError("Harness 复算需要首次领取时绑定的 GPU 设备选择器")
+                    cuda_device = bound_device
                 repeated = _execute_cuda_manifest(
                     path,
                     destination,
                     cuda_image,
-                    cuda_device,
+                    "0" if cuda_device is None else cuda_device,
                     first_execution=receipt.first_execution,
                 )
             elif cuda_image is not None:
                 raise ValueError("该回执未记录隔离 CUDA 首跑")
             else:
+                if (
+                    receipt.version == "openmathmodel/script-result/v6"
+                    and receipt.system != platform.system()
+                ):
+                    raise ValueError("本地隔离复算需要原回执的操作系统和隔离后端")
                 repeated = _execute_manifest(
                     path,
                     destination,
                     first_execution=receipt.first_execution,
-                    observe_native_cuda=receipt.first_execution is None,
+                    isolated=receipt.version == "openmathmodel/script-result/v6",
+                    allow_network=allow_network,
+                    observe_native_cuda=receipt.version in (
+                        "openmathmodel/script-result/v1", "openmathmodel/script-result/v2",
+                    ),
                 )
         if repeated.task_sha256 != receipt.task_sha256:
             raise ValueError("复算期间任务清单发生变化")

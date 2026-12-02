@@ -1,6 +1,74 @@
 {
   "components": {
     "schemas": {
+      "AdoptedEnvironmentComparison": {
+        "properties": {
+          "architecture_matches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Architecture Matches"
+          },
+          "cuda_matches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cuda Matches"
+          },
+          "package_version_changes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ReplayPackageChange"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Version Changes"
+          },
+          "runtime_version_matches": {
+            "title": "Runtime Version Matches",
+            "type": "boolean"
+          },
+          "source_job_id": {
+            "title": "Source Job Id",
+            "type": "string"
+          },
+          "source_result_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Result Sha256",
+            "type": "string"
+          },
+          "system_matches": {
+            "title": "System Matches",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_job_id",
+          "source_result_sha256",
+          "system_matches",
+          "runtime_version_matches",
+          "architecture_matches",
+          "package_version_changes",
+          "cuda_matches"
+        ],
+        "title": "AdoptedEnvironmentComparison",
+        "type": "object"
+      },
       "AgentAction": {
         "anyOf": [
           {
@@ -3435,6 +3503,11 @@
             "title": "Experiment Default",
             "type": "boolean"
           },
+          "experiment_default_requires_cuda": {
+            "default": false,
+            "title": "Experiment Default Requires Cuda",
+            "type": "boolean"
+          },
           "first_run_probe": {
             "anyOf": [
               {
@@ -3934,6 +4007,18 @@
           "kind"
         ],
         "title": "ExperimentAssignment",
+        "type": "object"
+      },
+      "ExperimentDefaultOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "requires_cuda": {
+            "default": false,
+            "title": "Requires Cuda",
+            "type": "boolean"
+          }
+        },
+        "title": "ExperimentDefaultOptions",
         "type": "object"
       },
       "ExperimentFigure": {
@@ -4569,6 +4654,16 @@
           "code_sha256": {
             "title": "Code Sha256",
             "type": "string"
+          },
+          "cuda_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IsolatedCudaTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "device_id": {
             "title": "Device Id",
@@ -7296,7 +7391,8 @@
           "language": {
             "enum": [
               "python",
-              "r"
+              "r",
+              "matlab"
             ],
             "title": "Language",
             "type": "string"
@@ -7569,6 +7665,38 @@
         "title": "ReplayJobView",
         "type": "object"
       },
+      "ReplayPackageChange": {
+        "properties": {
+          "recorded": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded"
+          },
+          "replayed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replayed"
+          }
+        },
+        "required": [
+          "recorded",
+          "replayed"
+        ],
+        "title": "ReplayPackageChange",
+        "type": "object"
+      },
       "ReplayProgram": {
         "additionalProperties": false,
         "properties": {
@@ -7580,7 +7708,8 @@
           "language": {
             "enum": [
               "python",
-              "r"
+              "r",
+              "matlab"
             ],
             "title": "Language",
             "type": "string"
@@ -7630,6 +7759,16 @@
             "title": "Device Reported System",
             "type": "string"
           },
+          "environment_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdoptedEnvironmentComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lane_id": {
             "anyOf": [
               {
@@ -7644,7 +7783,8 @@
           "language": {
             "enum": [
               "python",
-              "r"
+              "r",
+              "matlab"
             ],
             "title": "Language",
             "type": "string"
@@ -13473,6 +13613,16 @@
               "title": "Job Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "preserve_output_layout",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Preserve Output Layout",
+              "type": "boolean"
+            }
           }
         ],
         "requestBody": {
@@ -13840,6 +13990,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ExperimentDefaultOptions"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Options"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Successful Response"
@@ -15502,6 +15669,73 @@
         ]
       }
     },
+    "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}/package": {
+      "get": {
+        "description": "Download the original sealed source and inputs for independent verification.",
+        "operationId": "owner_package_api_v1_task_runs__run_id__device_first_runs__job_id__package_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              },
+              "X-Task-Sha256": {
+                "schema": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Owner Package",
+        "tags": [
+          "device-execution"
+        ]
+      }
+    },
     "/api/v1/task-runs/{run_id}/device-first-runs/{job_id}/result": {
       "get": {
         "operationId": "result_api_v1_task_runs__run_id__device_first_runs__job_id__result_get",
@@ -16453,6 +16687,18 @@
                 }
               ],
               "title": "Lane Id"
+            }
+          },
+          {
+            "description": "在复算清单中保留首跑时预建的输出目录",
+            "in": "query",
+            "name": "preserve_output_layout",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "在复算清单中保留首跑时预建的输出目录",
+              "title": "Preserve Output Layout",
+              "type": "boolean"
             }
           },
           {

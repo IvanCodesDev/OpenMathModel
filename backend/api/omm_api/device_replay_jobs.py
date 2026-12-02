@@ -68,8 +68,8 @@ def _program(db: Session, run: TaskRunRow, body: object) -> ReplayProgram:
     ):
         raise ValueError("需要 1 至 16 项采用产物及其完整路径")
     language = body.get("language", "python")
-    if language not in ("python", "r"):
-        raise ValueError("设备自动复算支持 Python 和 R")
+    if language not in ("python", "r", "matlab"):
+        raise ValueError("设备自动复算支持 Python、R 和本机 MATLAB")
     ident = report.get("final_code_artifact")
     row = db.get(ArtifactRow, ident) if isinstance(ident, str) else None
     if not (

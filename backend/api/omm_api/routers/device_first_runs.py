@@ -24,7 +24,7 @@ from ..device_first_jobs import (
 from ..device_leases import Lease, current_lease, digest
 from ..device_profiles import FirstRunReadiness, first_run_readiness, first_run_readiness_batch
 from ..device_script import inspect_first_run, verify_first_run
-from ..device_types import LEASE_SECONDS, MAX_ATTEMPTS
+from ..device_types import LEASE_SECONDS, MAX_ATTEMPTS, IsolatedCudaTarget
 from ..errors import ApiError, ConflictError, NotFoundError
 from ..events import lock_run
 from ..orm import DeviceFirstRunRow as Job
@@ -60,6 +60,7 @@ class FirstRunView(BaseModel):
     result_sha256: str | None
     readiness: FirstRunReadiness | None = None
     requires_cuda: bool = False
+    cuda_target: IsolatedCudaTarget | None = None
 
 
 class FirstFailure(Lease):
@@ -71,20 +72,25 @@ class RetryFirst(BaseModel):
     expected_attempts: int = Field(ge=1, le=2**31 - 1 - MAX_ATTEMPTS)
 
 
-def _owned(db, ctx, run_id, job_id):
+def _owned(db, ctx, run_id, job_id, *, reconcile=True):
     get_owned_run(db, ctx, run_id)
     scope = and_(Job.id == job_id, Job.run_id == run_id)
-    expire_first(db, scope, int(time.time()))
+    if reconcile:
+        expire_first(db, scope, int(time.time()))
     job = db.scalar(select(Job).where(scope))
     if job is None:
         raise NotFoundError("建模任务没有这项设备执行记录")
     return job
 
 
-def _job_view(db, job):
+def _job_view(db, job, readiness_by_id=None):
     view = FirstRunView.model_validate(job, from_attributes=True)
+    if job.cuda_image is not None:
+        view.cuda_target = pinned_cuda_target(job)
     if job.status in ("queued", "leased"):
-        view.readiness = first_run_readiness(db, job)
+        view.readiness = (
+            first_run_readiness(db, job) if readiness_by_id is None else readiness_by_id.get(job.id)
+        )
     return view
 
 
@@ -194,12 +200,7 @@ def list_jobs(
     ).all()
     pending = [job for job in jobs if job.status in ("queued", "leased")]
     waiting = first_run_readiness_batch(db, pending)
-    return [
-        FirstRunView.model_validate(job, from_attributes=True).model_copy(
-            update={"readiness": waiting.get(job.id)}
-        )
-        for job in jobs
-    ]
+    return [_job_view(db, job, waiting) for job in jobs]
 
 
 @router.get(JOBS + "/{job_id}", response_model=FirstRunView)
@@ -222,7 +223,7 @@ def cancel(run_id: str, job_id: str, ctx: Owner, db: Database):
         raise NotFoundError("建模任务没有这项设备执行记录")
     if job.status != "cancelled":
         raise ConflictError("设备任务已结束")
-    return job
+    return _job_view(db, job)
 
 
 @router.post(JOBS + "/{job_id}/retry", response_model=FirstRunView)
@@ -287,6 +288,35 @@ def result(run_id: str, job_id: str, ctx: Owner, db: Database):
     )
 
 
+@router.get(
+    JOBS + "/{job_id}/package",
+    response_class=Response,
+    responses={
+        200: {
+            **ZIP_SCHEMA,
+            "headers": {"X-Task-Sha256": HASH_HEADER, "X-Content-Sha256": HASH_HEADER},
+        }
+    },
+)
+def owner_package(run_id: str, job_id: str, ctx: Owner, db: Database):
+    """Download the original sealed source and inputs for independent verification."""
+    return _package_response(_owned(db, ctx, run_id, job_id, reconcile=False))
+
+
+def _package_response(job):
+    content = job.package
+    return Response(
+        content,
+        media_type=ZIP_TYPE,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Task-Sha256": job.task_sha256,
+            "X-Content-Sha256": hashlib.sha256(content).hexdigest(),
+            "Content-Disposition": f'attachment; filename="{job.id}-task.zip"',
+        },
+    )
+
+
 @router.post(
     BASE + "/package",
     response_class=Response,
@@ -299,16 +329,7 @@ def result(run_id: str, job_id: str, ctx: Owner, db: Database):
 )
 def package(job_id: str, body: Lease, device: Device, db: Database):
     _change(db, device, job_id, body.lease, lease_until=int(time.time()) + LEASE_SECONDS)
-    job = db.get(Job, job_id)
-    return Response(
-        job.package,
-        media_type=ZIP_TYPE,
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Task-Sha256": job.task_sha256,
-            "X-Content-Sha256": hashlib.sha256(job.package).hexdigest(),
-        },
-    )
+    return _package_response(db.get(Job, job_id))
 
 
 @router.post(BASE + "/heartbeat", status_code=204)

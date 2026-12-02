@@ -1,4 +1,4 @@
-"""Replay a recorded Python experiment from verified raw inputs in a fresh workspace.
+"""Replay a recorded experiment from verified raw inputs in a fresh workspace.
 
 Developer CLI, like e6-report.py: reads the configured database, never changes runs.
 Only recorded upstream tables are copied for dependent branches. A missing
@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from omm_agent_skills.review import compare_metrics
-from omm_agent_tools import PythonSandbox, TaskWorkspace, env_fingerprint
+from omm_agent_tools import CodeRunSandbox, TaskWorkspace, env_fingerprint
 from omm_agent_tools.registry import ToolCallContext
 from omm_api.blobstore import LocalContentStore
 from omm_api.config import Settings
@@ -33,16 +33,19 @@ from sqlalchemy import text
 
 
 def export_device_task(session, run, settings, destination, outputs=None, **options):
-    return write_device_task(session, run, LocalContentStore(settings.artifacts_dir), destination, outputs, **options)
+    return write_device_task(
+        session, run, LocalContentStore(settings.artifacts_dir), destination, outputs,
+        preserve_output_layout=True, **options,
+    )
 
 
 def replay(session, run, settings, output_dir, *, timeout_s=300, lane_id=None, version=None):
     blobs = LocalContentStore(settings.artifacts_dir)
     stage, body, report, code_row, data = experiment_sources(session, run, blobs, lane_id=lane_id, version=version)
-    if body.get("language", "python") != "python":
-        raise ValueError("This replay verifier supports Python experiments only")
+    language = body.get("language", "python")
     code = data.decode("utf-8-sig")
-    python_preflight(code)
+    if language == "python":
+        python_preflight(code)
     workspace = TaskWorkspace(output_dir, "replay_" + uuid4().hex)
     inputs = stage_replay_inputs(session, run, blobs, workspace, stage, body)
 
@@ -53,6 +56,7 @@ def replay(session, run, settings, output_dir, *, timeout_s=300, lane_id=None, v
         "stage_version": stage.version,
         "code_artifact_id": code_row.id,
         "lane_id": lane_id,
+        "language": language,
         "code_sha256": code_row.sha256,
         "inputs": inputs,
         "workspace": str(workspace.root),
@@ -65,17 +69,14 @@ def replay(session, run, settings, output_dir, *, timeout_s=300, lane_id=None, v
     receipt_file = output_dir / f"{workspace.run_id}.json"
     receipt["status"] = "running"
     receipt_file.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
-    fingerprint = env_fingerprint()
+    sandbox = CodeRunSandbox(workspace, timeout_s=timeout_s, output_limit=None)
+    fingerprint = env_fingerprint(sandbox.probes)["languages"].get(language, {})
     receipt["replay_environment"] = {
-        key: fingerprint[key] for key in ("runtime", "version", "deps_hash")
+        key: fingerprint.get(key) for key in ("runtime", "version", "deps_hash")
     }
-    result = (
-        PythonSandbox(workspace, timeout_s=timeout_s, output_limit=None)
-        .spec()
-        .handler(
-            {"code": code},
-            ToolCallContext(workspace.run_id, "cold_replay", "python_run"),
-        )
+    result = sandbox.spec().handler(
+        {"code": code, "language": language},
+        ToolCallContext(workspace.run_id, "cold_replay", "code_run"),
     )
     output = result.output or {}
     stdout = str(output.get("stdout") or "")

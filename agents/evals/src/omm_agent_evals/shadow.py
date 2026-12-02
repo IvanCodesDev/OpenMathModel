@@ -45,15 +45,29 @@ CONTROL_FLOW_FIELDS: dict[EventType, tuple[str, ...]] = {
 }
 
 
+def _control_flow_entry(event: AgentEvent) -> tuple[Any, ...]:
+    entry: tuple[Any, ...] = (event.event_type.value,)
+    for name in CONTROL_FLOW_FIELDS.get(event.event_type, ()):
+        entry += ((name, event.payload.get(name)),)
+    if event.event_type is EventType.REVIEW_REQUESTED:
+        entry += (("gate", (event.payload.get("gate") or {}).get("gate")),)
+    return entry
+
+
 def control_flow_trace(events: Iterable[AgentEvent]) -> list[tuple[Any, ...]]:
     """事件日志 → 控制流轨迹：``(类型, (键, 值)…)``，审批点额外带闸门号。"""
-    trace: list[tuple[Any, ...]] = []
+    return [_control_flow_entry(event) for event in events]
+
+
+def execution_location_trace(events: Iterable[AgentEvent]) -> list[tuple[Any, ...]]:
+    """E5 跨执行位置对照：忽略等待设备事件，逐条核对控制流及工具名、状态。"""
+    trace = []
     for event in events:
-        entry: tuple[Any, ...] = (event.event_type.value,)
-        for name in CONTROL_FLOW_FIELDS.get(event.event_type, ()):
-            entry += ((name, event.payload.get(name)),)
-        if event.event_type is EventType.REVIEW_REQUESTED:
-            entry += (("gate", (event.payload.get("gate") or {}).get("gate")),)
+        if event.event_type is EventType.STEP_WAITING_FOR_DEVICE:
+            continue
+        entry = _control_flow_entry(event)
+        if event.event_type is EventType.TOOL_CALLED:
+            entry += (("tool", event.payload.get("tool")), ("status", event.payload.get("status")))
         trace.append(entry)
     return trace
 

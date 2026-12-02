@@ -43,7 +43,7 @@ class CudaCapability(BaseModel):
 
 class ReplayProgram(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    language: Literal["python", "r"]
+    language: Literal["python", "r", "matlab"]
     code_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 

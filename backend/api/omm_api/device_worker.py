@@ -376,6 +376,7 @@ def _transfer_script(client, assignment, path, lease_header, execute, scratch, s
     with client.stream(
         "POST",
         f"{path}/package",
+        params={"preserve_output_layout": "true"} if assignment.kind == "replay" else None,
         json={"lease": assignment.lease},
         headers={"Accept-Encoding": "identity"},
     ) as response:
@@ -554,7 +555,12 @@ def main() -> None:
         "--pair", action="store_true", help="Exchange a one-time pairing code for a device token"
     )
     mode.add_argument("--once", action="store_true", help="Poll once and exit")
-    mode.add_argument("--prepare-task", type=Path, metavar="TASK.JSON", help="Pin a local Python/R script and its inputs")
+    mode.add_argument(
+        "--prepare-task",
+        type=Path,
+        metavar="TASK.JSON",
+        help="Pin a local Python/R/MATLAB script and its inputs",
+    )
     mode.add_argument("--run-task", type=Path, metavar="TASK.JSON|ZIP", help="Run a local manifest or downloaded task ZIP")
     mode.add_argument("--pack-task", type=Path, metavar="TASK.JSON", help="Bundle a manifest and its pinned source files")
     mode.add_argument("--verify-task", type=Path, metavar="TASK.JSON|ZIP", help="Verify a result against its manifest or task ZIP")
@@ -567,13 +573,21 @@ def main() -> None:
     prepare.add_argument("--memory-mib", type=int)
     parser.add_argument("--output", type=Path, metavar="NEW.ZIP", help="Write the local task result here")
     parser.add_argument("--result", type=Path, metavar="RESULT.ZIP", help="Local task result to verify")
+    parser.add_argument(
+        "--first-run-record", type=Path, metavar="JOB.JSON",
+        help="Verify a first-run ZIP and result against the owner's downloaded job status",
+    )
     parser.add_argument("--replay", action="store_true", help="Also rerun the original script and compare all declared outputs")
     mode.add_argument(
         "--doctor", action="store_true", help="Print this device's execution profile and exit"
     )
     parser.add_argument("--packages", action="store_true", help="Include measured package versions with --doctor")
-    parser.add_argument("--replay-programs", type=Path, metavar="DIR",
-                        help="Claim reproductions matching Python/R sources installed in DIR")
+    parser.add_argument(
+        "--replay-programs",
+        type=Path,
+        metavar="DIR",
+        help="Claim reproductions matching installed local sources installed in DIR",
+    )
     parser.add_argument(
         "--isolated-first-runs", action="store_true",
         help="Claim first executions using measured, network-isolated Linux runtimes",
@@ -583,7 +597,23 @@ def main() -> None:
         help="Use a pinned local CUDA image for diagnostics, polling, local Python tasks or replay",
     )
     parser.add_argument("--isolated-cuda-device", metavar="INDEX|GPU-UUID")
+    parser.add_argument(
+        "--isolated",
+        action="store_true",
+        help="Run a local CPU task with filesystem and network isolation on Windows or Linux",
+    )
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Grant client network access for this local isolated CPU run or its replay",
+    )
     args = parser.parse_args()
+    if args.allow_network and not (
+        (args.isolated and args.run_task) or (args.verify_task and args.replay)
+    ):
+        parser.error("--allow-network requires --run-task --isolated or --verify-task --replay")
+    if args.isolated and (not args.run_task or args.isolated_cuda_image):
+        parser.error("--isolated requires --run-task without a CUDA image")
     if args.isolated_cuda_image is not None and not (
         args.doctor or args.run_task or (args.verify_task and args.replay)
         or (args.api and not any((args.pair, args.prepare_task, args.pack_task, args.verify_task)))
@@ -608,6 +638,8 @@ def main() -> None:
         parser.error("--output requires --run-task or --pack-task")
     if (args.result or args.replay) and not args.verify_task:
         parser.error("--result and --replay require --verify-task")
+    if args.first_run_record and (not args.verify_task or args.replay):
+        parser.error("--first-run-record requires --verify-task without --replay")
     if args.prepare_task or args.run_task or args.pack_task or args.verify_task:
         from .device_script import (
             bundle_task,
@@ -615,6 +647,7 @@ def main() -> None:
             prepare_local_task,
             replay_local_result,
             verify_local_result,
+            verify_recorded_first_run,
         )
 
         if args.api or args.ca_file:
@@ -638,6 +671,8 @@ def main() -> None:
                         args.output,
                         cuda_image=args.isolated_cuda_image,
                         cuda_device=cuda_device,
+                        isolated=args.isolated,
+                        allow_network=args.allow_network,
                     )
                 else:
                     bundle_task(args.pack_task, args.output)
@@ -646,12 +681,18 @@ def main() -> None:
                 if not args.result:
                     parser.error("--verify-task requires --result")
                 repeated = None
-                if args.replay:
+                record = None
+                if args.first_run_record:
+                    record, receipt = verify_recorded_first_run(
+                        args.verify_task, args.result, args.first_run_record
+                    )
+                elif args.replay:
                     receipt, repeated = replay_local_result(
                         args.verify_task,
                         args.result,
                         cuda_image=args.isolated_cuda_image,
-                        cuda_device=cuda_device,
+                        cuda_device=args.isolated_cuda_device,
+                        allow_network=args.allow_network,
                     )
                 else:
                     receipt = verify_local_result(args.verify_task, args.result)
@@ -667,6 +708,14 @@ def main() -> None:
                 }
                 if receipt.version in ("openmathmodel/script-result/v4", "openmathmodel/script-result/v5"):
                     summary["isolated_cuda"] = receipt.process_resources
+                if receipt.version == "openmathmodel/script-result/v6":
+                    summary["isolated_cpu"] = receipt.process_resources
+                if record is not None:
+                    summary["first_execution"] = {
+                        **receipt.first_execution.model_dump(),
+                        "registered_device_id": record.device_id,
+                        "result_sha256": record.result_sha256,
+                    }
                 if repeated is not None:
                     summary["environment_comparison"] = receipt.compare_environment(repeated)
                 _print_json(summary)

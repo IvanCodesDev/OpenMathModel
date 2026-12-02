@@ -1,4 +1,4 @@
-"""Create and receive a portable, fixed-fixture device execution check."""
+"""Create a fixed-fixture handoff, receive it, and verify the returned evidence."""
 
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ INPUT = "data/values.csv"
 OUTPUT = "results/total.csv"
 ROWS = b"value\n17\n25\n"
 EXPECTED = b"total\n42\n"
-# The transfer contains two tiny ZIPs. Bound reads before parsing either layer.
+# Handoff and return files each contain two small members.
 LIMIT = 256 * 1024
 SOURCE_FILES = {"task.json", "experiment.py", INPUT}
 SCRIPTS = {
@@ -76,6 +76,39 @@ def publish(target: Path, files: dict[str, bytes]) -> None:
         pending.unlink(missing_ok=True)
 
 
+def validate_native_result(raw: bytes) -> None:
+    files = members(raw, {"receipt.json", OUTPUT})
+    receipt = json.loads(files["receipt.json"])
+    if (
+        files[OUTPUT] != EXPECTED
+        or not isinstance(receipt, dict)
+        or receipt.get("first_execution") is not None
+        or receipt.get("version")
+        not in {"openmathmodel/script-result/v1", "openmathmodel/script-result/v2"}
+    ):
+        raise ValueError("Expected the native fixture's output and receipt")
+
+
+def check_summary(recorded, verified: dict, replayed: bool) -> None:
+    if not isinstance(recorded, dict) or recorded.get("replayed") is not replayed:
+        raise ValueError("Missing or inconsistent execution summary")
+    for key in ("task_sha256", "outputs", "device_reported_runtime", "device_reported_system"):
+        if recorded.get(key) != verified[key]:
+            raise ValueError(f"Execution summary differs from its receipt: {key}")
+
+    # Older releases omitted optional environment observations that are now serialized as null.
+    def observations(summary):
+        values = summary.get("device_reported_environment")
+        if values is None:
+            return None
+        if not isinstance(values, dict):
+            raise ValueError("Invalid execution environment summary")
+        return {key: value for key, value in values.items() if value is not None}
+
+    if observations(recorded) != observations(verified):
+        raise ValueError("Execution environment differs from its receipt")
+
+
 def run_check(args, work: Path) -> dict:
     install = args.installation.resolve(strict=True)
     launcher = [install / "device.cmd"] if os.name == "nt" else ["sh", install / "device.sh"]
@@ -84,10 +117,10 @@ def run_check(args, work: Path) -> dict:
     env = dict(os.environ)
     if args.offline:
         env["UV_OFFLINE"] = "1"
-    if args.fixture == "cuda":
+    if args.fixture == "cuda" and args.command != "verify-return":
         env["OMM_DEVICE_SCIENCE"] = "cuda"
-    destination = args.handoff if args.command == "create" else args.output
-    if destination.exists():
+    destination = args.handoff if args.command == "create" else getattr(args, "output", None)
+    if destination is not None and destination.exists():
         raise FileExistsError(f"Choose a new destination; {destination} already exists")
 
     def invoke(*flags):
@@ -143,16 +176,41 @@ def run_check(args, work: Path) -> dict:
     # Only the independently generated, local source bundle is passed to --run-task.
     if members(contents["sources.zip"], SOURCE_FILES) != members(source, SOURCE_FILES):
         raise ValueError("Transferred source, input or manifest differs from the trusted fixture")
-    original = members(contents["original.zip"], {"receipt.json", OUTPUT})
-    receipt = json.loads(original["receipt.json"])
-    if (
-        original[OUTPUT] != EXPECTED
-        or not isinstance(receipt, dict)
-        or receipt.get("first_execution") is not None
-    ):
-        raise ValueError("Expected the native fixture's original output and receipt")
+    validate_native_result(contents["original.zip"])
     (work / "original.zip").write_bytes(contents["original.zip"])
     sender = verified("original.zip")
+    if args.command == "verify-return":
+        evidence = members(read_small(args.returned), {"comparison.json", "receiver.zip"})
+        validate_native_result(evidence["receiver.zip"])
+        (work / "receiver.zip").write_bytes(evidence["receiver.zip"])
+        receiver = verified("receiver.zip")
+        report = json.loads(evidence["comparison.json"])
+        binding = {
+            "fixture": args.fixture,
+            "task_sha256": sender["task_sha256"],
+            "handoff_sha256": sha(transfer),
+            "original_result_sha256": sha(contents["original.zip"]),
+            "receiver_result_sha256": sha(evidence["receiver.zip"]),
+        }
+        if (
+            receiver["task_sha256"] != sender["task_sha256"]
+            or not isinstance(report, dict)
+            or report.get("outputs_match") is not True
+            or any(report.get(key) != value for key, value in binding.items())
+        ):
+            raise ValueError("Returned evidence does not match the original handoff and results")
+        check_summary(report.get("sender"), sender, False)
+        check_summary(report.get("receiver"), receiver, False)
+        # The bundled replay summary describes the original receipt. Only the two
+        # archived executions can be independently verified by the sender.
+        check_summary(report.get("cold_replay"), sender, True)
+        return {
+            **binding,
+            "outputs_match": True,
+            "sender": sender,
+            "receiver": receiver,
+            "receiver_reported_cold_replay": True,
+        }
     invoke("--run-task", "sources.zip", "--output", "receiver.zip")
     receiver = verified("receiver.zip")
     if receiver["task_sha256"] != sender["task_sha256"] or receiver["outputs"] != sender["outputs"]:
@@ -189,7 +247,7 @@ def run_check(args, work: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("create", "receive"):
+    for command in ("create", "receive", "verify-return"):
         sub = commands.add_parser(command)
         sub.add_argument("installation", type=Path, help="Trusted local native device release")
         sub.add_argument(
@@ -204,6 +262,8 @@ def main() -> None:
         sub.add_argument("--offline", action="store_true", help="Use local caches during setup")
         if command == "receive":
             sub.add_argument("--output", type=Path, required=True, help="New receiver evidence ZIP")
+        elif command == "verify-return":
+            sub.add_argument("returned", type=Path, help="Evidence ZIP returned by the receiver")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="omm-transfer-") as temporary:

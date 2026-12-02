@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import threading
 import time
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -31,6 +32,9 @@ class DeviceExperiment:
     ):
         self.bind = bind
         self.run_id = run_id
+        self._tool_recorder = None
+        self._recorded_calls: set[str] = set()
+        self._audit_lock = threading.Lock()
         self.device_id = device_id
         self.timeout_limit = min(300, timeout_limit or 300)
         self.cpu_limit = min(cpu_limit, 300) if cpu_limit is not None else None
@@ -49,6 +53,35 @@ class DeviceExperiment:
             job = db.get(DeviceFirstRunRow, job_id)
             # A removed job is actionable: let the continuation diagnose its binding.
             return job is None or job.status not in {"queued", "leased"}
+
+    def bind_tool_recorder(self, recorded_calls, recorder):
+        self._recorded_calls = set(recorded_calls)
+        self._tool_recorder = recorder
+
+    def record_tool(self, scope, position, name, result, *, replay_of=None):
+        if self._tool_recorder is None:
+            return
+        _, step, lane = scope
+        key = f"{step}:{storage.lane_key(lane)}:{position}"
+        with self._audit_lock:
+            if key in self._recorded_calls:
+                return
+            output = result.output or {}
+            payload = {
+                "step_id": step, "tool": name, "status": result.status,
+                "device_id": self.device_id, "device_call_key": key,
+                "artifact_ids": [ref.artifact_id for ref in result.artifacts],
+            }
+            if isinstance(lane, str):
+                payload["lane_id"] = lane
+            if output.get("job_id"):
+                payload["job_id"] = output["job_id"]
+            if replay_of:
+                payload["review_source_job_id"] = replay_of
+            if output.get("failure_reason"):
+                payload["failure_reason"] = output["failure_reason"]
+            self._tool_recorder(payload)
+            self._recorded_calls.add(key)
 
     def _journal(self, step_id, lane):
         def append(record):
@@ -161,6 +194,7 @@ class _ExperimentTools:
         if (run_id, step_id) != self.scope[:2]:
             raise ValueError("设备实验调用不属于当前步骤")
         if name not in {"python_run", "code_run"}:
+            position = self.journal.position
 
             def local():
                 if name == "env_probe":
@@ -175,7 +209,10 @@ class _ExperimentTools:
                     )
                 return self.services.tools.invoke(run_id, step_id, name, arguments)
 
-            return self.journal.tool(name, arguments, local)
+            result = self.journal.tool(name, arguments, local)
+            if name == "env_probe":
+                self.runtime.record_tool(self.scope, position, name, result)
+            return result
 
         return self._invoke_run(name, arguments)
 
@@ -256,7 +293,11 @@ class _ExperimentTools:
         signature = (
             {"call": arguments, "rerun_of": replay_of_job_id} if replay_of_job_id else arguments
         )
+        position = self.journal.position
         result = self.journal.tool(name, signature, execute)
+        # The journal can commit before the process exits. Replay repairs a missing
+        # audit event at the same position and skips one already in the event log.
+        self.runtime.record_tool(self.scope, position, name, result, replay_of=replay_of_job_id)
         if result.ok and key is not None and replay_of_job_id is None:
             self.declarations[key] = inputs, outputs
         return result

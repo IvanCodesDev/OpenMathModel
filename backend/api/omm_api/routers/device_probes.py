@@ -2,10 +2,11 @@
 
 import secrets
 import time
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,7 +15,7 @@ from ..db import get_session
 from ..deps import AuthContext, get_auth_context
 from ..device_defaults import (
     clear_experiment_device_default,
-    default_experiment_device_id,
+    default_experiment_device,
     set_experiment_device_default,
 )
 from ..device_leases import (
@@ -48,6 +49,11 @@ bearer = HTTPBearer(auto_error=False, scheme_name="ExecutorDevice")
 
 class Pairing(BaseModel):
     code: str = Field(min_length=1, max_length=128)
+
+
+class ExperimentDefaultOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    requires_cuda: bool = False
 
 
 class ProbeReport(BaseModel):
@@ -108,9 +114,9 @@ def device_auth(
 @router.get("/executor-devices", response_model=list[DeviceInventoryItem])
 def list_devices(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_session)):
     now = int(time.time())
-    default_id = default_experiment_device_id(db, ctx.user.id)
+    default = default_experiment_device(db, ctx.user.id)
     devices = db.scalars(select(Device).where(Device.owner == ctx.user.id).order_by(Device.id))
-    return [inventory_item(device, now, default_device_id=default_id) for device in devices]
+    return [inventory_item(device, now, default=default) for device in devices]
 
 
 @router.put("/executor-devices/self/profile", response_model=DeviceInventoryItem)
@@ -121,7 +127,7 @@ def update_profile(
 ):
     now = int(time.time())
     register_profile(db, device, profile, now)
-    return inventory_item(device, now, default_device_id=default_experiment_device_id(db, device.owner))
+    return inventory_item(device, now, default=default_experiment_device(db, device.owner))
 
 
 @router.post("/executor-devices", status_code=201, response_model=PairingIssued)
@@ -173,10 +179,15 @@ def revoke_device(
 
 @router.put("/executor-devices/{device_id}/experiment-default", status_code=204)
 def set_default_device(
-    device_id: str, ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_session)
+    device_id: str,
+    ctx: Annotated[AuthContext, Depends(get_auth_context)],
+    db: Annotated[Session, Depends(get_session)],
+    options: ExperimentDefaultOptions | None = None,
 ):
     device = owned_device(device_id, ctx, db)
-    set_experiment_device_default(db, ctx.user.id, device.id)
+    set_experiment_device_default(
+        db, ctx.user.id, device.id, requires_cuda=options.requires_cuda if options else False
+    )
 
 
 @router.delete("/executor-devices/{device_id}/experiment-default", status_code=204)

@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, conint
+from pydantic import BaseModel, ConfigDict, Field, RootModel, conint, constr
 
 
 class Status(Enum):
@@ -28,16 +29,32 @@ class AssertionResult(BaseModel):
     )
 
 
-class EnvFingerprint(BaseModel):
+class OutputDirectory(RootModel[constr(min_length=1, max_length=240)]):
+    root: constr(min_length=1, max_length=240)
+
+
+class Isolation(Enum):
+    linux_bubblewrap_v1 = "linux-bubblewrap-v1"
+    linux_podman_cdi_v1 = "linux-podman-cdi-v1"
+
+
+class MeasuredCuda(BaseModel):
+    """
+    固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。
+    """
+
     model_config = ConfigDict(
         extra="forbid",
     )
-    runtime: str = Field(..., description="语言运行时（如 python）。")
-    version: str = Field(..., description="运行时版本号。")
-    deps_hash: str = Field(
-        ...,
-        description="依赖清单的内容哈希；同指纹 + 同种子 + 同数据 = 指标应一致（浮点容差内）。",
+    image: constr(pattern=r"^sha256:[0-9a-f]{64}$")
+    device: constr(
+        pattern=r"^(?:0|[1-9][0-9]{0,4}|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"
     )
+    device_name: constr(min_length=1, max_length=128)
+    compute_capability: constr(pattern=r"^[0-9]{1,2}\.[0-9]{1,2}$")
+    total_memory_mib: conint(ge=1, le=16777216)
+    torch_version: constr(min_length=1, max_length=64)
+    cuda_version: constr(min_length=1, max_length=32)
 
 
 class Usage(BaseModel):
@@ -47,6 +64,45 @@ class Usage(BaseModel):
     runs: conint(ge=0) = Field(..., description="沙箱运行次数。")
     tokens: conint(ge=0) = Field(..., description="本任务消耗的 LLM tokens。")
     duration_ms: conint(ge=0)
+
+
+class ExecutionDevice(BaseModel):
+    """
+    已核验的设备首跑环境、任务清单 SHA-256 与结果 ZIP 的 SHA-256。历史报告与本地运行可省略。
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    device_id: constr(min_length=1, max_length=64)
+    job_id: constr(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    system: Literal["Linux"]
+    architecture: constr(max_length=64)
+    output_directories: list[OutputDirectory] | None = Field(
+        None,
+        description="隔离执行器在启动脚本前创建的输出父目录，复算可据此还原初始工作目录。",
+        max_length=16,
+    )
+    isolation: Isolation
+    package_versions: dict[
+        constr(pattern=r"^[a-zA-Z0-9_.-]{1,64}$"), constr(min_length=1, max_length=128)
+    ] = Field(..., max_length=32)
+    task_sha256: constr(pattern=r"^[0-9a-f]{64}$")
+    result_sha256: constr(pattern=r"^[0-9a-f]{64}$")
+    cuda: MeasuredCuda | None = None
+
+
+class EnvFingerprint(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    runtime: str = Field(..., description="语言运行时（如 python）。")
+    version: str = Field(..., description="运行时版本号。")
+    deps_hash: str = Field(
+        ...,
+        description="运行时探测到的软件包名称清单摘要。设备执行记录另含实测包版本。",
+    )
+    execution_device: ExecutionDevice | None = None
 
 
 class SandboxRunReport(BaseModel):

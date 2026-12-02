@@ -8,7 +8,7 @@ import time
 import uuid
 import zipfile
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from omm_agent_core import ArtifactRef, ToolResult
 from omm_agent_core.modeling_lanes import LANE_TABLE_SUFFIXES
@@ -45,7 +45,7 @@ def _sha(raw):
 ROOT_LANE_KEY = _sha(b"")
 
 
-def _lane_key(lane_id: str | bytes | None) -> str:
+def lane_key(lane_id: str | bytes | None) -> str:
     # Internal reviewer journals use a non-UTF-8 prefix that no model lane name can encode.
     return _sha(lane_id if isinstance(lane_id, bytes) else (lane_id or "").encode("utf-8"))
 
@@ -54,7 +54,7 @@ def _scope(run_id, step_id, lane_id):
     return (
         Slot.run_id == run_id,
         Slot.step_id == step_id,
-        Slot.lane_key == _lane_key(lane_id),
+        Slot.lane_key == lane_key(lane_id),
     )
 
 
@@ -172,7 +172,7 @@ def last_job(db, run_id, step_id, lane_id):
 def _reserve_position(db, run_id, step_id, lane_id, position):
     if position < 0 or position >= 2**31:
         raise ValueError("无效的工具日志位置")
-    lane = _lane_key(lane_id)
+    lane = lane_key(lane_id)
     scope = _scope(run_id, step_id, lane_id)
     active = select(literal(run_id), literal(step_id), literal(lane), literal(position)).where(
         _active_step(run_id, step_id).exists()
@@ -430,6 +430,22 @@ def _checked_receipt(job, *, read_outputs):
 
 def _process_output(job, receipt):
     packages = receipt.environment.package_versions
+    device = {
+        "device_id": job.device_id,
+        "job_id": job.id,
+        "system": receipt.system,
+        "architecture": receipt.environment.architecture,
+        "isolation": receipt.first_execution.isolation,
+        "package_versions": packages,
+        "task_sha256": receipt.task_sha256,
+        "result_sha256": job.result_sha256,
+    }
+    directories = sorted({str(PurePosixPath(name).parent) for name in receipt.task.outputs} - {"."})
+    if directories:
+        device["output_directories"] = directories
+    target = pinned_cuda_target(job)
+    if target is not None:
+        device["cuda"] = {**target.model_dump(), **receipt.environment.cuda.model_dump()}
     return {
         "device_id": job.device_id,
         "job_id": job.id,
@@ -437,6 +453,7 @@ def _process_output(job, receipt):
             "runtime": receipt.task.language,
             "version": receipt.runtime_version,
             "deps_hash": _sha(json.dumps(sorted(packages), ensure_ascii=False).encode()),
+            "execution_device": device,
         },
         "exit_code": 0,
         "stdout": receipt.stdout,
@@ -490,6 +507,7 @@ def _compare_receipts(db, job, slot):
             "workspace_unchanged": True,
             "review_source_job_id": source.id,
             "output_comparison": {"consistent": not differences, "differences": differences},
+            "environment_comparison": original.compare_environment(repeated),
         },
     )
 

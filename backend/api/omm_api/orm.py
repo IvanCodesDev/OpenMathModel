@@ -92,6 +92,7 @@ class ExperimentDeviceDefaultRow(Base):
 
     owner: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     device_id: Mapped[str] = mapped_column(ForeignKey("executor_devices.id", ondelete="CASCADE"))
+    requires_cuda: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
 
 class DeviceLeaseFields:

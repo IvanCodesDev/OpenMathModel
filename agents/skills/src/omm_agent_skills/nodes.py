@@ -3112,6 +3112,8 @@ def _rerun_check(
             rerun["reason"] = ("复算文件与首次执行不一致：" + "、".join(names)) if names else "缺少声明文件的复算核验"
         if comparison is not None:
             rerun["output_comparison"] = comparison
+        if "environment_comparison" in output:
+            rerun["environment_comparison"] = output["environment_comparison"]
     if ignored:
         # 不参与比对的耗时类差异：单列进复跑材料，审稿人看得到忽略了什么
         rerun["ignored"] = ignored

@@ -63,10 +63,10 @@ python tools/build-device-bundle.py dist/openmathmodel-device.zip
 
 ### 导出建模实验供设备离线复算
 
-任务所有者登录后可下载 Python 或 R 实验的复算包。省略 `version` 时使用当前版本，多子问题实验需指定 `lane_id`。以下请求下载第二版 q3 分支复算 `results/total.csv` 所需的脚本与输入。
+任务所有者登录后可下载 Python、R 或 MATLAB 实验的复算包。省略 `version` 时使用当前版本，多子问题实验需指定 `lane_id`。以下请求下载第二版 q3 分支复算 `results/total.csv` 所需的脚本与输入。
 
 ```http
-GET /api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-package?version=2&lane_id=q3&expect=results%2Ftotal.csv
+GET /api/v1/task-runs/{run_id}/stage-outputs/EXPERIMENTING/replay-package?version=2&lane_id=q3&expect=results%2Ftotal.csv&preserve_output_layout=true
 ```
 
 可重复传入 `expect` 选择多个输出。响应为 ZIP，`X-Content-Sha256` 给出下载内容的摘要。新实验按该版本实际下发的原始表格和直接上游分支的表格打包，保留工作表视图和分支输入路径。执行器按采用产物的 SHA-256 核对输出。需要从头复算上游时，分别下载对应分支。
@@ -143,23 +143,31 @@ curl --fail-with-body -b session.cookies -H "Content-Type: application/zip" --da
 ```sh
 python tools/verify-device-portable.py create release handoff.zip
 python tools/verify-device-portable.py receive release handoff.zip --output receiver.zip
+# 将 receiver.zip 送回第一台设备，并使用当初发出的 handoff.zip 验证。
+python tools/verify-device-portable.py verify-return release handoff.zip receiver.zip
 ```
 
-默认算例只需 Python 标准库。验证 CUDA 时在两条命令上都加 `--fixture cuda`；预先装好相应依赖后可加 `--offline`。接收端核对固定源码和输入，独立执行并复算，再将接收回执和逐文件比对结果写入 `receiver.zip`。归档中的 `comparison.json` 记录两次运行的环境与产物摘要。物理设备来源需在实测时另行记录。
+默认算例只需 Python 标准库。验证 CUDA 时三条命令均加 `--fixture cuda`，预先装好依赖后可加 `--offline`。接收端独立执行和复算，再将结果与对比报告写入 `receiver.zip`。发出端用保存的原包核验回包哈希、两份执行回执和输出文件。冷复算由接收端报告。物理设备来源需在实测时另行记录。
 
 ### 建模流程自动派发设备实验
 
-将 API 数据库升级至 `0038_first_runtime_returns` 或更新修订，并更新配对设备的执行器。个人账号可将一台已配对设备设为默认实验设备。之后从工作台或 API 创建的建模任务都会在创建时记住这台设备。使用当前账号的登录会话发送以下请求。
+将 API 数据库升级至 `0040_experiment_default_cuda` 或更新修订，并更新配对设备的执行器。个人账号可将一台已配对设备设为默认实验设备。后续任务在创建时保存所选设备及 CUDA 要求。使用当前账号的登录会话发送以下请求。
 
 | 请求 | 用途 |
 | --- | --- |
-| `PUT /api/v1/executor-devices/{device_id}/experiment-default` | 设置或切换后续任务的默认设备 |
+| `PUT /api/v1/executor-devices/{device_id}/experiment-default` | 无请求体时使用 CPU；提交 JSON `{"requires_cuda":true}` 时要求隔离 GPU |
 | `DELETE /api/v1/executor-devices/{device_id}/experiment-default` | 取消这台设备的默认设置 |
-| `GET /api/v1/executor-devices` | 查看设备列表及各设备的 `experiment_default` 标记 |
+| `GET /api/v1/executor-devices` | 查看 `experiment_default` 和 `experiment_default_requires_cuda`，分别表示已选中该设备及已要求隔离 GPU |
 
 也可在创建单次建模任务时指定 `params.device_first_run = {"device_id":"dev_…"}`。默认使用 CPU。对 Python 实验设置 `requires_cuda: true` 后，Harness 会等待指定设备开启隔离 GPU 首跑并通过容器自检，随后自动派单。将整个 `device_first_run` 设为 `false` 可选用服务端的常规实验流程。[设备端配置](../../backend/device/README.md#领取-harness-隔离-gpu-作业)
 
-实验节点把每次工具调用绑定到原步骤及子问题。设备离线时，脚本在队列中等待。设备回传后，Harness 恢复已保存的模型回复和工具结果，并核对指标。审稿复算使用首次执行时封存的代码和输入，独立比较指标与每个声明文件的摘要。执行出错或文件比对失败会进入修复流程。工作区保留最终采用的文件。`device_execution` 记录采用的作业与设备，`sandbox_report.env_fingerprint` 记录该次执行的运行时。
+实验节点把每次工具调用绑定到原步骤及子问题。设备离线时，脚本在队列中等待。设备回传后，Harness 恢复已保存的模型回复和工具结果，并核对指标。审稿复算使用首跑时封存的代码和输入，独立比较指标与每个声明文件的摘要。执行出错或文件比对失败会进入修复流程。工作区保留最终采用的文件。
+
+实验报告的 `sandbox_report.env_fingerprint.execution_device` 记录采用的设备作业、任务清单和结果 ZIP 的 SHA-256，以及隔离方式、架构与实测包版本。隔离 GPU 作业还记录固定镜像、设备选择器和容器内的显卡信息。审稿与独立复算的 `environment_comparison` 单列两次运行的环境差异。
+
+下载阶段复算包时，`preserve_output_layout=true` 会带上首跑时预建的输出目录，适合写入 `results/total.csv` 等子目录的脚本。新版后台复算执行器会自动请求这个选项。每份租约首次下载成功后会固定任务包摘要，同一租约重试可取回相同字节。未携带设备环境记录的旧阶段沿用原任务包格式。
+
+交付 ZIP 的 `manifest.json` 在 `device_executions` 中按子问题保存采用的设备作业和环境。可用清单中的作业 ID 下载原始任务包，再用作业记录核对结果 ZIP。[离线核对已完成的设备首跑](../../backend/device/README.md#离线核对已完成的设备首跑)
 
 自动派发适用于实验阶段的生成、修复及审稿复算。设备脚本从任务卡选取输入表，在 `outputs` 中列出需要回传的相对路径，只打印指标时使用空列表。图件回执当前记录文件完整性，图中文字的布局测量标为未核验。
 

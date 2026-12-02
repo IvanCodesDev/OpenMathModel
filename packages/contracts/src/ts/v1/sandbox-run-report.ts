@@ -66,9 +66,94 @@ export interface EnvFingerprint {
    */
   version: string;
   /**
-   * 依赖清单的内容哈希；同指纹 + 同种子 + 同数据 = 指标应一致（浮点容差内）。
+   * 运行时探测到的软件包名称清单摘要。设备执行记录另含实测包版本。
    */
   deps_hash: string;
+  execution_device?: ExecutionDevice;
+}
+/**
+ * 已核验的设备首跑环境、任务清单 SHA-256 与结果 ZIP 的 SHA-256。历史报告与本地运行可省略。
+ */
+export interface ExecutionDevice {
+  device_id: string;
+  job_id: string;
+  system: "Linux";
+  architecture: string;
+  /**
+   * 隔离执行器在启动脚本前创建的输出父目录，复算可据此还原初始工作目录。
+   *
+   * @maxItems 16
+   */
+  output_directories?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+      ];
+  isolation: "linux-bubblewrap-v1" | "linux-podman-cdi-v1";
+  package_versions: {
+    [k: string]: string;
+  };
+  task_sha256: string;
+  result_sha256: string;
+  cuda?: MeasuredCuda;
+}
+/**
+ * 固定的本地镜像和设备选择器，以及容器内 PyTorch CUDA 探测值。
+ */
+export interface MeasuredCuda {
+  image: string;
+  device: string;
+  device_name: string;
+  compute_capability: string;
+  total_memory_mib: number;
+  torch_version: string;
+  cuda_version: string;
 }
 export interface Usage {
   /**

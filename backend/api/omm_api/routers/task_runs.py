@@ -28,7 +28,7 @@ from ..api_models import (
 from ..config import DEFAULT_MAX_CONCURRENT_RUNS
 from ..db import get_session
 from ..deps import AuthContext, get_auth_context
-from ..device_defaults import default_experiment_device_id
+from ..device_defaults import default_experiment_device
 from ..engine_glue import accept_revision, create_run_events
 from ..errors import ApiError, NotFoundError
 from ..idempotency import with_idempotency
@@ -114,9 +114,12 @@ def create_task_run(
 
         params = payload.params
         if "device_first_run" not in (params or {}):
-            target = default_experiment_device_id(session, ctx.user.id)
-            if target:
-                params = {**(params or {}), "device_first_run": {"device_id": target}}
+            default = default_experiment_device(session, ctx.user.id)
+            if default:
+                target: dict[str, str | bool] = {"device_id": default.device_id}
+                if default.requires_cuda:
+                    target["requires_cuda"] = True
+                params = {**(params or {}), "device_first_run": target}
         elif params["device_first_run"] is False:
             # Resolve the preference once, so future account changes cannot reroute the run.
             params = {key: value for key, value in params.items() if key != "device_first_run"}

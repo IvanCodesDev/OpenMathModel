@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -40,8 +41,92 @@ def registered_replay(worker: str) -> None:
     )
 
 
+def harness_cuda_check(worker: str, image: str, device: str) -> dict:
+    """Exercise two distinct v5 assignments, using the handler shipped in this release."""
+    sys.path.insert(0, worker)
+    from omm_device.device_script import (
+        ScriptTask,
+        bundle_task,
+        execute_first_run,
+        inspect_first_run,
+        verify_first_run,
+    )
+    from omm_device.device_types import FirstRunAssignment, IsolatedCudaTarget
+
+    base = ScriptTask.model_validate_json(Path("task.json").read_bytes())
+    target = IsolatedCudaTarget(image=image, device=device)
+    receipts = []
+    jobs = {}
+    for role in ("adopted", "review"):
+        manifest, bundle, archive = (
+            Path(f"{role}-{name}") for name in ("task.json", "task.zip", "result.zip")
+        )
+        task = base.model_copy(
+            update={
+                "version": "openmathmodel/script-task/v2",
+                "invocation_id": uuid.uuid4().hex,
+                "requires_cuda": True,
+            }
+        )
+        manifest.write_bytes(task.model_dump_json().encode())
+        bundle_task(manifest, bundle)
+        _, digest = inspect_first_run(bundle)
+        assignment = FirstRunAssignment(
+            kind="first_run",
+            id=f"release_{role}",
+            run_id="run_release_cuda",
+            lease="local_release_check",
+            language="python",
+            task_sha256=digest,
+            code_sha256=task.script.sha256,
+            isolation="linux-podman-cdi-v1",
+            cuda_target=target,
+        )
+        execute_first_run(bundle, archive, assignment, lambda: False)
+        receipt = verify_first_run(
+            bundle, archive, job_id=assignment.id, run_id=assignment.run_id, cuda_target=target
+        )
+        with ZipFile(archive) as result:
+            if (
+                receipt.version != "openmathmodel/script-result/v5"
+                or result.read(OUTPUT) != EXPECTED
+            ):
+                raise ValueError("Packaged Harness GPU execution did not return the expected sum")
+        receipts.append(receipt)
+        jobs[role] = {
+            "job_id": assignment.id,
+            "invocation_id": task.invocation_id,
+            "task_sha256": digest,
+            "result_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        }
+    first, review = receipts
+    comparison = first.compare_environment(review)
+    if (
+        first.task.invocation_id == review.task.invocation_id
+        or review.task.model_copy(update={"invocation_id": first.task.invocation_id}) != first.task
+        or first.outputs != review.outputs
+        or not comparison["cuda_matches"]
+        or comparison["package_version_changes"] != {}
+    ):
+        raise ValueError(
+            "Cold Harness review did not reproduce the original GPU environment and outputs"
+        )
+    return {
+        "execution": "local_packaged_harness_assignments",
+        "receipt_version": first.version,
+        "worker_sha256": hashlib.sha256(Path(worker).read_bytes()).hexdigest(),
+        "target": target.model_dump(),
+        "jobs": jobs,
+        "environment": first.environment.model_dump(),
+        "outputs": [row.model_dump() for row in first.outputs],
+        "total": 42,
+        "replay_comparison": comparison,
+    }
+
+
 def check(
-    install: Path, work: Path, offline: bool, image: str | None = None, device: str = "0"
+    install: Path, work: Path, offline: bool, image: str | None = None, device: str = "0",
+    *, harness_first_run: bool = False,
 ) -> dict:
     launcher = [install / "device.cmd"] if os.name == "nt" else ["sh", install / "device.sh"]
     env = {**os.environ, "OMM_DEVICE_SCIENCE": "0" if image else "cuda", "PYTHONUTF8": "1"}
@@ -79,6 +164,17 @@ def check(
     )
     manifest = work / "task.json"
     env["UV_OFFLINE"] = "1"
+    if harness_first_run:
+        if image is None:
+            raise ValueError("The Harness GPU check needs a pinned local image")
+        python = install / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        return json.loads(run([
+            python, "-I", "-c",
+            "import json, runpy, sys\n"
+            "check = runpy.run_path(sys.argv[1])['harness_cuda_check']\n"
+            "print(json.dumps(check(*sys.argv[2:])))",
+            Path(__file__).resolve(), install / "device.pyz", image, device,
+        ]))
     if image is not None:
         target = ["--isolated-cuda-image", image, "--isolated-cuda-device", device]
         run([*launcher, "--pack-task", "task.json", "--output", "sources.zip"])
@@ -222,9 +318,15 @@ def main() -> None:
         help="Verify container first run and cold replay using this local image ID",
     )
     parser.add_argument("--isolated-cuda-device", help="One CDI device index or GPU UUID")
+    parser.add_argument(
+        "--harness-first-run", action="store_true",
+        help="Exercise two isolated Harness v5 assignments and compare their declared outputs",
+    )
     args = parser.parse_args()
     if args.isolated_cuda_device is not None and args.isolated_cuda_image is None:
         parser.error("--isolated-cuda-device requires --isolated-cuda-image")
+    if args.harness_first_run and args.isolated_cuda_image is None:
+        parser.error("--harness-first-run requires --isolated-cuda-image")
     try:
         with tempfile.TemporaryDirectory(prefix="omm-cuda-check-") as scratch:
             report = check(
@@ -233,6 +335,7 @@ def main() -> None:
                 args.offline,
                 args.isolated_cuda_image,
                 args.isolated_cuda_device or "0",
+                harness_first_run=args.harness_first_run,
             )
         output = json.dumps(report, indent=2, ensure_ascii=False)
         if args.report:

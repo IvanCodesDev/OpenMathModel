@@ -267,6 +267,7 @@ def download(
     request: Request,
     device: PairedDevice,
     db: DatabaseSession,
+    preserve_output_layout: bool = False,
 ):
     job = db.scalar(select(Job).where(*current_lease(device, job_id, body.lease, Job)))
     if job is None:
@@ -282,19 +283,25 @@ def download(
             job.stage_version,
             job.lane_id,
             job=job,
+            preserve_output_layout=preserve_output_layout,
         )
     except NotFoundError as exc:
         raise ConflictError("复算所属实验版本已被清理") from exc
     except ConflictError as exc:
         raise ApiError(422, "REPLAY_UNAVAILABLE", exc.message) from exc
-    _change(
-        db,
-        device,
-        job_id,
-        body.lease,
-        task_sha256=package.headers["X-Task-Sha256"],
-        lease_until=int(time.time()) + LEASE_SECONDS,
+    manifest_hash = package.headers["X-Task-Sha256"]
+    pinned = db.scalar(
+        update(Job)
+        .where(
+            *current_lease(device, job_id, body.lease, Job),
+            or_(Job.task_sha256.is_(None), Job.task_sha256 == manifest_hash),
+        )
+        .values(task_sha256=manifest_hash, lease_until=int(time.time()) + LEASE_SECONDS)
+        .returning(Job.id)
+        .execution_options(synchronize_session=False)
     )
+    if pinned is None:
+        raise ConflictError("设备复算租约已失效或已领取不同的复算任务包")
     return package
 
 
