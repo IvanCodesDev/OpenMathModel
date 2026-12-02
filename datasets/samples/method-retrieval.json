@@ -1,0 +1,18 @@
+[
+  {"kind":"method","query":"每辆车有容量上限，客户都要服务，怎样安排配送顺序以减少车队里程？","expected":["vehicle-routing"]},
+  {"kind":"method","query":"多个连续指标高度冗余，希望压成少数互不相关的综合变量。","expected":["principal-component-analysis"]},
+  {"kind":"method","query":"给成对比较打分之后，怎样检验专家判断的一致性并求权重？","expected":["ahp"]},
+  {"kind":"method","query":"同一个目标体系里，成本和服务质量相互冲突，要找一组互不支配的方案。","expected":["multi-objective"]},
+  {"kind":"method","query":"按月记录销量，希望根据历史序列预测并检查残差自相关。","expected":["arima"]},
+  {"kind":"method","query":"MILP with binary decisions and a linear objective","expected":["mixed-integer-programming"]},
+  {"kind":"method","query":"Estimate system waiting time from customer arrival and service rates","expected":["queueing-theory","discrete-event"]},
+  {"kind":"method","query":"寻找密度较高的任意形状簇，同时把孤立样本标为噪声。","expected":["dbscan"]},
+  {"kind":"pitfall","query":"在划分测试集之前对整张表插补，如何防止测试信息泄漏？","expected":["data-cleaning"]},
+  {"kind":"pitfall","query":"只比较回归拟合优度，未检查异方差或强影响点，这样会漏掉什么？","expected":["linear-regression","model-validation"]},
+  {"kind":"pitfall","query":"两个聚类中心靠得太近而且数据量纲差距大，如何检查初始中心带来的不稳定？","expected":["kmeans"]},
+  {"kind":"pitfall","query":"专家的两两比较出现循环矛盾，一致性比率过高该怎样修正？","expected":["ahp"]},
+  {"kind":"pitfall","query":"样本很少却想用灰色预测长期外推，趋势发生结构性改变怎么办？","expected":["gm11"]},
+  {"kind":"pitfall","query":"优化算子交叉或变异后违反约束，怎么保证产生可行个体？","expected":["genetic-algorithm"]},
+  {"kind":"pitfall","query":"交通路网有负权边，还能用 Dijkstra 求路径吗？","expected":["shortest-path"]},
+  {"kind":"pitfall","query":"模拟时只跑一个随机种子就报均值，如何检查估计是否收敛？","expected":["monte-carlo","discrete-event"]}
+]
