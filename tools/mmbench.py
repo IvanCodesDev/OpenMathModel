@@ -24,6 +24,12 @@ from omm_agent_evals.mmbench_tasks import prepare, submission_issues, submit
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# llama.cpp can enforce the published answer tags while the judge supplies both
+# unrestricted explanations and both scores. Bind this setting to both receipts.
+_JUDGE_TAG_GRAMMAR = r'''root ::= criterion "\n" criterion
+criterion ::= "<reason>" [^<]+ "</reason>\n<score>" ("10" | [1-9]) "</score>"
+'''
+
 
 def endpoint(url: str) -> str:
     parts = urlsplit(url)
@@ -61,10 +67,10 @@ def parser() -> argparse.ArgumentParser:
     inventory.add_argument(
         "--verify-inputs", action="store_true", help="Verify all supported case attachments"
     )
-    for name in ("prepare", "baseline", "submit", "export", "prompts", "judge"):
+    for name in ("prepare", "baseline", "submit", "export", "progress", "prompts", "judge"):
         cmd = commands.add_parser(name)
         cmd.add_argument("case", help="Official case ID, for example 2024_C")
-        if name in ("prepare", "baseline", "export", "prompts"):
+        if name in ("prepare", "baseline", "export", "progress", "prompts"):
             cmd.add_argument("--out", type=Path, required=True)
         if name in ("prompts", "judge"):
             cmd.add_argument("--solution", type=Path, required=True)
@@ -76,13 +82,17 @@ def parser() -> argparse.ArgumentParser:
                 "--state", type=Path, required=True, help="Reusable local submission receipt"
             )
             cmd.add_argument("--max-model-calls", type=int, default=None)
-        if name == "export":
+        if name in ("export", "progress"):
             cmd.add_argument("--run", required=True)
         if name == "judge":
             cmd.add_argument(
                 "--url", required=True, help="OpenAI-compatible judge endpoint including /v1"
             )
             cmd.add_argument("--model", default="gpt-4o")
+            cmd.add_argument(
+                "--llama-score-tags", action="store_true",
+                help="Constrain llama.cpp output to the two published reason/score pairs",
+            )
     report = commands.add_parser(
         "compare", help="Compare two batches under identical judging conditions"
     )
@@ -95,7 +105,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def export_run(args, case):
-    from mmbench_run_export import export_solution
+    from mmbench_run_export import export_solution, run_progress
     from omm_api.blobstore import LocalContentStore
     from omm_api.config import get_settings
     from omm_api.db import Database
@@ -109,9 +119,12 @@ def export_run(args, case):
                 session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
             elif db.engine.dialect.name == "sqlite":
                 session.execute(text("BEGIN"))
-            solution, evidence = export_solution(
-                session, LocalContentStore(cfg.artifacts_dir), args.run, case
-            )
+            blobs = LocalContentStore(cfg.artifacts_dir)
+            if args.command == "progress":
+                report = run_progress(session, blobs, args.run, case)
+                write_json(args.out, report)
+                return report
+            solution, evidence = export_solution(session, blobs, args.run, case)
         return save_solution(case, args.out, solution, evidence)
     finally:
         db.dispose()
@@ -132,6 +145,10 @@ def judge_solution(args, bench, case):
         "rubric_git_blob": bench.files["MMBench/evaluation/prompts.py"].blob,
     }
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    generation = {}
+    if args.llama_score_tags:
+        generation["grammar"] = _JUDGE_TAG_GRAMMAR
+        conditions["score_grammar_sha256"] = sha256(_JUDGE_TAG_GRAMMAR.encode())
     with httpx.Client(timeout=180, headers=headers) as client:
 
         def complete(prompt):
@@ -144,6 +161,7 @@ def judge_solution(args, bench, case):
                     "top_p": 0.9,
                     "max_tokens": 4000,
                     "n": 1,
+                    **generation,
                 },
             )
             response.raise_for_status()
@@ -229,6 +247,9 @@ def main(argv=None) -> int:
                 )
         elif args.command == "export":
             print(export_run(args, case)["solution_sha256"])
+        elif args.command == "progress":
+            report = export_run(args, case)
+            print(f"{report['status']}: {len(report['stages'])} adopted stages")
         elif args.command == "prompts":
             solution, _ = read_solution(case, args.solution, bench=bench)
             write_json(args.out, prompts(bench, solution))

@@ -168,11 +168,15 @@ class BudgetGovernor:
 
     # -- checks & charges --------------------------------------------------------
 
+    @property
+    def has_call_limit(self) -> bool:
+        return not is_unlimited(self._budget.max_llm_calls)
+
     def has_llm_limit(self, node_id: str | None) -> bool:
         """A concurrent caller needs the previous reply's charge before admission."""
         node_budget = self._node_budgets.get(node_id, self._default_node_budget) if node_id else None
         return (not is_unlimited(self._budget.max_total_tokens)
-                or not is_unlimited(self._budget.max_llm_calls)
+                or self.has_call_limit
                 or (node_budget is not None and not is_unlimited(node_budget.max_tokens)))
 
     def check_llm_call(self, node_id: str | None = None) -> None:
@@ -187,7 +191,7 @@ class BudgetGovernor:
             raise AgentError(
                 ErrorCode.BUDGET_RUN,
                 f"LLM 调用次数将超过上限 {max_calls}",
-                context=self.snapshot(),
+                context={**self.snapshot(), "resource": "llm_calls"},
             )
         max_tokens = self._budget.max_total_tokens
         if not is_unlimited(max_tokens) and self._total_tokens >= max_tokens:

@@ -1674,7 +1674,10 @@ class EngineLlmPort:
     def _lane_admission(self, node_id: str | None) -> AbstractContextManager[Any]:
         # A finite token limit can be checked again only after the preceding reply
         # is charged. Keep DB writes and sandbox work free to proceed meanwhile.
-        if self._lane_id is not None and self._budget is not None and self._budget.has_llm_limit(node_id):
+        if self._budget is not None and (
+            getattr(self._budget, "has_call_limit", False)
+            or (self._lane_id is not None and self._budget.has_llm_limit(node_id))
+        ):
             return self._llm_admission
         return nullcontext()
 
@@ -1772,6 +1775,15 @@ class EngineLlmPort:
         repair_error = str(variables.get("__repair_error") or "")
         if repair_error:
             previous = str(variables.get("__previous_output") or "")
+            fields = set(re.findall(r"\$\.([A-Za-z_][A-Za-z_0-9]*)", repair_error))
+            properties = getattr(template, "output_schema", {}).get("properties", {})
+            schema_fields = {
+                name: spec for name, spec in properties.items() if name in fields
+            }
+            schema_hint = (
+                "\n错误字段的 JSON Schema：" + json.dumps(schema_fields, ensure_ascii=False)
+                if schema_fields else ""
+            )
             # 章节回改需要读到章末的结论、图注和引用；普通结构修复只需错误输出节选。
             if prompt_id == "paper_section.default":
                 previous_block = f"上次输出：\n{previous}"
@@ -1779,7 +1791,7 @@ class EngineLlmPort:
                 previous_block = f"上次输出（节选）：\n{previous[:2000]}"
             prompt += (
                 "\n\n## 上次输出未通过校验\n\n"
-                f"校验错误：{repair_error}\n\n"
+                f"校验错误：{repair_error}{schema_hint}\n\n"
                 f"{previous_block}\n\n"
                 "请修正以上问题，重新只输出一个符合输出要求的 JSON 对象。"
             )

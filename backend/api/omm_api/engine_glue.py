@@ -866,7 +866,7 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
     python_run 工具审计累计沙箱次数。数据源与断点续写同为 run.log（事件即账本）。
 
     每发起一轮修订就把环境变量配置的 run/node 两级有限上限各追加一份
-    （ADR-0013 §3.1）；模型调用次数始终不限，账本仍记录实际用量。
+    （ADR-0013 §3.1）。公开基准可另外为整次评测设置调用额度。
     """
     quota_multiple = 1 + revision_rounds(session, run.id)
     node_budget = NodeBudget(
@@ -874,8 +874,14 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
     )
     # default_node_budget 必须一起给：治理器对没 open_node 过的节点原本回落到
     # §4.7 的 30 万 tokens，只 open 这张表里的节点会让表外节点绕过本地配置。
+    run_budget = _run_budget_from_env(quota_multiple)
+    benchmark = (run.params or {}).get("mmbench")
+    call_limit = (run.budget or {}).get("max_model_calls")
+    if (isinstance(benchmark, dict) and benchmark.get("case_id")
+            and type(call_limit) is int and call_limit > 0):
+        run_budget = replace(run_budget, max_llm_calls=call_limit)
     governor = BudgetGovernor(
-        run_budget=_run_budget_from_env(quota_multiple),
+        run_budget=run_budget,
         default_node_budget=node_budget,
     )
     for node_id in set(_PROMPT_NODE_IDS.values()):
@@ -994,6 +1000,8 @@ def _budget_stop_message(error: AgentError) -> str:
         f"LLM 调用 {context.get('llm_calls', '?')} 次、"
         f"沙箱运行 {context.get('sandbox_runs', '?')} 次"
     )
+    if context.get("resource") == "llm_calls":
+        return f"{error}。{used}。本次评测已结束，阶段回执和用量可通过 mmbench progress 查看。"
     return (
         f"{error}。{used}。资源预算默认不设上限，出现这条说明本机显式配置了额度："
         "调高或删除对应环境变量（OMM_RUN_MAX_TOKENS / "

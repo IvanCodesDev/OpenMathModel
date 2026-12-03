@@ -27,7 +27,7 @@ def check_run_inputs(session, run, blobs, case: Case) -> None:
     params = run.params or {}
     if params.get("mmbench") != case.identity() or params.get("knowledge_retrieval") is not False:
         raise ValueError(
-            "The completed run does not carry the pinned benchmark identity and retrieval setting"
+            "The run does not carry the pinned benchmark identity and retrieval setting"
         )
     text = case.text()
     expected = {
@@ -53,11 +53,7 @@ def check_run_inputs(session, run, blobs, case: Case) -> None:
             raise ValueError("Run used a different problem statement")
 
 
-def export_solution(session, blobs, run_id: str, case: Case) -> tuple[dict, dict]:
-    run = session.get(TaskRunRow, run_id)
-    if run is None or run.status != "COMPLETED":
-        raise ValueError("A completed run is required")
-    check_run_inputs(session, run, blobs, case)
+def _adopted_stages(session, run_id: str) -> dict[str, StageOutputRow]:
     stages = {}
     for row in session.scalars(
         select(StageOutputRow).where(
@@ -67,15 +63,50 @@ def export_solution(session, blobs, run_id: str, case: Case) -> tuple[dict, dict
         if row.node in stages or row.content_hash != output_hash(row.content):
             raise ValueError(f"Duplicate or changed stage output: {row.node}")
         stages[row.node] = row
-    required = {
-        "PROBLEM_ANALYSIS",
-        "DATA_PREPARATION",
-        "MODEL_PLANNING",
-        "EXPERIMENTING",
-        "VALIDATING",
-        "PAPER_WRITING",
+    return stages
+
+
+_REQUIRED_STAGES = (
+    "PROBLEM_ANALYSIS", "DATA_PREPARATION", "MODEL_PLANNING",
+    "EXPERIMENTING", "VALIDATING", "PAPER_WRITING",
+)
+
+
+def run_progress(session, blobs, run_id: str, case: Case) -> dict:
+    run = session.get(TaskRunRow, run_id)
+    if run is None:
+        raise ValueError("Benchmark run was not found")
+    check_run_inputs(session, run, blobs, case)
+    stages = _adopted_stages(session, run_id)
+    metrics = run_metrics_report(session, run)
+    return {
+        "case": case.identity(), "run_id": run.id, "workflow_version": run.workflow_version,
+        "status": run.status,
+        "current_node": run.current_node, "failure_class": run.failure_class,
+        "failure_message": run.failure_message,
+        "max_model_calls": (run.budget or {}).get("max_model_calls"),
+        "stages": {
+            node: {"version": stages[node].version, "sha256": stages[node].content_hash}
+            for node in _REQUIRED_STAGES if node in stages
+        },
+        "missing_stages": [node for node in _REQUIRED_STAGES if node not in stages],
+        "sandbox": metrics["tools"]["sandbox"],
+        "llm": {
+            key: metrics["llm"][key]
+            for key in (
+                "by_model", "calls", "failed_calls", "total_tokens", "estimated_token_calls"
+            )
+        },
     }
-    if missing := required - stages.keys():
+
+
+def export_solution(session, blobs, run_id: str, case: Case) -> tuple[dict, dict]:
+    run = session.get(TaskRunRow, run_id)
+    if run is None or run.status != "COMPLETED":
+        raise ValueError("A completed run is required")
+    check_run_inputs(session, run, blobs, case)
+    stages = _adopted_stages(session, run_id)
+    if missing := set(_REQUIRED_STAGES) - stages.keys():
         raise ValueError("Missing adopted stages: " + ", ".join(sorted(missing)))
     view = build_stage_outputs(session, run, blobs)
     proposal = view.plan_proposal
