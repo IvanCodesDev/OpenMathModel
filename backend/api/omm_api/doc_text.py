@@ -389,7 +389,7 @@ def _pdf_image_count(reader: object, page_limit: int) -> Optional[int]:
         return None
 
 
-def _extract_pdf(data: bytes, ocr_api: OcrApi | None = None) -> Extraction:
+def _extract_pdf(data: bytes, languages: str, ocr_api: OcrApi | None = None) -> Extraction:
     try:
         from pypdf import PdfReader
     except ModuleNotFoundError:  # pragma: no cover - 部署缺依赖时的兜底
@@ -404,32 +404,34 @@ def _extract_pdf(data: bytes, ocr_api: OcrApi | None = None) -> Extraction:
 
     total = len(reader.pages)
     read = min(total, MAX_PDF_PAGES)
-    pages = [reader.pages[index].extract_text() or "" for index in range(read)]
-    text = _tidy("\n\n".join(pages))
+    pages = [_tidy(reader.pages[index].extract_text() or "") for index in range(read)]
+    missing = [index for index, text in enumerate(pages) if not text]
+    recognized, note = _ocr_pdf_pages(data, missing, languages, ocr_api) if missing else ({}, None)
     images = _pdf_image_count(reader, read)
-    if not text:
-        # 扫描件：文字层为空时交给远程 OCR（公式→LaTeX、表格→表格标记）。
-        parsed, note = _ocr_pdf_markdown(data, ocr_api)
-        if parsed:
-            detail = "扫描件经远程 OCR 解析为 Markdown（公式为 LaTeX）"
-            return Extraction(
-                "ready",
-                "paddleocr-api",
-                parsed,
-                segments=total,
-                detail=f"{detail}；{note}" if note else detail,
-                images=images,
-            )
-        if parsed == "":
-            detail = "远程 OCR 没有从扫描件中识别出内容"
-        elif ocr_api is not None and ocr_api.configured:
-            detail = note or "远程 OCR 本次识别失败，可稍后带 refresh=true 重试"
+    chunks = []
+    engines = set()
+    unresolved = []
+    for index, text in enumerate(pages):
+        if text:
+            chunks.append(f"【第 {index + 1} 页 · 文字层】\n{text}")
+            engines.add("pdf")
+        elif index in recognized:
+            result = recognized[index]
+            chunks.append(f"【第 {index + 1} 页 · OCR 待核对】\n{result.text}")
+            engines.add(result.engine)
         else:
-            detail = "PDF 没有文字层（多半是扫描件），需要配置远程 OCR（OMM_OCR_API_KEY）后重试"
-        return Extraction("empty", "pdf", segments=total, detail=detail, images=images)
+            unresolved.append(str(index + 1))
+    notes = [note] if note else []
+    if unresolved:
+        notes.append("未取得可核验文字的页码：" + "、".join(unresolved))
     if read < total:
-        return Extraction("partial", "pdf", text, segments=total, detail=f"仅抽取了前 {read} 页", images=images)
-    return Extraction("ready", "pdf", text, segments=total, images=images)
+        notes.append(f"仅抽取了前 {read} 页")
+    detail = "；".join(notes) or None
+    if not chunks:
+        return Extraction("empty", "pdf", segments=total, detail=detail or "PDF 没有可读正文", images=images)
+    engine = next(iter(engines)) if len(engines) == 1 else "pdf+ocr"
+    return Extraction("partial" if unresolved or read < total else "ready", engine,
+                      "\n\n".join(chunks), segments=total, detail=detail, images=images)
 
 
 def _extract_plain(data: bytes) -> Extraction:
@@ -446,7 +448,7 @@ def _extract_plain(data: bytes) -> Extraction:
 # 扫描件与图片的文档解析改走远程 API：图片以 base64 data URL 进
 # ``POST {base_url}/chat/completions``，识别结果按 Markdown 返回（公式→LaTeX、
 # 表格→表格标记），对纯文本模型几乎无损。key 未配置时功能整体关闭：图片回落
-# Tesseract、扫描件如实 empty——与其他可选依赖同一套诚实降级姿态。
+# Tesseract；PDF 扫描页复用图片识别器，另需 pypdfium2。
 
 OCR_API_PROMPT = (
     "请完整识别图中的全部内容，按原版面顺序输出 Markdown："
@@ -534,51 +536,48 @@ def _ocr_image_markdown(data: bytes, api: OcrApi | None) -> str | None:
     encoded = base64.b64encode(data).decode("ascii")
     try:
         return _tidy(_ocr_api_chat(api, f"data:{_image_mime(data)};base64,{encoded}"))
-    except Exception:
-        # 静默降级曾让后端故障隐身数日（本地 VL 时期实证）；失败必须落日志。
-        logger.warning("远程 OCR 识别失败", exc_info=True)
+    except Exception as error:
+        logger.warning("远程 OCR 识别失败 (%s)", type(error).__name__)
         return None
 
 
-def _ocr_pdf_markdown(data: bytes, api: OcrApi | None) -> tuple[str | None, str | None]:
-    """扫描件 PDF：pypdfium2 逐页渲染成 JPEG，再逐页远程识别并合并。
-
-    返回 ``(text, note)``：text 语义同 :func:`_ocr_image_markdown`；note 是要
-    透传给用户的补充说明（页数截断、缺光栅化依赖等），没有则为 None。
-    """
-
-    if api is None or not api.configured:
-        return None, None
+def _ocr_pdf_pages(
+    data: bytes, missing: list[int], languages: str, api: OcrApi | None,
+) -> tuple[dict[int, Extraction], str | None]:
+    """OCR only pages without a text layer, retaining successful siblings on failure."""
+    if not (api and api.configured) and not shutil.which("tesseract"):
+        return {}, "无文字层的页面需要配置远程 OCR 或安装本机 Tesseract"
     try:
         import pypdfium2 as pdfium
-    except ModuleNotFoundError:
-        return None, "识别扫描件还需安装 pdf-ocr 附加项（pypdfium2，负责把 PDF 页渲染成图片）"
-    except Exception as error:  # 二进制轮子在个别环境上加载即崩，如实降级
-        logger.warning("pypdfium2 导入失败", exc_info=True)
-        return None, f"PDF 光栅化组件不可用：{type(error).__name__}"
-
-    pages: list[str] = []
+    except ImportError:
+        return {}, "识别扫描页需要 pdf-ocr 附加项（pypdfium2）"
+    results: dict[int, Extraction] = {}
     try:
-        document = pdfium.PdfDocument(data)
-        try:
-            total = len(document)
-            read = min(total, MAX_OCR_PDF_PAGES)
-            for index in range(read):
-                image = document[index].render(scale=PDF_RENDER_SCALE).to_pil()
-                buffer = io.BytesIO()
-                image.convert("RGB").save(buffer, format="JPEG", quality=85)
-                text = _ocr_image_markdown(buffer.getvalue(), api)
-                if text is None:
-                    return None, None  # 远程调用失败，原因已落日志
-                if text:
-                    pages.append(text)
-            note = f"扫描件共 {total} 页，仅识别前 {read} 页" if read < total else None
-        finally:
-            document.close()
-    except Exception:
-        logger.warning("扫描件光栅化失败", exc_info=True)
-        return None, None
-    return _tidy("\n\n".join(pages)), note
+        with pdfium.PdfDocument(data) as document:
+            for index in missing[:MAX_OCR_PDF_PAGES]:
+                try:
+                    page = document[index]
+                    try:
+                        size = max(page.get_size())
+                        scale = min(PDF_RENDER_SCALE, 2500 / max(size, 1))
+                        bitmap = page.render(scale=scale)
+                        try:
+                            with io.BytesIO() as buffer:
+                                bitmap.to_pil().convert("RGB").save(buffer, format="JPEG", quality=85)
+                                result = _extract_image(buffer.getvalue(), languages, api)
+                        finally:
+                            bitmap.close()
+                    finally:
+                        page.close()
+                    if result.text:
+                        results[index] = result
+                except Exception as error:
+                    logger.warning("PDF OCR page %s unavailable (%s)", index + 1, type(error).__name__)
+    except Exception as error:
+        logger.warning("PDF OCR renderer unavailable (%s)", type(error).__name__)
+        return results, "PDF 光栅化组件无法读取此文档"
+    note = f"最多识别 {MAX_OCR_PDF_PAGES} 个扫描页" if len(missing) > MAX_OCR_PDF_PAGES else None
+    return results, note
 
 
 def _extract_rtf(data: bytes) -> Extraction:
@@ -723,10 +722,11 @@ def _extract_image(data: bytes, languages: str, ocr_api: OcrApi | None = None) -
         return Extraction("empty", "paddleocr-api", detail="远程 OCR 没有识别出内容", images=1)
 
     if shutil.which("tesseract") is None:
+        state = "远程 OCR 本次识别失败" if ocr_api and ocr_api.configured else "未配置远程 OCR（OMM_OCR_API_KEY）"
         return Extraction(
             "unsupported",
             "ocr",
-            detail="服务端未配置远程 OCR（OMM_OCR_API_KEY）也未安装 Tesseract，图片附件暂时只登记不转文字",
+            detail=f"{state}，且未安装 Tesseract，未取得图片文字",
             images=1,
         )
     try:
@@ -844,7 +844,7 @@ def _extractor_for(name: str, media_type: str) -> Optional[Extractor]:
 
 def _run(extractor: Extractor, data: bytes, languages: str, ocr_api: OcrApi | None) -> Extraction:
     if extractor is _extract_pdf:
-        return extractor(data, ocr_api)
+        return extractor(data, languages, ocr_api)
     if extractor in (_extract_image, _extract_archive):
         return extractor(data, languages, ocr_api)
     return extractor(data)

@@ -232,7 +232,12 @@ def prepare_reply(
         rows.append(step)
         yield {"type": "meta", "agent_trace": list(rows)}
         started = time.monotonic()
-        report = web.research(question, selected=True) if web_search else web.research(question)
+        if web_search and sources:
+            report = web.research(question, selected=True, materials=[
+                {"name": name, "excerpt": excerpt} for name, excerpt in sources
+            ])
+        else:
+            report = web.research(question, selected=True) if web_search else web.research(question)
         if report is not None:
             rows[-1] = {
                 **step, "elapsed_ms": round((time.monotonic() - started) * 1000),

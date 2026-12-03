@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import threading
-import zlib
-from datetime import timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
@@ -11,55 +7,18 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from omm_contracts import ArtifactStatus
-
 from ..api_models import ArtifactPreview, ArtifactText, AttachmentParseResult
-from ..blobstore import local_content_digest
-from ..config import Settings
+from ..artifact_text import NEGATIVE_TEXT_CACHE_TTL as NEGATIVE_TEXT_CACHE_TTL
+from ..artifact_text import load_content, ocr_api, read_cached_text
 from ..db import get_session
 from ..deps import AuthContext, get_auth_context
-from ..doc_text import OcrApi, extract_text
+from ..doc_text import extract_text
 from ..errors import ApiError, NotFoundError
 from ..orm import ArtifactRow, ArtifactTextRow, ProjectRow
-from ..serialize import artifact_file_name, as_utc, utcnow
+from ..serialize import artifact_file_name
 from ..table_preview import PREVIEW_DEFAULT_ROWS, is_previewable_table, parse_table_preview
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
-
-#: 没抽出正文的缓存（empty/unsupported/failed）只短期复用：解析后端修复缺陷或
-#: 补装 OCR 依赖后，旧的空结果应自动重跑而不是永久挡路（2026-08 曾有版面检测
-#: 缺陷期写入的 empty 缓存在修复后仍长期生效）。成功正文因内容寻址不可变，永久复用。
-NEGATIVE_TEXT_CACHE_TTL = timedelta(hours=1)
-
-
-def _text_cache_reusable(cached: ArtifactTextRow) -> bool:
-    if cached.status in ("ready", "partial"):
-        return True
-    created_at = as_utc(cached.created_at)
-    return created_at is not None and utcnow() - created_at < NEGATIVE_TEXT_CACHE_TTL
-
-
-#: 同一附件的正文抽取在进程内串行化（按 artifact_id 分条带的锁，常量内存）。
-#: 真实事故路径：扫描件 PDF 逐页远程 OCR 超过前端 180 秒预算 → 浏览器中止并
-#: 重发 /text；同步端点不会因客户端断开而停止，于是两次抽取并行、OCR 配额烧
-#: 两遍，最后两边都 INSERT 同一主键，后提交者在请求会话 commit 时撞唯一约束
-#: 变成 500。条带数取 64：不同附件撞同一条带只是多等一会儿，不影响正确性。
-_TEXT_LOCK_STRIPES = 64
-_TEXT_LOCKS = tuple(threading.Lock() for _ in range(_TEXT_LOCK_STRIPES))
-
-
-def _text_lock(artifact_id: str) -> threading.Lock:
-    return _TEXT_LOCKS[zlib.crc32(artifact_id.encode("utf-8")) % _TEXT_LOCK_STRIPES]
-
-
-def _load_text_cache(session: Session, artifact_id: str) -> ArtifactTextRow | None:
-    """读缓存行；``populate_existing`` 绕过会话身份映射，拿到别的请求刚提交的版本。"""
-    return session.execute(
-        select(ArtifactTextRow)
-        .where(ArtifactTextRow.artifact_id == artifact_id)
-        .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-
 
 def _artifact_text_response(row: ArtifactRow, cached: ArtifactTextRow) -> ArtifactText:
     return ArtifactText(
@@ -73,17 +32,6 @@ def _artifact_text_response(row: ArtifactRow, cached: ArtifactTextRow) -> Artifa
         images=cached.images,
         detail=cached.detail,
         text=cached.text,
-    )
-
-
-def _ocr_api(settings: Settings) -> OcrApi:
-    """远程 OCR 连接配置；key 未配置时 doc_text 侧按功能关闭处理。"""
-
-    return OcrApi(
-        base_url=settings.ocr_api_base_url,
-        model=settings.ocr_api_model,
-        api_key=settings.ocr_api_key,
-        timeout_seconds=settings.ocr_api_timeout_seconds,
     )
 
 
@@ -122,7 +70,7 @@ async def parse_attachment_adhoc(
         name,
         media_type,
         ocr_languages=settings.ocr_languages,
-        ocr_api=_ocr_api(settings),
+        ocr_api=ocr_api(settings),
     )
     return AttachmentParseResult(
         name=name,
@@ -148,27 +96,6 @@ def _get_owned_artifact(session: Session, ctx: AuthContext, artifact_id: str) ->
     return row
 
 
-def _load_content(request: Request, row: ArtifactRow) -> bytes:
-    """按登记哈希取回内容并核验；与下载走同一条校验路径。"""
-
-    if row.status != ArtifactStatus.READY.value:
-        raise ApiError(404, "ARTIFACT_CONTENT_MISSING", "该产物没有可读的内容对象")
-    sha256 = local_content_digest(row.uri, row.sha256)
-    if sha256 is None:
-        raise ApiError(404, "ARTIFACT_CONTENT_MISSING", "该产物没有可读的内容对象")
-    try:
-        handle = request.app.state.blobs.open(sha256)
-        if handle is None:
-            raise ApiError(404, "ARTIFACT_CONTENT_MISSING", "产物内容对象缺失")
-        with handle:
-            content = handle.read()
-    except OSError as exc:
-        raise ApiError(404, "ARTIFACT_CONTENT_MISSING", "产物内容对象不可读") from exc
-    if hashlib.sha256(content).hexdigest() != row.sha256:
-        raise ApiError(500, "ARTIFACT_CORRUPTED", "产物内容与登记哈希不一致，已拒绝返回")
-    return content
-
-
 @router.get("/{artifact_id}/download")
 def download_artifact(
     artifact_id: str,
@@ -178,7 +105,7 @@ def download_artifact(
 ) -> Response:
     row = _get_owned_artifact(session, ctx, artifact_id)
     # 下载即核验：内容哈希必须与登记值一致（主规划 §19 哈希校验）
-    content = _load_content(request, row)
+    content = load_content(request.app.state.blobs, row)
 
     filename = quote(row.name or artifact_id)
     return Response(
@@ -212,7 +139,7 @@ def preview_artifact_table(
             "支持预览分隔文本、XLSX 和 JSON",
             {"artifact_id": artifact_id, "kind": row.kind, "media_type": row.media_type},
         )
-    content = _load_content(request, row)
+    content = load_content(request.app.state.blobs, row)
     try:
         preview = parse_table_preview(content, filename, rows, offset=offset, sheet=sheet)
     except ValueError as exc:
@@ -253,48 +180,8 @@ def read_artifact_text(
     """
 
     row = _get_owned_artifact(session, ctx, artifact_id)
-    cached = session.get(ArtifactTextRow, artifact_id)
-    if cached is not None and not refresh and _text_cache_reusable(cached):
-        return _artifact_text_response(row, cached)
-
-    with _text_lock(artifact_id):
-        # 等锁期间另一请求可能已经抽完并提交：重读一次，命中就直接复用，
-        # 绝不对同一份字节再抽第二遍（远程 OCR 按页计费）。
-        cached = _load_text_cache(session, artifact_id)
-        if cached is not None and not refresh and _text_cache_reusable(cached):
-            return _artifact_text_response(row, cached)
-
-        settings = request.app.state.settings
-        size = row.size_bytes or 0
-        if size > settings.attachment_text_max_bytes:
-            extraction_status, engine, text = "unsupported", "none", ""
-            detail = f"文件超过正文抽取上限 {settings.attachment_text_max_bytes} 字节，仅保留原文件"
-            segments = None
-            images = None
-        else:
-            extraction = extract_text(
-                _load_content(request, row),
-                row.name,
-                row.media_type or "",
-                ocr_languages=settings.ocr_languages,
-                ocr_api=_ocr_api(settings),
-            )
-            extraction_status, engine, text = extraction.status, extraction.engine, extraction.text
-            detail, segments, images = extraction.detail, extraction.segments, extraction.images
-
-        if cached is None:
-            cached = ArtifactTextRow(artifact_id=artifact_id, created_at=utcnow())
-            session.add(cached)
-        cached.status = extraction_status
-        cached.engine = engine
-        cached.characters = len(text)
-        cached.segments = segments
-        cached.images = images
-        cached.detail = detail[:500] if detail else None
-        cached.text = text
-        cached.created_at = utcnow()
-        # 提交必须落在锁内：只 flush 的话，排队的下一个请求拿到锁时读不到这行
-        # （事务未提交），会照样再抽一遍并在自己的 commit 上撞主键。
-        session.commit()
-
+    cached = read_cached_text(
+        session, row, request.app.state.settings, request.app.state.blobs,
+        refresh=refresh, extractor=extract_text,
+    )
     return _artifact_text_response(row, cached)

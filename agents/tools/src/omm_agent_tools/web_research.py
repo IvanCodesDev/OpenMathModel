@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import gzip
+import hashlib
 import io
 import ipaddress
 import json
@@ -21,6 +22,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
+
+from .citation_evidence import citation_requests, user_doi_request, verify_citation
 
 
 class WebReadError(ValueError):
@@ -55,6 +58,8 @@ def research_request(question: str, selected: bool | None = None) -> ResearchReq
     urls = tuple(dict.fromkeys(u.rstrip(".,;:!?)]}") for u in _URL.findall(question)))
     if urls:
         return ResearchRequest(urls=urls[:PAGE_LIMIT])
+    if user_doi_request(question):
+        return ResearchRequest()
     explicit = _SEARCH.search(question)
     if not explicit:
         if not selected and _LOCAL.search(question):
@@ -185,6 +190,8 @@ class _Article(HTMLParser):
         self.in_title = False
         self.hidden = 0
         self.date = ""
+        self.citation_doi = ""
+        self.pdf_url = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"script", "style", "noscript", "svg", "template", "nav", "aside", "footer"}:
@@ -195,8 +202,13 @@ class _Article(HTMLParser):
             self.in_title = True
         elif tag == "meta":
             meta = dict(attrs)
-            if (meta.get("property") or meta.get("name") or "").lower() in {"article:published_time", "datepublished", "citation_publication_date"}:
+            name = (meta.get("property") or meta.get("name") or "").lower()
+            if name in {"article:published_time", "datepublished", "citation_publication_date"}:
                 self.date = (meta.get("content") or "")[:64]
+            elif name == "citation_doi":
+                self.citation_doi = (meta.get("content") or "").strip()
+            elif name == "citation_pdf_url":
+                self.pdf_url = (meta.get("content") or "").strip()
         if not self.hidden and tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "article", "main", "section"}:
             self.body.append("\n")
             if self.main_depth:
@@ -226,6 +238,7 @@ def _page(url: str, deadline: float) -> dict[str, str]:
     final, headers, body = _download(url, deadline)
     mime = headers.get_content_type()
     title, published = "", ""
+    metadata: dict[str, str] = {}
     if mime == "application/pdf" or body.startswith(b"%PDF-"):
         try:
             proc = subprocess.run(
@@ -237,7 +250,7 @@ def _page(url: str, deadline: float) -> dict[str, str]:
             title, content = json.loads(proc.stdout)
         except (subprocess.SubprocessError, ValueError) as exc:
             raise WebReadError("PDF 正文未能提取。") from exc
-    elif mime in {"text/html", "application/xhtml+xml", "text/plain"}:
+    elif mime in {"text/html", "application/xhtml+xml", "text/plain", "text/csv", "text/tab-separated-values", "application/json"} or mime.endswith("+json"):
         charset = headers.get_content_charset()
         if not charset:
             match = re.search(rb"""charset\s*=\s*["']?([a-zA-Z0-9_-]+)""", body[:2048], re.I)
@@ -246,20 +259,25 @@ def _page(url: str, deadline: float) -> dict[str, str]:
             content = body.decode(charset, errors="replace")
         except (LookupError, ValueError):
             content = body.decode("utf-8", errors="replace")
-        if mime != "text/plain":
+        if mime in {"text/html", "application/xhtml+xml"}:
             article = _Article()
             article.feed(content)
             article.close()
             title = " ".join("".join(article.title).split())
             content = "".join(article.main_text).strip() or "".join(article.body)
             published = article.date
+            if article.citation_doi:
+                metadata["citation_doi"] = article.citation_doi
+            if article.pdf_url:
+                metadata["pdf_url"] = urljoin(final, article.pdf_url)
     else:
         raise WebReadError("来源内容类型暂不支持。")
     excerpt = "\n".join(line for line in (" ".join(t.split()) for t in content.splitlines()) if line)[:60000]
     if not excerpt:
         raise WebReadError("来源没有可读取的正文。")
     return {"url": final, "title": (title or urlsplit(final).hostname or final)[:200],
-            "excerpt": excerpt, "published": published, "accessed": _now(), "kind": "page"}
+            "excerpt": excerpt, "published": published, "accessed": _now(), "kind": "page",
+            "media_type": mime, "document_sha256": hashlib.sha256(body).hexdigest(), **metadata}
 
 
 def _excerpt(text: str, question: str) -> str:
@@ -342,7 +360,19 @@ class PublicWeb:
         enabled = os.environ.get("OMM_WEB_RESEARCH_ENABLED", "true").strip().lower() in {"true", "1", "on", "yes"}
         return cls(enabled, os.environ.get("OMM_BRAVE_SEARCH_API_KEY", "").strip())
 
-    def research(self, question: str, *, selected: bool | None = None) -> dict[str, Any] | None:
+    def research(self, question: str, *, selected: bool | None = None,
+                 materials: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        citation_input = citation_requests(question, materials or []) if (
+            self.enabled and selected is not False and not _OFF.search(question)
+            and (selected or user_doi_request(question) or _SEARCH.search(question) or _URL.search(question))
+        ) else None
+        if citation_input is not None:
+            requests, notes = citation_input
+            deadline = time.monotonic() + 22
+            checks = [verify_citation(item, deadline, _download, _page) for item in requests[:PAGE_LIMIT]]
+            if len(requests) > PAGE_LIMIT:
+                notes.append(f"本次核对前 {PAGE_LIMIT} 条，其余 {len(requests)-PAGE_LIMIT} 条尚未核对。")
+            return {"sources": [], "notes": notes, "citation_checks": checks}
         plan = research_request(question, selected)
         if plan is None:
             return None
@@ -362,7 +392,11 @@ class PublicWeb:
             for candidate in candidates:
                 try:
                     page = _page(candidate["url"], deadline)
-                    page["excerpt"] = _excerpt(page["excerpt"], question)
+                    text = page["excerpt"]
+                    page["excerpt"] = _excerpt(text, question)
+                    start = text.index(page["excerpt"])
+                    page["locator"] = f"extracted-text[{start}:{start + len(page['excerpt'])}]"
+                    page["excerpt_sha256"] = hashlib.sha256(page["excerpt"].encode()).hexdigest()
                     evidence["sources"].append(page)
                 except (OSError, EOFError, ValueError, http.client.HTTPException) as exc:
                     notes.append(str(exc) if isinstance(exc, WebReadError) else "未能读取网页原文。")

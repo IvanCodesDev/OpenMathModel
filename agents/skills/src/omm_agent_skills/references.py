@@ -460,6 +460,23 @@ def append_web_references(entries: list[dict[str, Any]], report: Any) -> list[di
     if not isinstance(report, dict):
         return entries
     seen = {entry.get("url") for entry in entries}
+    for check in report.get("citation_checks") or []:
+        if not isinstance(check, dict) or check.get("status") not in ("metadata_verified", "verified"):
+            continue
+        record = check.get("record") or {}
+        if not isinstance(record, dict) or record.get("doi") != check.get("doi"):
+            continue
+        url = _http_url(record.get("url"))
+        title = record.get("title")
+        if not url or not isinstance(title, str) or not title.strip() or url in seen:
+            continue
+        seen.add(url)
+        names = record.get("authors")
+        authors = ", ".join(n for n in names if isinstance(n, str)) if isinstance(names, list) else ""
+        entries.append({"card_id": None, "source": REFERENCE_SOURCE_WEB, "title": title,
+                        "url": url, "text": f"{authors}. {title}. DOI {record['doi']}".lstrip(". "),
+                        "key": "doi_" + hashlib.sha256(url.encode()).hexdigest()[:16],
+                        "verification": VERIFICATION_SOURCE_VERIFIED, "cited_by": [CITED_BY_RESEARCH]})
     for page in report.get("sources") or []:
         if not isinstance(page, dict) or page.get("kind") != "page" or not page.get("excerpt"):
             continue

@@ -395,7 +395,7 @@ class ProblemAnalysisNode(LlmSkillNode):
         if report is None:
             return result
         artifacts = result.artifacts
-        if services.artifacts and report["sources"]:
+        if services.artifacts and (report["sources"] or report.get("citation_checks")):
             ref = services.artifacts.put(ctx.run_id, "report", "web-research.json",
                                          material.encode("utf-8"), "application/json", ctx.step_id)
             artifacts = (*artifacts, ref)

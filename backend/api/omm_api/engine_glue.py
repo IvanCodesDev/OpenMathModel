@@ -106,6 +106,7 @@ from . import approval_feedback, code_identity
 from . import device_harness
 from .device_harness_wiring import DeviceExperiment
 from .blobstore import ArtifactBlobStore, LocalContentStore, local_content_digest
+from .problem_materials import read_problem_materials
 from .config import Settings, get_settings
 from .device_experiment_store import (
     baseline_plan, checked_experiment, enqueue_spec, find_job, paired_device, pin_baseline, retry_baseline,
@@ -322,7 +323,7 @@ _CONVERSATION_CONTEXT_LIMIT = 1500
 _REFERENCE_KIND_LABELS = {"problem": "赛题", "paper": "优秀论文", "method": "方法"}
 
 
-def _attachments_summary(params: dict[str, Any]) -> str:
+def _attachments_summary(params: dict[str, Any], *, visual_layout: bool = False) -> str:
     """运行参数里的附件与知识库引用 → 提示词附件摘要段。
 
     真实题面常在附件或 @ 引用的赛题里而不在首句指令里；把 excerpt 交给
@@ -367,7 +368,9 @@ def _attachments_summary(params: dict[str, Any]) -> str:
         name = str(entry.get("name") or "").strip()[:300]
         if not name:
             continue
-        excerpt = re.sub(r"\s+", " ", str(entry.get("excerpt") or "")).strip()
+        excerpt = str(entry.get("excerpt") or "").strip()
+        if not (visual_layout and entry.get("page_layout")):
+            excerpt = re.sub(r"\s+", " ", excerpt)
         is_table = name.lower().endswith((".csv", ".tsv", ".xlsx", ".xls"))
         limit = _TABLE_EXCERPT_LIMIT if is_table else _ATTACHMENT_EXCERPT_LIMIT
         piece = (
@@ -404,6 +407,16 @@ class _GoalProblemAnalysisNode(ProblemAnalysisNode):
     """把运行输入的 goal 映射成提示词需要的 problem_statement。"""
 
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        params = dict(ctx.inputs.get("params") or {})
+        entries = params.get("attachment_metadata")
+        reader = (services.extras or {}).get("problem_materials")
+        visual_sources = []
+        if isinstance(entries, list) and callable(reader):
+            materials, visual_sources = reader(entries)
+            params["attachment_metadata"] = materials
+            if materials != entries:
+                summary = _attachments_summary(params, visual_layout=True)
+                ctx = replace(ctx, inputs={**ctx.inputs, "attachments_summary": summary})
         # 材料读取留痕（工作台执行轨迹的「已读取题目附件与引用材料」行）：
         # 用户最需要确认的事实是"智能体真的看了我给的文件"。只在首次尝试发
         # 一条，重试不重复；发送失败绝不影响分析本身。
@@ -443,7 +456,11 @@ class _GoalProblemAnalysisNode(ProblemAnalysisNode):
                 "需要的数据应标记待读取或待核验，不能仅凭摘要截断要求用户补传。"
             )
             ctx = replace(ctx, inputs={**dict(ctx.inputs), "attachments_summary": summary})
-        return super().run(ctx, services)
+        result = super().run(ctx, services)
+        result.outputs.pop("visual_sources", None)
+        if visual_sources:
+            result = replace(result, outputs={**result.outputs, "visual_sources": visual_sources})
+        return result
 
     def build_variables(self, ctx: Any) -> dict[str, Any]:
         statement = ctx.inputs.get("problem_statement") or ctx.inputs.get("goal") or ""
@@ -1341,10 +1358,23 @@ def _llm_wiring_impl(
             ),
         }.items()
     }
+    web = PublicWeb(runtime_settings().web_research_enabled,
+                    runtime_settings().brave_search_api_key.get_secret_value())
+
+    def research(goal: str, selected: bool | None = None):
+        params = run.params or {}
+        materials = [entry for key in ("reference_metadata", "attachment_metadata")
+                     for entry in (params.get(key) or []) if isinstance(entry, dict)]
+        if selected and materials:
+            return web.research(goal, selected=True, materials=materials)
+        return web.research(goal, selected=selected)
+
     extras: dict[str, Any] = {
         "memo_user_notes": user_notes,
-        "web_research": PublicWeb(runtime_settings().web_research_enabled,
-                                  runtime_settings().brave_search_api_key.get_secret_value()).research,
+        "problem_materials": lambda entries: read_problem_materials(
+            session.get_bind().engine, get_blobstore(), runtime_settings(), run.project_id, entries,
+        ),
+        "web_research": research,
         "paper_user_requirements": [text for scope, text in user_notes if scope in (None, "PAPER_WRITING", "global")],
         # 节点内进度事件（论文分章管线逐章上报）与模型过程事件同路落 run.log
         "progress": _process_event,
