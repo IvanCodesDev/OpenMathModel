@@ -25,6 +25,8 @@ from sqlalchemy.orm import Session
 
 from omm_agent_core import WORK_SEQUENCE
 from omm_agent_skills.figures import figure_inventory
+from omm_agent_skills.plan_tournament import verified_ledger
+from omm_agent_tools.method_external import observation_status
 from omm_contracts import (
     ApprovalDecisionType,
     ApprovalStatus,
@@ -35,7 +37,7 @@ from omm_contracts import (
     PlanProposal,
     ProblemFrame,
 )
-from omm_contracts.v1.plan_proposal import MethodEvidenceEntry, MethodExternalReview
+from omm_contracts.v1.plan_proposal import MethodEvidenceEntry, MethodExternalReview, PlanTournament
 
 from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
@@ -569,6 +571,12 @@ def _plan_proposal(
         return None
     plan_ids = {plan["id"] for plan in plans if plan["id"]}
     recommended_plan_id = str(outputs.get("recommended_plan_id") or "")
+    tournament = None
+    if verified_ledger(raw := outputs.get("tournament"), plans, recommended_plan_id):
+        try:
+            tournament = PlanTournament.model_validate(raw)
+        except ValidationError:
+            pass
     return PlanProposal(
         run_id=run_id,
         plans=plans,
@@ -577,6 +585,7 @@ def _plan_proposal(
         assumptions=_assumptions(outputs.get("assumptions"), plan_ids),
         symbols=_symbols(outputs.get("symbols"), plan_ids),
         method_evidence=_method_evidence(outputs.get("method_evidence"), plan_ids),
+        tournament=tournament,
         decision=_plan_decision(
             state, approvals, [plan["id"] for plan in plans], recommended_plan_id
         ),
@@ -603,9 +612,12 @@ def _method_evidence(raw: Any, plan_ids: set[str]) -> list[MethodEvidenceEntry] 
                 reviews = []
                 for record in row["external_reviews"]:
                     try:
-                        reviews.append(MethodExternalReview.model_validate(record))
-                    except ValidationError:
+                        review = MethodExternalReview.model_validate(record)
+                        status = observation_status([o.model_dump() for o in review.observations])
+                    except ValueError:
                         continue
+                    if status == review.status.value:
+                        reviews.append(review)
             evidence.append(item.model_copy(update={"cited_by": cited_by, "external_reviews": reviews}))
     return evidence
 

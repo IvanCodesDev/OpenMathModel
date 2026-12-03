@@ -5,7 +5,34 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, constr
+from pydantic import BaseModel, ConfigDict, Field, RootModel, conint, constr
+
+
+class Status(Enum):
+    single_candidate = "single_candidate"
+    incomplete = "incomplete"
+    no_consensus = "no_consensus"
+    decided = "decided"
+
+
+class Outcome(Enum):
+    left = "left"
+    right = "right"
+    tie = "tie"
+    unavailable = "unavailable"
+
+
+class TournamentBallot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    left_id: constr(min_length=1)
+    right_id: constr(min_length=1)
+    outcome: Outcome
+    attempts: conint(ge=0, le=2)
+    reason: constr(min_length=1, max_length=500) | None = None
+    left_quote: constr(min_length=1, max_length=160) | None = None
+    right_quote: constr(min_length=1, max_length=160) | None = None
 
 
 class GuideSource(BaseModel):
@@ -103,7 +130,7 @@ class Impact(Enum):
     high = "high"
 
 
-class Status(Enum):
+class Status1(Enum):
     """
     confirmed = 题面或数据直接支持；to_verify = 需在实验中用数据检验；critical = 影响大且需做敏感性 / 稳健性分析。
     """
@@ -130,7 +157,7 @@ class Assumption(BaseModel):
         description="依据：题面 / 数据画像 / 领域常识 / 简化需要；空串表示节点未给出。",
     )
     impact: Impact = Field(..., description="假设不成立时对结论的影响程度。")
-    status: Status = Field(
+    status: Status1 = Field(
         ...,
         description="confirmed = 题面或数据直接支持；to_verify = 需在实验中用数据检验；critical = 影响大且需做敏感性 / 稳健性分析。",
     )
@@ -213,6 +240,16 @@ class PlanOption(BaseModel):
     )
 
 
+class PlanTournament(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: Status
+    original_plan_id: constr(min_length=1)
+    recommended_plan_id: constr(min_length=1)
+    ballots: list[TournamentBallot] = Field(..., max_length=6)
+
+
 class PlanProposal(BaseModel):
     """
     建模方案页正文投影：MODEL_PLANNING 阶段真实 LLM 节点的最新成功输出（审批门的确认对象）。节点侧已保证 recommended_plan_id 指向 plans 中的方案；llm_attempts 等过程杂项不进入本投影。
@@ -249,5 +286,8 @@ class PlanProposal(BaseModel):
     method_evidence: list[MethodEvidenceEntry] | None = Field(
         None,
         description="本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。",
+    )
+    tournament: PlanTournament | None = Field(
+        None, description="主动启用双向逐对评议时，保存原推荐、最终推荐与逐票原文依据。"
     )
     updated_at: Timestamp

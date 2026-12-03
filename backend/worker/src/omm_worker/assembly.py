@@ -55,6 +55,7 @@ REQUIRED_PROMPT_IDS = frozenset(
         "model_planning.proposer",
         "model_planning.reduce",
         "model_planning.formalize",
+        "model_planning.tournament",
         "experiment_code.sandbox",
         "experiment_review.default",
         "validating.default",

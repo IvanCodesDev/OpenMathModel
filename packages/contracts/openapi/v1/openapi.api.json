@@ -845,7 +845,7 @@
             "type": "string"
           },
           "status": {
-            "$ref": "#/components/schemas/omm_contracts__v1__plan_proposal__Status"
+            "$ref": "#/components/schemas/omm_contracts__v1__plan_proposal__Status1"
           },
           "text": {
             "description": "假设陈述（一句话）。",
@@ -3242,7 +3242,7 @@
             "title": "Paper Version"
           },
           "status": {
-            "$ref": "#/components/schemas/Status1"
+            "$ref": "#/components/schemas/omm_contracts__v1__delivery_manifest__Status1"
           }
         },
         "required": [
@@ -6005,6 +6005,16 @@
         "title": "Option",
         "type": "object"
       },
+      "Outcome": {
+        "enum": [
+          "left",
+          "right",
+          "tie",
+          "unavailable"
+        ],
+        "title": "Outcome",
+        "type": "string"
+      },
       "OutputFile": {
         "properties": {
           "artifact_id": {
@@ -6853,6 +6863,17 @@
             "description": "符号表（H3）：题面共有的集合 / 参数（plan_id=null）与各方案自己的决策变量 / 目标（plan_id=方案 id），共享符号在前。未产出时为 null。可选字段：旧消费者可忽略。",
             "title": "Symbols"
           },
+          "tournament": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanTournament"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "主动启用双向逐对评议时，保存原推荐、最终推荐与逐票原文依据。"
+          },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
           }
@@ -6865,6 +6886,40 @@
           "updated_at"
         ],
         "title": "PlanProposal",
+        "type": "object"
+      },
+      "PlanTournament": {
+        "additionalProperties": false,
+        "properties": {
+          "ballots": {
+            "items": {
+              "$ref": "#/components/schemas/TournamentBallot"
+            },
+            "maxItems": 6,
+            "title": "Ballots",
+            "type": "array"
+          },
+          "original_plan_id": {
+            "minLength": 1,
+            "title": "Original Plan Id",
+            "type": "string"
+          },
+          "recommended_plan_id": {
+            "minLength": 1,
+            "title": "Recommended Plan Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/omm_contracts__v1__plan_proposal__Status"
+          }
+        },
+        "required": [
+          "status",
+          "original_plan_id",
+          "recommended_plan_id",
+          "ballots"
+        ],
+        "title": "PlanTournament",
         "type": "object"
       },
       "PollRequest": {
@@ -9390,18 +9445,6 @@
         "title": "StageOutputs",
         "type": "object"
       },
-      "Status1": {
-        "description": "交付状态（按产出当前论文那一趟的 G4 审批回放）：pending_confirmation = G4 挂起待人确认；confirmed = 用户「确认交付」；returned_for_revision = 用户「退回修改」（新一版论文到来前保持）；unattended = Harness 自动交付，保留终稿审计发现；not_ready = 审批过期 / 取消等未成交付的状态。",
-        "enum": [
-          "not_ready",
-          "pending_confirmation",
-          "confirmed",
-          "returned_for_revision",
-          "unattended"
-        ],
-        "title": "Status1",
-        "type": "string"
-      },
       "StepRun": {
         "additionalProperties": false,
         "description": "状态机中单个节点的一次执行记录。同一节点重试产生新的 attempt。",
@@ -10280,6 +10323,77 @@
         "title": "Timestamp",
         "type": "string"
       },
+      "TournamentBallot": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "left_id": {
+            "minLength": 1,
+            "title": "Left Id",
+            "type": "string"
+          },
+          "left_quote": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Quote"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/Outcome"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "right_id": {
+            "minLength": 1,
+            "title": "Right Id",
+            "type": "string"
+          },
+          "right_quote": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Right Quote"
+          }
+        },
+        "required": [
+          "left_id",
+          "right_id",
+          "outcome",
+          "attempts"
+        ],
+        "title": "TournamentBallot",
+        "type": "object"
+      },
       "TransferFileStatus": {
         "properties": {
           "name": {
@@ -10895,6 +11009,18 @@
         "title": "Status",
         "type": "string"
       },
+      "omm_contracts__v1__delivery_manifest__Status1": {
+        "description": "交付状态（按产出当前论文那一趟的 G4 审批回放）：pending_confirmation = G4 挂起待人确认；confirmed = 用户「确认交付」；returned_for_revision = 用户「退回修改」（新一版论文到来前保持）；unattended = Harness 自动交付，保留终稿审计发现；not_ready = 审批过期 / 取消等未成交付的状态。",
+        "enum": [
+          "not_ready",
+          "pending_confirmation",
+          "confirmed",
+          "returned_for_revision",
+          "unattended"
+        ],
+        "title": "Status1",
+        "type": "string"
+      },
       "omm_contracts__v1__document_draft__Kind": {
         "description": "发现类型：unsourced_number 无出处数值；phantom_figure 图引用或插图没有真实图件；phantom_table 表引用没有对应表格；unverified_citation 引用未经验证；semantic_inconsistency 事实核对提示结论与依据不一致（附双方原文，须复核）；semantic_review_incomplete 事实核对未完成；page_length PDF 实测篇幅超出要求；page_review_incomplete PDF 页数核验未完成；evidence_gap 写作阶段报告的待补证据（须核实）。消费者须容忍未知取值。",
         "enum": [
@@ -11044,13 +11170,23 @@
         "type": "string"
       },
       "omm_contracts__v1__plan_proposal__Status": {
+        "enum": [
+          "single_candidate",
+          "incomplete",
+          "no_consensus",
+          "decided"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "omm_contracts__v1__plan_proposal__Status1": {
         "description": "confirmed = 题面或数据直接支持；to_verify = 需在实验中用数据检验；critical = 影响大且需做敏感性 / 稳健性分析。",
         "enum": [
           "confirmed",
           "to_verify",
           "critical"
         ],
-        "title": "Status",
+        "title": "Status1",
         "type": "string"
       },
       "omm_contracts__v1__project__Status": {

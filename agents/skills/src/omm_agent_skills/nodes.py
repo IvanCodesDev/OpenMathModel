@@ -88,6 +88,7 @@ from .frozen_numbers import (
     section_measurements,
     unsourced_numbers,
 )
+from .plan_tournament import PROMPT_ID as TOURNAMENT_PROMPT_ID, compare_plans
 from .paper_audit import (
     FINDING_PHANTOM_FIGURE,
     FINDING_PHANTOM_TABLE,
@@ -1111,6 +1112,42 @@ class ModelPlanningNode(LlmSkillNode):
     # -- fan-out path ------------------------------------------------------------
 
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
+        result = self._plan(ctx, services)
+        params = ctx.inputs.get("params") or {}
+        if (result.status == NodeResult.FAILED or not isinstance(params, Mapping)
+                or params.get("planning_mode") != "tournament"):
+            return result
+        outputs = dict(result.outputs)
+        original = outputs["recommended_plan_id"]
+        plans = outputs["plans"]
+        problems = _plan_set_problems(outputs)
+        if problems or len(plans) > 3:
+            return NodeResult.failed("锦标赛需要 1 至 3 个有效候选：" + "；".join(problems or ["候选过多"]))
+        template = self._registry.get(TOURNAMENT_PROMPT_ID)
+        context = json.dumps({
+            "problem": ctx.prior_outputs.get(TaskState.PROBLEM_ANALYSIS.value),
+            "data": ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value, {}).get("profile_summary"),
+            "data_decision": ctx.review_decisions.get(TaskState.DATA_PREPARATION.value),
+        }, ensure_ascii=False)
+        def judge(variables: dict[str, str], validator: Callable[[dict[str, Any]], list[str]]):
+            return complete_validated(services, template, variables, extra_validator=validator)
+
+        ledger, calls = compare_plans(plans, original, context, judge)
+        chosen = ledger["recommended_plan_id"]
+        outputs.update(tournament=ledger, recommended_plan_id=chosen)
+        if chosen != original:
+            outputs["rationale"] = f"双向逐对评议推荐方案 {chosen}。该方案在两个呈现顺序下均胜过每一项备选。"
+        attempts = calls + int(outputs.get("llm_attempts", result.metrics.get("llm_attempts", 0)))
+        outputs["llm_attempts"] = attempts
+        if result.status == NodeResult.NEEDS_REVIEW:
+            reason, meta = self._g1_review(
+                outputs, outputs.get("proposals", []), outputs.get("proposer_failures", [])
+            )
+            meta["impact"]["tournament"] = ledger
+            return replace(result, outputs=outputs, review_reason=reason, review_meta=meta)
+        return replace(result, outputs=outputs, metrics={**result.metrics, "llm_attempts": attempts})
+
+    def _plan(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
         if services.llm is None:
             return NodeResult.failed("no LLM port configured for this run")
         supervisor = (services.extras or {}).get("subagents")

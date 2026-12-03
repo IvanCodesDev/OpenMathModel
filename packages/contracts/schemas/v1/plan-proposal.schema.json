@@ -46,11 +46,37 @@
       "items": { "$ref": "#/$defs/method_evidence_entry" },
       "description": "本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。"
     },
+    "tournament": {
+      "oneOf": [{"type":"null"},{"$ref":"#/$defs/plan_tournament"}],
+      "description": "主动启用双向逐对评议时，保存原推荐、最终推荐与逐票原文依据。"
+    },
     "updated_at": { "$ref": "#/$defs/timestamp" }
   },
   "required": ["run_id", "plans", "recommended_plan_id", "rationale", "updated_at"],
   "additionalProperties": false,
   "$defs": {
+    "plan_tournament": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "original_plan_id", "recommended_plan_id", "ballots"],
+      "properties": {
+        "status": {"type":"string","enum":["single_candidate","incomplete","no_consensus","decided"]},
+        "original_plan_id": {"type":"string","minLength":1},
+        "recommended_plan_id": {"type":"string","minLength":1},
+        "ballots": {"type":"array","maxItems":6,"items":{"$ref":"#/$defs/tournament_ballot"}}
+      }
+    },
+    "tournament_ballot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["left_id", "right_id", "outcome", "attempts"],
+      "properties": {
+        "left_id": {"type":"string","minLength":1}, "right_id": {"type":"string","minLength":1},
+        "outcome": {"type":"string","enum":["left","right","tie","unavailable"]},
+        "attempts": {"type":"integer","minimum":0,"maximum":2},
+        "reason": {"type":["string","null"],"minLength":1,"maxLength":500},
+        "left_quote": {"type":["string","null"],"minLength":1,"maxLength":160},
+        "right_quote": {"type":["string","null"],"minLength":1,"maxLength":160}
+      }
+    },
     "guide_source": {
       "type": "object",
       "properties": {

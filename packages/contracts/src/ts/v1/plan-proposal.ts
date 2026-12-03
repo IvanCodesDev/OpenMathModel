@@ -46,6 +46,10 @@ export interface PlanProposal {
    * 本版方案实际引用或用户选用的项目方法卡与陷阱卡，保留建模当时的来源定位和哈希。旧运行可缺省。
    */
   method_evidence?: MethodEvidenceEntry[] | null;
+  /**
+   * 主动启用双向逐对评议时，保存原推荐、最终推荐与逐票原文依据。
+   */
+  tournament?: null | PlanTournament;
   updated_at: Timestamp;
 }
 export interface PlanOption {
@@ -201,4 +205,29 @@ export interface MethodSourceObservation {
   scope: string;
   value: string;
   finding: string;
+}
+export interface PlanTournament {
+  status: "single_candidate" | "incomplete" | "no_consensus" | "decided";
+  original_plan_id: string;
+  recommended_plan_id: string;
+  /**
+   * @maxItems 6
+   */
+  ballots:
+    | []
+    | [TournamentBallot]
+    | [TournamentBallot, TournamentBallot]
+    | [TournamentBallot, TournamentBallot, TournamentBallot]
+    | [TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot]
+    | [TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot]
+    | [TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot, TournamentBallot];
+}
+export interface TournamentBallot {
+  left_id: string;
+  right_id: string;
+  outcome: "left" | "right" | "tie" | "unavailable";
+  attempts: number;
+  reason?: string | null;
+  left_quote?: string | null;
+  right_quote?: string | null;
 }
