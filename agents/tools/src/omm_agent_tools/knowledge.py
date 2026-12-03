@@ -37,6 +37,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from omm_agent_core import ToolResult
 
 from .method_external import reviews_for_fields
+from .method_cases import reviewed_cases
 from .method_vault import GUIDE_ID, MethodRecord, parse_method_vault
 from .registry import ToolCallContext, ToolSpec
 
@@ -81,6 +82,9 @@ _BM25_K1 = 1.2
 _BM25_B = 0.75
 _TITLE_WEIGHT = 3
 _TAG_WEIGHT = 2
+_METHOD_GOAL_WEIGHT = 3
+_LINKED_CONTEXT_WEIGHT = 0.5
+_OVERVIEW_CONTEXT_WEIGHT = 1.25
 _LINKED_MODELS_LIMIT = 12
 _LINKED_PAPERS_LIMIT = 20
 
@@ -140,7 +144,106 @@ ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
 
 _ASCII_WORD = re.compile(r"[a-z0-9]+(?:[.\-/][a-z0-9]+)*")
 _CJK_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+_CJK_PARTICLES = re.compile(r"[了的和或与及而]")
 _HAS_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_CLAUSE_PUNCTUATION = "，,。；;.!?！？"  # noqa: RUF001 - match Chinese and ASCII punctuation
+_GOAL_CLAUSE = re.compile(
+    rf"[{_CLAUSE_PUNCTUATION}]\s*(?:(?:我们?)?(?:希望|想要|想|需要)|(?:目标|目的)(?:为|是)|"
+    rf"(?:we (?:want|need) to|(?:our|the) (?:goal|aim) is to)\b)\s*([^{_CLAUSE_PUNCTUATION}]+)",
+    re.IGNORECASE,
+)
+_COMPOUND_NAME = re.compile(
+    r"[A-Za-z]+(?:_[A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]+)+"
+)
+_FORMULA_LABEL = re.compile(r"\\(?:text|mathrm)\{([A-Za-z ]+)\}")
+_FUNCTION_CALL = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*\(")
+# Recognize a sum divided by the number of summands or the size of its index set.
+_AVERAGE_FORMULA = re.compile(
+    r"\\frac\{1\}\{(?P<count>[A-Za-z]+)\}\s*\\sum_\{[^{}]+=1\}\^\{(?P=count)\}"
+    r"|\\frac\{1\}\{\|(?P<group>[A-Za-z][A-Za-z0-9_]*)\|\}\s*\\sum_\{[^{}]+?\\in\s*(?P=group)\}"
+)
+_ENGLISH_STOP_WORDS = frozenset({
+    "a", "about", "above", "across", "after", "against", "all", "along", "also", "am",
+    "among", "an", "and", "another", "any", "are", "around", "as", "at", "be", "been",
+    "before", "being", "below", "between", "both", "but", "by", "can", "could", "did", "do",
+    "does", "doing", "during", "each", "either", "every", "few", "for", "from", "had", "has",
+    "have", "having", "he", "her", "here", "him", "his", "how", "i", "if", "in", "into",
+    "is", "it", "its", "less", "many", "may", "me", "might", "more", "most", "must", "my",
+    "not", "of", "on", "one", "only", "onto", "or", "other", "our", "out", "over", "own",
+    "same", "several", "shall", "she", "should", "so", "some", "such", "than", "that", "the",
+    "their", "them", "then", "there", "these", "they", "this", "those", "through", "to",
+    "under", "us", "use", "used", "uses", "using", "very", "was", "we", "were", "what",
+    "when", "where", "whether", "which", "who", "whom", "whose", "why", "will", "with",
+    "within", "without", "would", "you", "your", "while", "two", "three", "four", "five",
+    "six", "seven", "eight", "nine", "ten",
+})
+
+
+def _english_terms(text: str) -> set[str]:
+    """Share words and adjacent pairs between prose and snake/camel recipe identifiers."""
+    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower()
+    terms: set[str] = set()
+    for phrase in re.findall(r"[a-z]+(?:[ _-]+[a-z]+)*", text):
+        previous = ""
+        for word in re.split(r"[ _-]+", phrase):
+            if len(word) < 3 or word in _ENGLISH_STOP_WORDS:
+                previous = ""
+                continue
+            if len(word) > 4 and word.endswith("ies"):
+                word = word[:-3] + "y"
+            elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+                word = word[:-1]
+            terms.add(word)
+            if previous and word != previous:
+                terms.add(f"{previous} {word}")
+            previous = word
+    return terms
+
+
+def _method_english_terms(method: MethodRecord) -> set[str]:
+    # Keep phrase boundaries between independent quantities and the guide introduction.
+    passages = [method.english_introduction, *method.english_scenarios, *method.english_outputs]
+    for field in ("python", "r", "matlab"):
+        for row in method.claims[field]:
+            passages.extend(_COMPOUND_NAME.findall(row["text"]))
+            passages.extend(_FUNCTION_CALL.findall(row["text"]))
+    for row in method.claims["formula"]:
+        formula = row["text"]
+        passages.extend(_FORMULA_LABEL.findall(formula))
+        if _AVERAGE_FORMULA.search(formula):
+            passages.extend(("arithmetic mean", "average"))
+    return {term for passage in passages for term in _english_terms(passage)}
+
+
+_MODELING_CONCEPTS = {
+    "center": r"\b(?:centroids?|cent(?:er|re)s?|prototype[s]?)\b|质心|聚类中心",
+    "segment": r"\b(?:groups?|segments?|cluster(?:s|ing)?|profiles?)\b|分群|分组|聚类",
+    "vertex": r"\b(?:nodes?|vert(?:ex|ices)|junctions?|crossroads|intersections?)\b|节点|路口",
+    "path": r"\b(?:paths?|routes?|trips?|journeys?)\b|路径|路线",
+    "geodesic": r"\b(?:shortest|fastest|least.cost|lowest.cost)\b|最短|最小费用",
+    "importance": r"\b(?:importance|centrality|rank(?:ing)?|critical|vulnerab\w*|disrupt\w*)\b|重要性|中心性|关键节点",
+    "periodic": r"\b(?:cyclic|recurring|seasonal\w*|periodic\w*)\b|周期|季节|同月份",
+    "month": r"\bmonths?\b|\bmonthly\b|每月|月份|月度",
+    "forecast": r"\b(?:forecast\w*|predict\w*|extrapolat\w*)\b|预测|推测|预报",
+    "distance": r"\b(?:distance[s]?|length[s]?|mileage|travel time|tolls?)\b|里程|距离|路程",
+}
+_CONCEPT_PATTERNS = {name: re.compile(pattern, re.I) for name, pattern in _MODELING_CONCEPTS.items()}
+
+
+def _context_terms(text: str) -> set[str]:
+    """Use content words from short guide fields and related problem descriptions."""
+    terms = {"concept:" + name for name, pattern in _CONCEPT_PATTERNS.items() if pattern.search(text)}
+    for term in _english_terms(text):
+        if " " not in term:
+            # Permit derivational matches in scenarios; keep exact phrases in the main index.
+            for ending in ("ation", "ative", "ment", "ing", "ed"):
+                if term.endswith(ending) and len(term) - len(ending) >= 5:
+                    term = term[:-len(ending)]
+                    break
+        terms.add(term)
+    for run in _CJK_RUN.findall(_CJK_PARTICLES.sub(" ", text)):
+        terms.update(run[i : i + 2] for i in range(len(run) - 1))
+    return terms
 
 
 def _alias_matchers() -> tuple[tuple[str, tuple[str, ...], re.Pattern[str] | None], ...]:
@@ -341,10 +444,13 @@ def _paper_card(record: Mapping[str, Any]) -> KnowledgeCard | None:
 
 @dataclass
 class _Index:
-    postings: dict[str, tuple[array, array]]
-    doc_len: array
+    postings: dict[str, tuple[array[int], array[int]]]
+    doc_len: array[int]
     avg_len: float
     doc_count: int
+    english_method_postings: dict[str, list[int]]
+    method_context: dict[str, dict[int, float]]
+    method_count: int
 
 
 class KnowledgeLibrary:
@@ -365,6 +471,8 @@ class KnowledgeLibrary:
         self.unavailable_reason = unavailable_reason
         self.method_vault_issue = ""
         self.method_vault_sha256 = ""
+        self._reviewed_cases: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.method_cases_issue = ""
         self._cards: list[KnowledgeCard] = []
         self._by_id: dict[str, int] = {}
         self._linked_papers: dict[str, list[int]] = defaultdict(list)
@@ -433,6 +541,16 @@ class KnowledgeLibrary:
                       source=source, dataset_version=_text(payload.get("dataset_version")))
         library.method_vault_issue = issue
         library.method_vault_sha256 = digest
+        if method_vault is not None and methods:
+            try:
+                cases = json.loads(method_vault.with_name("method-cases.json").read_bytes())
+                introductions = {m.slug: m.claims["introduction"][0]["sha256"] for m in methods}
+                for ident, row in reviewed_cases(cases, introductions).items():
+                    library._reviewed_cases[row["method"]].append({"id": ident, **row})
+            except FileNotFoundError:
+                pass
+            except (ValueError, OSError) as exc:
+                library.method_cases_issue = str(exc)
         return library
 
     @staticmethod
@@ -490,10 +608,37 @@ class KnowledgeLibrary:
             terms[tag] += _TAG_WEIGHT
         return terms
 
+    def _method_passages(self, method: MethodRecord) -> Iterable[tuple[str, float]]:
+        # Index weaker fields first so a direct claim wins even if a linked problem repeats it.
+        for related in method.related:
+            linked = self._by_id.get(f"problem:{related}")
+            if linked is not None:
+                problem = self._cards[linked]
+                yield f"{problem.title}. {problem.summary}", _LINKED_CONTEXT_WEIGHT
+        for text in (*method.english_scenarios, *method.english_outputs):
+            yield text, 1.0
+        for field in ("scenarios", "input", "output", "metrics"):
+            for row in method.claims[field]:
+                yield row["text"], 1.0
+        yield method.english_introduction, _OVERVIEW_CONTEXT_WEIGHT
+        for field in ("introduction", "subtitle"):
+            for row in method.claims[field]:
+                yield row["text"], _OVERVIEW_CONTEXT_WEIGHT
+
     def _build_index(self) -> _Index:
         postings: dict[str, tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))
+        english_method_postings: dict[str, list[int]] = defaultdict(list)
+        method_context: dict[str, dict[int, float]] = defaultdict(dict)
+        method_count = 0
         doc_len = array("L")
         for doc_id, card in enumerate(self._cards):
+            if card.kind == "method" and card.method is not None:
+                method_count += 1
+                for term in _method_english_terms(card.method):
+                    english_method_postings[term].append(doc_id)
+                for passage, weight in self._method_passages(card.method):
+                    for term in _context_terms(passage):
+                        method_context[term][doc_id] = weight
             terms = self._card_terms(card)
             doc_len.append(sum(terms.values()))
             for term, tf in terms.items():
@@ -505,7 +650,11 @@ class KnowledgeLibrary:
         }
         count = len(self._cards)
         avg_len = (sum(doc_len) / count) if count else 0.0
-        return _Index(postings=packed, doc_len=doc_len, avg_len=avg_len or 1.0, doc_count=count)
+        return _Index(
+            postings=packed, doc_len=doc_len, avg_len=avg_len or 1.0, doc_count=count,
+            english_method_postings=english_method_postings, method_context=method_context,
+            method_count=method_count,
+        )
 
     def ensure_index(self) -> None:
         if self._index is not None:
@@ -552,6 +701,39 @@ class KnowledgeLibrary:
                 return True
         return False
 
+    def _english_method_scores(self, query: str) -> dict[int, float]:
+        index = self._index
+        assert index is not None
+        matched: Counter[int] = Counter()
+        scores: dict[int, float] = defaultdict(float)
+        for term in sorted(_english_terms(query)):
+            ids = index.english_method_postings.get(term)
+            if ids:
+                idf = math.log((1 + index.method_count) / len(ids))
+                for doc_id in ids:
+                    matched[doc_id] += 1
+                    scores[doc_id] += idf
+        # Require corroborating terms, whether they come from the guide or the recipe.
+        return {doc_id: score for doc_id, score in scores.items() if matched[doc_id] >= 2}
+
+    def _method_context_scores(self, query: str) -> dict[int, float]:
+        index = self._index
+        assert index is not None
+        terms = _context_terms(query)
+        if len(terms) < 2:
+            return {}
+        scores: dict[int, float] = defaultdict(float)
+        direct: set[int] = set()
+        for term in sorted(terms):
+            entries = index.method_context.get(term)
+            if entries:
+                idf = math.log((1 + index.method_count) / len(entries))
+                for doc_id, weight in entries.items():
+                    scores[doc_id] += weight * idf * (3 if term.startswith("concept:") else 1)
+                    if weight > _LINKED_CONTEXT_WEIGHT:
+                        direct.add(doc_id)
+        return {doc_id: scores[doc_id] for doc_id in direct}
+
     def search(
         self,
         query: str,
@@ -569,7 +751,18 @@ class KnowledgeLibrary:
             return []
         self.ensure_index()
         needle = str(task_type or "").strip().lower()
+        goal = _GOAL_CLAUSE.search(query) if kind in ("method", "pitfall") else None
+        if goal:
+            # Retain input conditions, but weight the requested outcome over the preamble.
+            terms.extend(self.query_terms(goal[1]) * (_METHOD_GOAL_WEIGHT - 1))
+        if kind == "method":
+            terms = [term for term in terms if term not in _ENGLISH_STOP_WORDS]
         scores = self._scores(terms)
+        if kind == "method":
+            for doc_id, extra in self._english_method_scores(query).items():
+                scores[doc_id] = scores.get(doc_id, 0.0) + extra
+            for doc_id, extra in self._method_context_scores(goal[1] if goal else query).items():
+                scores[doc_id] = scores.get(doc_id, 0.0) + extra
         if kind in (None, "method", "pitfall"):
             # A related method can mention the requested name many times (CRITIC vs 熵权法).
             # Reserve the first rank for an explicitly named guide entry.
@@ -605,6 +798,9 @@ class KnowledgeLibrary:
         if card.method is not None:
             payload.update(card.method.details(card.kind))
             payload["aliases"] = list(card.method.aliases)
+            if card.kind == "pitfall" and self._reviewed_cases.get(card.method.slug):
+                payload["reviewed_cases"] = [dict(row, returned=list(row["returned"]))
+                                            for row in self._reviewed_cases[card.method.slug]]
         elif card.kind == "problem":
             payload["summary"] = card.summary
             payload["data_requirement"] = card.data_requirement
@@ -736,7 +932,7 @@ def resolve_library_path(path: str | os.PathLike[str] | None = None) -> Path | N
     return None
 
 
-_CACHE: dict[str, tuple[tuple[int, int | None], KnowledgeLibrary]] = {}
+_CACHE: dict[str, tuple[tuple[int, int | None, int | None], KnowledgeLibrary]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -760,7 +956,9 @@ def load_knowledge_library(path: str | os.PathLike[str] | None = None) -> Knowle
                 sidecar_mtime = sidecar.stat().st_mtime_ns
             except OSError:
                 pass
-        mtime = (resolved.stat().st_mtime_ns, sidecar_mtime)
+        cases_file = resolved.with_name("method-cases.json")
+        mtime = (resolved.stat().st_mtime_ns, sidecar_mtime,
+                 cases_file.stat().st_mtime_ns if cases_file.is_file() else None)
     except OSError as exc:
         return KnowledgeLibrary.empty(f"知识库快照不可读：{exc}")
     with _CACHE_LOCK:
@@ -817,8 +1015,10 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
             output["kind"] = kind
         if task_type:
             output["task_type"] = task_type
-        if kind in ("method", "pitfall") and getattr(library, "method_vault_issue", ""):
-            output["note"] = f"方法卡快照读取失败：{library.method_vault_issue}"
+        if kind in ("method", "pitfall") and (
+            vault_issue := getattr(library, "method_vault_issue", None)
+        ):
+            output["note"] = f"方法卡快照读取失败：{vault_issue}"
         elif not hits:
             output["note"] = "未命中：先换更精确的专名 / 题号 / 竞赛名，再退到建模方向等概念词"
         return ToolResult(status="succeeded", output=output)
@@ -833,6 +1033,12 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
         section = _optional_text(arguments.get("section"))
         if section:
             sections = card.get("sections") or {}
+            if section == "cases" and card.get("kind") == "pitfall":
+                output = {"id": card["id"], "title": card["title"],
+                          "reviewed_cases": card.get("reviewed_cases", [])}
+                if issue := getattr(library, "method_cases_issue", ""):
+                    output["note"] = f"案例目录未通过核验：{issue}"
+                return ToolResult(status="succeeded", output=output)
             if section == "external" and card.get("kind") in ("method", "pitfall"):
                 return ToolResult(status="succeeded", output={
                     "id": card["id"], "title": card["title"],
@@ -869,7 +1075,8 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
                 "按卡片 id（如 problem:cumcm-2021-c / paper:…）读全卡：赛题含正文"
                 f"（至多 {READ_CONTENT_MAX_CHARS} 字）与挂接论文，论文含全文链接。方法与陷阱卡带逐条出处，"
                 "可用 section 仅读 overview、selection、procedure、validation、recipe（方法）"
-                "或 avoid、corrections、checks（陷阱）。external 返回已核对的外部出处与分歧。只读。"
+                "或 avoid、corrections、checks（陷阱）。cases 返回陷阱卡已复核的检索案例。"
+                "external 返回已核对的外部出处与分歧。只读。"
             ),
             handler=read_handler,
             risk="low",

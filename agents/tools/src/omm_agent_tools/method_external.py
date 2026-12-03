@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
@@ -24,13 +24,51 @@ def _text(row: dict[str, Any], name: str, pattern: re.Pattern[str] | None = None
     return value
 
 
+def observation_status(observations: Sequence[Mapping[str, str]]) -> str:
+    """Check resolved passages and classify their findings using only the recorded evidence."""
+    if not observations:
+        raise ValueError("missing observations")
+    values: dict[str, set[str]] = {}
+    seen: set[tuple[str, str]] = set()
+    documents: dict[str, tuple[str, str]] = {}
+    source_urls: dict[str, str] = {}
+    passages: dict[str, str] = {}
+    for row in observations:
+        source_id, loc, url = row["source_id"], row["loc"], row["url"]
+        document_url, _, anchor = url.partition("#")
+        lines = _LINES.fullmatch(loc)
+        if anchor != loc or not lines or not _PINNED.fullmatch(document_url):
+            raise ValueError(f"invalid passage link for {source_id}: {url}")
+        path_parts = document_url.removeprefix("https://github.com/").split("/")
+        if any(part in {"", ".", ".."} for part in path_parts):
+            raise ValueError(f"invalid pinned file path: {document_url}")
+        if lines[2] and int(lines[2]) < int(lines[1]):
+            raise ValueError(f"invalid range {loc}")
+        identity = (source_id, row["document_sha256"])
+        if documents.setdefault(document_url, identity) != identity:
+            raise ValueError(f"inconsistent document identity: {document_url}")
+        if source_urls.setdefault(source_id, document_url) != document_url:
+            raise ValueError(f"inconsistent source URL: {source_id}")
+        if passages.setdefault(url, row["sha256"]) != row["sha256"]:
+            raise ValueError(f"inconsistent passage digest: {url}")
+        scope, value = row["scope"], row["value"]
+        if not all(s and s == s.strip() for s in (scope, value)):
+            raise ValueError(f"invalid scope or value at {source_id}")
+        if (document_url, scope) in seen:
+            raise ValueError(f"duplicate observation at {source_id}/{scope}")
+        seen.add((document_url, scope))
+        values.setdefault(scope, set()).add(value)
+    if any(len(v) > 1 for v in values.values()):
+        return "conflict"
+    if len(set.union(*values.values())) > 1:
+        return "scope_dependent"
+    return "agreement" if len(documents) > 1 else "single_source"
+
+
 def _observations(rows: object, sources: object) -> tuple[list[dict[str, str]], str]:
     if not isinstance(rows, list) or not rows or not isinstance(sources, dict):
         raise ValueError("missing observations or source registry")
     observations = []
-    values: dict[str, set[str]] = {}
-    seen: set[tuple[str, str]] = set()
-    documents: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid observation")
@@ -38,17 +76,8 @@ def _observations(rows: object, sources: object) -> tuple[list[dict[str, str]], 
         source = sources.get(source_id)
         if not isinstance(source, dict):
             raise ValueError(f"missing source {source_id}")
-        url = _text(source, "url", _PINNED)
-        loc = _text(row, "loc", _LINES)
-        left, _, right = loc.partition("-")
-        if right and int(right[1:]) < int(left[1:]):
-            raise ValueError(f"invalid range {loc}")
-        scope, value = _text(row, "scope"), _text(row, "value")
-        if (url, scope) in seen:
-            raise ValueError(f"duplicate observation at {source_id}/{scope}")
-        seen.add((url, scope))
-        documents.add(url)
-        values.setdefault(scope, set()).add(value)
+        url = _text(source, "url")
+        loc = _text(row, "loc")
         observations.append(
             {
                 "source_id": source_id,
@@ -57,18 +86,12 @@ def _observations(rows: object, sources: object) -> tuple[list[dict[str, str]], 
                 "document_sha256": _text(source, "sha256", _DIGEST),
                 "loc": loc,
                 "sha256": _text(row, "sha256", _DIGEST),
-                "scope": scope,
-                "value": value,
+                "scope": _text(row, "scope"),
+                "value": _text(row, "value"),
                 "finding": _text(row, "finding"),
             }
         )
-    if any(len(v) > 1 for v in values.values()):
-        status = "conflict"
-    elif len(set.union(*values.values())) > 1:
-        status = "scope_dependent"
-    else:
-        status = "agreement" if len(documents) > 1 else "single_source"
-    return observations, status
+    return observations, observation_status(observations)
 
 
 def resolve_reviews(

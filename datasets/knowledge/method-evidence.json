@@ -69,6 +69,580 @@
       "path": "networkx/algorithms/shortest_paths/weighted.py",
       "title": "NetworkX 3.4.2 · single_source_dijkstra",
       "sha256": "0065f7e004e5cc48b5fdcc9ac91cf17949c43e36ae4266dcfa72819e0eb000bd"
+    },
+    "sk-ridge": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/linear_model/_ridge.py",
+      "title": "scikit-learn 1.5.2 · Ridge",
+      "sha256": "bc56121d3525c0d52e7a55ed9117c9e6a27e996b7d5912760aa3c64786c354bf"
+    },
+    "sk-lasso": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/linear_model/_coordinate_descent.py",
+      "title": "scikit-learn 1.5.2 · Lasso",
+      "sha256": "8a7ed8672aa0f9ded08652c9a2dd283fdf2b814e74be7e145fc256adb0f26d15"
+    },
+    "sk-dbscan": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/cluster/_dbscan.py",
+      "title": "scikit-learn 1.5.2 · DBSCAN",
+      "sha256": "95b7e9c41770848a915624ff94f9e31ec24fc41cbb350e6f51802707add3b1de"
+    },
+    "db-dbscan": {
+      "repo": "mhahsler/dbscan",
+      "revision": "23031f7edc3dab2252f314fb75a426aaaf5a4a41",
+      "path": "R/dbscan.R",
+      "title": "R dbscan 1.2.7 · dbscan",
+      "sha256": "b1b844e26ccfbd792ad77ba58798740e60e6f17560ffcdf3acd66908584c49d1"
+    },
+    "sp-linprog": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/optimize/_linprog.py",
+      "title": "scipy 1.14.1 · linprog",
+      "sha256": "078a34610c7bb6bbe2d5fdd945a8941cf52e054319eeca552d9b24e9e8f0dafc"
+    },
+    "sp-milp": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/optimize/_milp.py",
+      "title": "scipy 1.14.1 · milp",
+      "sha256": "b1a38453e4fac154efa10814e1e690e73431a5c22708af55587b400aadf1dbf7"
+    },
+    "cv-domains": {
+      "repo": "cvxpy/cvxpy",
+      "revision": "70aef4daef0f54942207789bb3caeaaae045e87b",
+      "path": "cvxpy/expressions/leaf.py",
+      "title": "CVXPY 1.5.3 · Leaf",
+      "sha256": "f99092afee9439b5c2b6416702fb629abe1bfec6a4f2d3b5595fe0e715c83a50"
+    },
+    "sp-maxflow": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/sparse/csgraph/_flow.pyx",
+      "title": "scipy 1.14.1 · maximum_flow",
+      "sha256": "9a7c03e020d82e828fa705eada42d76eb384c19a569ec5937541b29b2eea6668"
+    },
+    "nx-maxflow": {
+      "repo": "networkx/networkx",
+      "revision": "2acf1590f82757c01a57b81b8c5dfb79e60aa416",
+      "path": "networkx/algorithms/flow/maxflow.py",
+      "title": "NetworkX 3.4.2 · maximum_flow / minimum_cut",
+      "sha256": "dffbf4154107ba516b39e48333514c726385df24d8bf151b2c6bf730d4cda754"
+    },
+    "sp-stats": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/stats/_stats_py.py",
+      "title": "scipy 1.14.1 · pearsonr、spearmanr、ttest_ind",
+      "sha256": "95f739ae40ad52241957b5d514b527b03c026aeca56016fd8b107a0cc598d76a"
+    },
+    "sm-ttest": {
+      "repo": "statsmodels/statsmodels",
+      "revision": "054a626210d919ebdd6296fa6b8d895f767bd544",
+      "path": "statsmodels/stats/weightstats.py",
+      "title": "statsmodels 0.14.4 · ttest_ind",
+      "sha256": "0e5002e9349cc19642068cd53fe76acdb9c3576ccb9a9db214a93c54ad04279c"
+    },
+    "sk-forest": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/ensemble/_forest.py",
+      "title": "scikit-learn 1.5.2 · 随机森林特征重要性",
+      "sha256": "ba481baf173ba1fd45d3664390ef6abb989f4a91fecb4106536c631d1e77b187"
+    },
+    "sk-permutation": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/modules/permutation_importance.rst",
+      "title": "scikit-learn 1.5.2 · Permutation feature importance",
+      "sha256": "ff1cd2615caa774706cea0b48185211299c99b935261f7d422a835d098bfb447"
+    },
+    "sp-spline": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/interpolate/_cubic.py",
+      "title": "scipy 1.14.1 · CubicSpline",
+      "sha256": "59db96a38d059b5dccd6053f3d8bbe80b335460da61db873fbb1b0363f22b2ee"
+    },
+    "sp-interpolate": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/interpolate/_interpolate.py",
+      "title": "scipy 1.14.1 · interp1d",
+      "sha256": "cc7b55980a73fe50a8278142473ae917ff2e58c958e466e7de42d8e2903f34fa"
+    },
+    "sk-svm-guide": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/modules/svm.rst",
+      "title": "scikit-learn 1.5.2 · Support Vector Machines",
+      "sha256": "539ba223e02e4ade036c5543d3c6063d9c6f697d918c9232da337f0760e23adc"
+    },
+    "sk-pitfalls": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/common_pitfalls.rst",
+      "title": "scikit-learn 1.5.2 · Common pitfalls",
+      "sha256": "2538f0d45842f3562893dd0a10d56fab2b915b8847add524c634a3e5406f396f"
+    },
+    "sk-timesplit": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/model_selection/_split.py",
+      "title": "scikit-learn 1.5.2 · TimeSeriesSplit",
+      "sha256": "e3215fcbb8bd6368397658d208446f591bf9e2ffd44e2d98e447c96d4fb97189"
+    },
+    "sk-cv-guide": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/modules/cross_validation.rst",
+      "title": "scikit-learn 1.5.2 · Cross-validation",
+      "sha256": "b911cb9ca3fecfb2e52872e355b69b7612be17f97c7e81f08d28990f93fc3c1a"
+    },
+    "sm-stattools": {
+      "repo": "statsmodels/statsmodels",
+      "revision": "054a626210d919ebdd6296fa6b8d895f767bd544",
+      "path": "statsmodels/tsa/stattools.py",
+      "title": "statsmodels 0.14.4 · ADF、KPSS",
+      "sha256": "e6a9fa11f763ebf1792100f39b7fc99a58bb8e9964d233152f956c844e3859bd"
+    },
+    "sk-impute": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/impute/_base.py",
+      "title": "scikit-learn 1.5.2 · SimpleImputer",
+      "sha256": "750bac07e8a1c8e7104715e1767837f7e8dfddd5d8cd244044556b507658d7be"
+    },
+    "sk-impute-guide": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/modules/impute.rst",
+      "title": "scikit-learn 1.5.2 · Imputation of missing values",
+      "sha256": "9ea6ce7ec79122cee01762752ec72fdfa4c017c4c8af08c672d055d84b622d51"
+    },
+    "sk-logit-guide": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "doc/modules/linear_model.rst",
+      "title": "scikit-learn 1.5.2 · Logistic regression",
+      "sha256": "59df5f90b6b74ac3195a9f31df8f15b21ee94c47570966ce836ff33ced354933"
+    },
+    "sm-logit": {
+      "repo": "statsmodels/statsmodels",
+      "revision": "054a626210d919ebdd6296fa6b8d895f767bd544",
+      "path": "statsmodels/discrete/discrete_model.py",
+      "title": "statsmodels 0.14.4 · Logit",
+      "sha256": "5d280fa58fb31ba6ac32925b755200043bc5d7bf886f63ce16982853c0256ab7"
+    },
+    "sk-mlp": {
+      "repo": "scikit-learn/scikit-learn",
+      "revision": "156ef141f3b270edb06c8ae9af37c55253c0aabe",
+      "path": "sklearn/neural_network/_multilayer_perceptron.py",
+      "title": "scikit-learn 1.5.2 · MLPRegressor",
+      "sha256": "6c0e7d497f1ea9c69833305a7edc34d72d436377f38daccdc4c2a9dfc9c35b4a"
+    },
+    "keras-early": {
+      "repo": "keras-team/keras",
+      "revision": "4ca4345afa17543e2979f2bcef9e6847f4402123",
+      "path": "keras/src/callbacks/early_stopping.py",
+      "title": "Keras 3.7.0 · EarlyStopping",
+      "sha256": "b489310901ac7eced512fe8c4d38877b52fc763db5fc0b76583805f9ca74cb47"
+    },
+    "keras-lstm": {
+      "repo": "keras-team/keras",
+      "revision": "4ca4345afa17543e2979f2bcef9e6847f4402123",
+      "path": "keras/src/layers/rnn/lstm.py",
+      "title": "Keras 3.7.0 · LSTM",
+      "sha256": "d0cac2c1d1842182fe6074914bb532021ed4f66f5bf9c5b13f22708e8ed33e99"
+    },
+    "torch-rnn": {
+      "repo": "pytorch/pytorch",
+      "revision": "a8d6afb511a69687bbb2b7e88a3cf67917e1697e",
+      "path": "torch/nn/modules/rnn.py",
+      "title": "PyTorch 2.5.1 · LSTM",
+      "sha256": "7a9330a13cfdb951a92c980d529efffbe79a440b2a8cbcaa3158bc02622dbca5"
+    },
+    "xgb-tree": {
+      "repo": "dmlc/xgboost",
+      "revision": "600be4dbb54ec5cda4cb61a2bb8fc4bce6f3fc58",
+      "path": "doc/tutorials/model.rst",
+      "title": "XGBoost 2.1.3 · Introduction to Boosted Trees",
+      "sha256": "8741eac863a18ac3496589aa8323b6051b3508fd4fa9385813d1dfbf73efbddd"
+    },
+    "xgb-param": {
+      "repo": "dmlc/xgboost",
+      "revision": "600be4dbb54ec5cda4cb61a2bb8fc4bce6f3fc58",
+      "path": "doc/parameter.rst",
+      "title": "XGBoost 2.1.3 · Tree Booster Parameters",
+      "sha256": "32430db847e88487840d15c93d9ab1667eb6418dcb64b671a7c3b3c76a41bf24"
+    },
+    "prophet-py": {
+      "repo": "facebook/prophet",
+      "revision": "82180bbc8e0831e511de62c371f9d13e54b36e51",
+      "path": "python/prophet/forecaster.py",
+      "title": "Prophet 1.1.6 · Prophet.setup_dataframe",
+      "sha256": "3e61bb018fff66b9318e9c5138ac3d25690523921fb683b5df41a893cc515aa6"
+    },
+    "prophet-growth": {
+      "repo": "facebook/prophet",
+      "revision": "82180bbc8e0831e511de62c371f9d13e54b36e51",
+      "path": "docs/_docs/saturating_forecasts.md",
+      "title": "Prophet 1.1.6 · Saturating Forecasts",
+      "sha256": "ca72b2c05bcbabb97f6de34777ce17cf7259ec71a15633e1260db621ab7f7352"
+    },
+    "nx-betweenness": {
+      "repo": "networkx/networkx",
+      "revision": "2acf1590f82757c01a57b81b8c5dfb79e60aa416",
+      "path": "networkx/algorithms/centrality/betweenness.py",
+      "title": "NetworkX 3.4.2 · betweenness_centrality",
+      "sha256": "f645e5311f53d481c3279e71d9f48c7e3b8b072e34d8044425f40a516d4b7c5a"
+    },
+    "nx-eigenvector": {
+      "repo": "networkx/networkx",
+      "revision": "2acf1590f82757c01a57b81b8c5dfb79e60aa416",
+      "path": "networkx/algorithms/centrality/eigenvector.py",
+      "title": "NetworkX 3.4.2 · eigenvector_centrality",
+      "sha256": "2c0c55a9a4f72e6b90c36d3ffedd4aae02ca3c5d42cfe3e44da892ae03c2d455"
+    },
+    "or-routing": {
+      "repo": "google/or-tools",
+      "revision": "ed94162b910fa58896db99191378d3b71a5313af",
+      "path": "ortools/constraint_solver/routing.h",
+      "title": "OR-Tools 9.11 · RoutingModel",
+      "sha256": "48199275816c9e78c2f54a7994f14b1d049a201e7c6de07f6d27ee6d3f7063d6"
+    },
+    "or-drop": {
+      "repo": "google/or-tools",
+      "revision": "ed94162b910fa58896db99191378d3b71a5313af",
+      "path": "ortools/constraint_solver/samples/vrp_drop_nodes.py",
+      "title": "OR-Tools 9.11 · VRP dropping nodes",
+      "sha256": "5458a7286a034278a9f382f48a72b9acf8fc8d15ce4e9940dbb6b09271d87bce"
+    },
+    "sal-sobol-sample": {
+      "repo": "SALib/SALib",
+      "revision": "6fb0a9c144692be5993e50dc99575eab44c192be",
+      "path": "src/SALib/sample/sobol.py",
+      "title": "SALib 1.5.1 · Saltelli extension of Sobol' sequence",
+      "sha256": "7600919e3875162d8a59a29965683daa86e1fb8f1c0c56874757dd95ffe98d9a"
+    },
+    "sal-sobol-analyze": {
+      "repo": "SALib/SALib",
+      "revision": "6fb0a9c144692be5993e50dc99575eab44c192be",
+      "path": "src/SALib/analyze/sobol.py",
+      "title": "SALib 1.5.1 · Sobol' sensitivity analysis",
+      "sha256": "32b5c6b0ce24a887bb1a252e50297bdbc71b3328ca9e3e5a4640320a3d1cf97e"
+    },
+    "sal-latin": {
+      "repo": "SALib/SALib",
+      "revision": "6fb0a9c144692be5993e50dc99575eab44c192be",
+      "path": "src/SALib/sample/latin.py",
+      "title": "SALib 1.5.1 · Latin hypercube sampling",
+      "sha256": "8abf4b1c7b4dd875cc06df62d9108b2944559567dc47e77a28d72bb23508cb88"
+    },
+    "sp-qmc": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/stats/_qmc.py",
+      "title": "scipy 1.14.1 · LatinHypercube",
+      "sha256": "101bb8eb03fae2d3c6bb4bd93fd99382d92bc45226dd52803bf12355ef42dc1f"
+    },
+    "qe-markov": {
+      "repo": "QuantEcon/QuantEcon.py",
+      "revision": "85c06b57f324936c76f68dcb4b5a14ac55b2f468",
+      "path": "quantecon/markov/core.py",
+      "title": "QuantEcon.py 0.7.2 · MarkovChain",
+      "sha256": "36eac8e326efcf8346f5b65fb2749c780490b66e5a83a4a688425886e4054d42"
+    },
+    "qe-markov-tests": {
+      "repo": "QuantEcon/QuantEcon.py",
+      "revision": "85c06b57f324936c76f68dcb4b5a14ac55b2f468",
+      "path": "quantecon/markov/tests/test_core.py",
+      "title": "QuantEcon.py 0.7.2 · MarkovChain tests",
+      "sha256": "666a470ecda52aaeceecdedf2b091c3a1541097c975f74d32cc350d8378f199e"
+    },
+    "sp-ivp": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/integrate/_ivp/ivp.py",
+      "title": "scipy 1.14.1 · solve_ivp",
+      "sha256": "0b98d0bd58297f4701a3f9216953bf6c4f4c87c57ec8e69dbffc7373c1572ac4"
+    },
+    "qe-ddp": {
+      "repo": "QuantEcon/QuantEcon.py",
+      "revision": "85c06b57f324936c76f68dcb4b5a14ac55b2f468",
+      "path": "quantecon/markov/ddp.py",
+      "title": "QuantEcon.py 0.7.2 · DiscreteDP 与 backward_induction",
+      "sha256": "e5a6188a8af19e9d353cb01c890c7ea05cf9a3c535015f001eb1c946df14f127"
+    },
+    "deap-fitness": {
+      "repo": "DEAP/deap",
+      "revision": "e4f816a7dfbad0de058bb381b71c3c3818e98a53",
+      "path": "deap/base.py",
+      "title": "DEAP 1.4.1 · Fitness",
+      "sha256": "7d284752f35656b60ed7cf4f7e25df1ee1ac6ed5a8fd883bcfb649c220bbb20d"
+    },
+    "moo-dominance": {
+      "repo": "anyoptimization/pymoo",
+      "revision": "02ce5bf205729432885cf7414aa29cf7284963b9",
+      "path": "pymoo/util/dominator.py",
+      "title": "pymoo 0.6.1.3 · Dominator",
+      "sha256": "4584405c17d153ff21beeeaf776d27c0d1d8a5a604661ab4ad1a39d7c255ee6d"
+    },
+    "deap-selection": {
+      "repo": "DEAP/deap",
+      "revision": "e4f816a7dfbad0de058bb381b71c3c3818e98a53",
+      "path": "deap/tools/selection.py",
+      "title": "DEAP 1.4.1 · selection operators",
+      "sha256": "18fbb468f438dfb9c8eb2a161a48a869b80bdde52c173628d3330bc0e11e05a4"
+    },
+    "sa-anneal": {
+      "repo": "perrygeo/simanneal",
+      "revision": "aa69b2e788d5033a56aac87388b84ccfbe1697f3",
+      "path": "simanneal/anneal.py",
+      "title": "simanneal 0.5.0 · Annealer",
+      "sha256": "122dd7e46b01bf9db1163bb40664dff91d0440bfd6aec2b941608b2b1f822063"
+    },
+    "sp-dual-annealing": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/optimize/_dual_annealing.py",
+      "title": "SciPy 1.14.1 · dual_annealing",
+      "sha256": "525c355bade3a82e590a4df1b45523631b68354c961311dfb0677a7c8c72118a"
+    },
+    "skc-weights": {
+      "repo": "quatrope/scikit-criteria",
+      "revision": "35f17eeeafd80d666aac740be7c4eba9b14359b8",
+      "path": "skcriteria/preprocessing/weighters.py",
+      "title": "scikit-criteria 0.9 · EntropyWeighter / CRITIC",
+      "sha256": "58b4ccecc6bb5e4753075038f4eb80a82406e60f424fd60ee6c05a7edec2b22b"
+    },
+    "sp-entropy": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/stats/_entropy.py",
+      "title": "SciPy 1.14.1 · stats.entropy",
+      "sha256": "03a74050346ca9c0c2fa3523fd4a61af534f4392f630a617ac347cc794f0b2f7"
+    },
+    "sp-entr": {
+      "repo": "scipy/scipy",
+      "revision": "92d2a8592782ee19a1161d0bf3fc2241ba78bb63",
+      "path": "scipy/special/_convex_analysis.pxd",
+      "title": "SciPy 1.14.1 · entr",
+      "sha256": "f9b528d2d4ad38e5591c8ec904e4a7e672429d6fcfd7ae0069288e6a448db83f"
+    },
+    "pym-weights": {
+      "repo": "kotbaton/pymcdm",
+      "revision": "906b182b8731a5aae4ab6bf0c45c4f12562a8876",
+      "path": "pymcdm/weights/weights.py",
+      "title": "PyMCDM 1.3.1 · entropy_weights / critic_weights",
+      "sha256": "fa439751d18ba690727218ff7d8622137c602f9d76480515427acd1409a819c4"
+    },
+    "skc-topsis": {
+      "repo": "quatrope/scikit-criteria",
+      "revision": "35f17eeeafd80d666aac740be7c4eba9b14359b8",
+      "path": "skcriteria/agg/topsis.py",
+      "title": "scikit-criteria 0.9 · TOPSIS",
+      "sha256": "65699afe656efb7b4cfffe491eded29729d964c611759282a14e7859f20e2da6"
+    },
+    "pym-topsis": {
+      "repo": "kotbaton/pymcdm",
+      "revision": "906b182b8731a5aae4ab6bf0c45c4f12562a8876",
+      "path": "pymcdm/methods/topsis.py",
+      "title": "PyMCDM 1.3.1 · TOPSIS",
+      "sha256": "7521060a7fb3ddae6e926e3505fe70515681cc93aa1b2188a03898f6622beee9"
+    },
+    "pym-subjective-guide": {
+      "repo": "kotbaton/pymcdm",
+      "revision": "906b182b8731a5aae4ab6bf0c45c4f12562a8876",
+      "path": "docs/modules/subjective_weights.rst",
+      "title": "PyMCDM 1.3.1 · subjective weights",
+      "sha256": "02f811a36e4e92d9a0fb3ee9e4314c0a4667161a490ce7e0f0d495c37eab066f"
+    },
+    "pym-ahp": {
+      "repo": "kotbaton/pymcdm",
+      "revision": "906b182b8731a5aae4ab6bf0c45c4f12562a8876",
+      "path": "pymcdm/weights/subjective/ahp.py",
+      "title": "PyMCDM 1.3.1 · AHP",
+      "sha256": "b13fd4b49e518f703c99193cacafd2a4a7cb9294c399c19174e9f37fe138a82a"
+    },
+    "ciw-practice": {
+      "repo": "CiwPython/Ciw",
+      "revision": "9a2c02cf64d6f75fce8cece18beafdaa42679306",
+      "path": "docs/Background/simulationpractice.rst",
+      "title": "Ciw 3.2.2 · Simulation Practice",
+      "sha256": "ae8cf4e9524cd96bd619cdd231d53cee7c0a18cad2afc56a0b36dc382928c828"
+    },
+    "ciw-tutorial": {
+      "repo": "CiwPython/Ciw",
+      "revision": "9a2c02cf64d6f75fce8cece18beafdaa42679306",
+      "path": "docs/Tutorial/GettingStarted/part_4.rst",
+      "title": "Ciw 3.2.2 · Simulation tutorial",
+      "sha256": "254083eca6225a4ca05b2f253b45ecf5228b986bf77ea83372d8c688bc7ac1fc"
+    },
+    "mesa-life-model": {
+      "repo": "projectmesa/mesa",
+      "revision": "393f6a0a173886333faa922c595c9d96d8ae822d",
+      "path": "mesa/examples/basic/conways_game_of_life/model.py",
+      "title": "Mesa 3.1.1 · Conway model",
+      "sha256": "f0bf3c9bc17f61abb059e0de7fa500da6c90a00c02d01e6c1f98ec7f22e7faef"
+    },
+    "mesa-life-cells": {
+      "repo": "projectmesa/mesa",
+      "revision": "393f6a0a173886333faa922c595c9d96d8ae822d",
+      "path": "mesa/examples/basic/conways_game_of_life/agents.py",
+      "title": "Mesa 3.1.1 · Conway cell",
+      "sha256": "1139fcec657c8adf69d279529fa7f5aaee420c49aaa2492be91abb296693fb95"
+    },
+    "mesa-activation": {
+      "repo": "projectmesa/mesa",
+      "revision": "393f6a0a173886333faa922c595c9d96d8ae822d",
+      "path": "docs/migration_guide.md",
+      "title": "Mesa 3.1.1 · Agent activation",
+      "sha256": "bd687e1f7398e6fb89fc82038550670daab3ad93a8d784f018b03882b96f0ef0"
+    },
+    "mesa-agents": {
+      "repo": "projectmesa/mesa",
+      "revision": "393f6a0a173886333faa922c595c9d96d8ae822d",
+      "path": "mesa/agent.py",
+      "title": "Mesa 3.1.1 · AgentSet",
+      "sha256": "e025cc38503d2a1bd3ca9695fce1d91aac4e478195c325f8c7c0ceb5010d5100"
+    },
+    "fipy-diffusion": {
+      "repo": "usnistgov/fipy",
+      "revision": "3c7c8c1921b415a7d5a45f7a9b5a7c191514aa10",
+      "path": "examples/diffusion/mesh1D.py",
+      "title": "FiPy 3.4.5 · One-dimensional diffusion",
+      "sha256": "d078e287cea72cad7c6c1a55a48adbdd93ca02556eb010475047067dffcbe4b6"
+    },
+    "pso-global": {
+      "repo": "ljvmiranda921/pyswarms",
+      "revision": "3277a3d7e849972a3195687ee89e6d83bd99592f",
+      "path": "pyswarms/single/global_best.py",
+      "title": "PySwarms 1.3.0 · global-best optimizer",
+      "sha256": "6c16ed3318098a4406cc43e23f583a5e4891bccd87a4f6f2ad54c1670b7b5883"
+    },
+    "pso-local": {
+      "repo": "ljvmiranda921/pyswarms",
+      "revision": "3277a3d7e849972a3195687ee89e6d83bd99592f",
+      "path": "pyswarms/single/local_best.py",
+      "title": "PySwarms 1.3.0 · local-best optimizer",
+      "sha256": "25c5305f5f498c4b061e6b92fdf6b52e27e2d928beacf3e79179d5749910a751"
+    },
+    "grey-relation": {
+      "repo": "Kalvar/python-GreyTheory",
+      "revision": "6f0e4649b0c27d2f4853217fdc8d731e589ee107",
+      "path": "greytheory/analysis/gra.py",
+      "title": "GreyTheory 2.0.0 · grey relational grades",
+      "sha256": "8945591ac3af42a1aa355cdeba45f02187aec480233b48aa3e9a675568129c46"
+    },
+    "grey2-incidence": {
+      "repo": "Timecollector/Grey_Model",
+      "revision": "0e3c07d26a73ba29c339a99b229e75a7848a9259",
+      "path": "GreyIncidence/Greyinc.py",
+      "title": "Grey_Model · grey incidence coefficients",
+      "sha256": "ae0a0cd087861607b4453b4a6e6ded86d275c59b37e7d0f2c198f2c21f9e21e9"
+    },
+    "fuzzy-composition": {
+      "repo": "scikit-fuzzy/scikit-fuzzy",
+      "revision": "35370fc0ae7eab0f7ff57700644cf864adc64cdb",
+      "path": "skfuzzy/fuzzymath/fuzzy_ops.py",
+      "title": "scikit-fuzzy 0.5.0 · fuzzy relation compositions",
+      "sha256": "6310af7a13aec98ed9cbb83fd1abc6a1c3d73e6a560c51c0b2b8931a05f93a7f"
+    },
+    "fuzzy-composition-tests": {
+      "repo": "scikit-fuzzy/scikit-fuzzy",
+      "revision": "35370fc0ae7eab0f7ff57700644cf864adc64cdb",
+      "path": "skfuzzy/fuzzymath/tests/test_fuzzy_ops.py",
+      "title": "scikit-fuzzy 0.5.0 · composition examples",
+      "sha256": "41504d4dc6dafd264c2b7f679d7fd500b6c4b5fd02f74d52ca665c4dcdd028f3"
+    },
+    "pop-accounting": {
+      "repo": "epiverse-trace/epidemics",
+      "revision": "3813d22cb94c42b65efe1751912cee75ea08ece0",
+      "path": "R/population.R",
+      "title": "Epiverse epidemics 0.4.0 · population accounting",
+      "sha256": "d54ea23b035eef1eb3494eb6c516e17993f20bfe8e9cd655cd9addd4cec5c373"
+    },
+    "pop-accounting-tests": {
+      "repo": "epiverse-trace/epidemics",
+      "revision": "3813d22cb94c42b65efe1751912cee75ea08ece0",
+      "path": "tests/testthat/test-input_checking_population.R",
+      "title": "Epiverse epidemics 0.4.0 · population input checks",
+      "sha256": "196070c3860ee514f99584bcfe3b9930707fd300506d302a7a16995200a02fe8"
+    },
+    "growth-vignette": {
+      "repo": "sprouffske/growthcurver",
+      "revision": "ae969abe0e3d0a6b67052a5fa085f9a638d5e9a1",
+      "path": "vignettes/Growthcurver-vignette.Rmd",
+      "title": "Growthcurver 0.3.1 · logistic model interpretation",
+      "sha256": "20653f7fa204278430c703c32c61c99ca0e5cb525e4767ef0d27f0f9ca030542"
+    },
+    "growth-inflection": {
+      "repo": "sprouffske/growthcurver",
+      "revision": "ae969abe0e3d0a6b67052a5fa085f9a638d5e9a1",
+      "path": "R/helpers.R",
+      "title": "Growthcurver 0.3.1 · logistic curve helpers",
+      "sha256": "77f4d0bda1ee0f9ba07efa03716ab1c450136689ea62d8fb06fa06caae0a6109"
+    },
+    "ciw-kendall-capacity": {
+      "repo": "CiwPython/Ciw",
+      "revision": "9a2c02cf64d6f75fce8cece18beafdaa42679306",
+      "path": "docs/Background/kendall.rst",
+      "title": "Ciw 3.2.2 · Kendall notation and capacity",
+      "sha256": "ddf83f936db81ebdff1ead118be228682d52e3f8b6fb6aa8d9b292c7ca18e486"
+    },
+    "erlang-guidance": {
+      "repo": "rodrigo-arenas/pyworkforce",
+      "revision": "c1faec7cd3c2e9e515d078b837842ba7938abe92",
+      "path": "docs/tutorials/erlangc.rst",
+      "title": "PyWorkforce 0.5.1 · Erlang C requirements",
+      "sha256": "2839130ac8fffb2b05f8713dea560575f32bd15e36fa65b143fe3e4d969f4289"
+    },
+    "erlang-calculator": {
+      "repo": "rodrigo-arenas/pyworkforce",
+      "revision": "c1faec7cd3c2e9e515d078b837842ba7938abe92",
+      "path": "pyworkforce/queuing/erlang.py",
+      "title": "PyWorkforce 0.5.1 · Erlang C traffic intensity",
+      "sha256": "cd52eb037ce94ae8fa6d07576fb910700bc843ed645ccc42ec8be8e55f6b121f"
+    },
+    "erlang-tests": {
+      "repo": "rodrigo-arenas/pyworkforce",
+      "revision": "c1faec7cd3c2e9e515d078b837842ba7938abe92",
+      "path": "pyworkforce/queuing/tests/test_erlang.py",
+      "title": "PyWorkforce 0.5.1 · Erlang C staffing bounds",
+      "sha256": "2a08f975b1ad1f624c59bd84e6fbd9055e4014d536dab137d656cbd958a53a13"
+    },
+    "pysd-euler": {
+      "repo": "SDXorg/pysd",
+      "revision": "ca3e4501d24bd2a50d87bed91dc57426f6e553ff",
+      "path": "pysd/py_backend/model.py",
+      "title": "PySD 3.13.3 · Euler integration step",
+      "sha256": "3841f991f8b7dc62906746e045953f43ed630678c9bb7beee87971307043a597"
+    },
+    "pysd-euler-tests": {
+      "repo": "SDXorg/pysd",
+      "revision": "ca3e4501d24bd2a50d87bed91dc57426f6e553ff",
+      "path": "tests/pytest_integration/pytest_integration_euler.py",
+      "title": "PySD 3.13.3 · Euler integration cases",
+      "sha256": "d8d46f4322e85bf8980cfff67223e7a455cd6afdefcbdcda1fc71b64c08d828f"
+    },
+    "grey-ago-generation": {
+      "repo": "Kalvar/python-GreyTheory",
+      "revision": "6f0e4649b0c27d2f4853217fdc8d731e589ee107",
+      "path": "greytheory/packages/libs/grey_lib.py",
+      "title": "GreyTheory 2.0.0 · first-order accumulation and background sequence",
+      "sha256": "dffedbd958f526a1d87aaaf062789767a282daa9f755c07635b75fd909b50496"
+    },
+    "grey2-gm11": {
+      "repo": "Timecollector/Grey_Model",
+      "revision": "0e3c07d26a73ba29c339a99b229e75a7848a9259",
+      "path": "GreyForecasting/gm11.py",
+      "title": "Grey_Model · grey forecast implementation",
+      "sha256": "cce3209377320587fb26aa67e7d4f78d19d84b7c4e000035e6a3b4b22e6f2403"
     }
   },
   "reviews": [
@@ -271,6 +845,2032 @@
           "scope": "Dijkstra 的负权边正确性保证",
           "value": "无保证",
           "finding": "NetworkX 提醒有负边权时该算法没有正确性保证。"
+        }
+      ]
+    },
+    {
+      "id": "dbscan-noise-label",
+      "method": "dbscan",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "2293f594fed58a9ffa758aa666d46b848ba5497ad3e8a970fecbd7e8a1a4b1a8"
+        },
+        {
+          "field": "metrics",
+          "sha256": "9d944b902e90bd171004ac3f942c8864f3af0de37aac91133728352fc3fb5997"
+        }
+      ],
+      "question": "拟合后统计各簇大小时，哪个标签需要单独计为噪声？",
+      "observations": [
+        {
+          "source_id": "sk-dbscan",
+          "lines": [
+            262,
+            264
+          ],
+          "sha256": "0110853fccfd6b9e890af4d29324fc5155e9a0d2270486ed4dc365959c38ea30",
+          "scope": "scikit-learn DBSCAN.labels_",
+          "value": "-1",
+          "finding": "从 labels_ 中取出 -1 单独统计噪声。"
+        },
+        {
+          "source_id": "db-dbscan",
+          "lines": [
+            130,
+            135
+          ],
+          "sha256": "83ef04563b70db1c1778dca72fb8b24edf1d1dae4f90b7a2b21b67af3688cb22",
+          "scope": "R dbscan::dbscan 返回的 cluster",
+          "value": "0",
+          "finding": "cluster 向量用 0 标记噪声，计算簇大小前应按此值筛选。"
+        }
+      ]
+    },
+    {
+      "id": "dbscan-core-count",
+      "method": "dbscan",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "43dacc011ec7bbf2203868fc06e3ea80bafe2840583971ff0d4240b134841273"
+        },
+        {
+          "field": "formula",
+          "sha256": "ca2b74d67b5691e5f1d80028d7c9cabdcc482a4aea0c163b20d63186190c9c09"
+        }
+      ],
+      "question": "未使用样本权重时，核心点的最小邻域样本数是否包含该点本身？",
+      "observations": [
+        {
+          "source_id": "sk-dbscan",
+          "lines": [
+            208,
+            210
+          ],
+          "sha256": "db42aa873aae5e04801e4da3eb0c1efdc74367a5cedaaa28b64ea56621977ded",
+          "scope": "scikit-learn DBSCAN，未传 sample_weight",
+          "value": "包含自身",
+          "finding": "计算 min_samples 时，候选核心点本身贡献一个样本。"
+        },
+        {
+          "source_id": "db-dbscan",
+          "lines": [
+            119,
+            120
+          ],
+          "sha256": "869a0450a8b9f07782d89e99cd56c0201c87f8879c3975edd9d1ade0e76b4dfb",
+          "scope": "R dbscan::dbscan，未传样本权重",
+          "value": "包含自身",
+          "finding": "minPts 统计 ε 邻域内的点，包含候选核心点。"
+        }
+      ]
+    },
+    {
+      "id": "regularization-loss-scaling",
+      "method": "regularized-regression",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "d87985563f43023a7975c81f843953aa42b81e724cea06e30bfe99ba806ec057"
+        },
+        {
+          "field": "workflow",
+          "sha256": "c961b6a6cbd0256b1c1154ebecf0d832d5649db10085a496e95d72d418fd33c1"
+        }
+      ],
+      "question": "对单个响应做无权重拟合时，Ridge 和 Lasso 的目标函数给残差平方和乘了什么系数？",
+      "observations": [
+        {
+          "source_id": "sk-ridge",
+          "lines": [
+            1016,
+            1021
+          ],
+          "sha256": "949a29b6d48ddbd126ce300654aa066c14428638564c45b2237715911f339875",
+          "scope": "scikit-learn Ridge",
+          "value": "1",
+          "finding": "Ridge 将残差平方和与 alpha 乘以系数平方和相加。"
+        },
+        {
+          "source_id": "sk-lasso",
+          "lines": [
+            1154,
+            1159
+          ],
+          "sha256": "2af3d8f8bc58f265777a3cd8c986b846e178d6204f897f6de9199273f64f7871",
+          "scope": "scikit-learn Lasso",
+          "value": "1/(2n)",
+          "finding": "Lasso 先将残差平方和除以两倍样本数 n。换算成卡片的未归一化公式时，L1 惩罚系数等于 2n × alpha。"
+        }
+      ]
+    },
+    {
+      "id": "lp-default-variable-domain",
+      "method": "linear-programming",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "96416a29ce1422546a48c76fd48bc228fdba20b549f12b31cfb0d053392fa890"
+        },
+        {
+          "field": "formula",
+          "sha256": "e06c63144f2d4bb1740c971057059493a4b6b45b52098a7471da2bdbcaaabd0f"
+        }
+      ],
+      "question": "不传变量上下界，也没有额外约束时，连续实变量能否取负值？",
+      "observations": [
+        {
+          "source_id": "sp-linprog",
+          "lines": [
+            226,
+            229
+          ],
+          "sha256": "f0f3cd40481cf50ef40497a945d2408ecc7807c99f482d958806146d174faf7c",
+          "scope": "SciPy linprog 默认 bounds",
+          "value": "不能取负值",
+          "finding": "每个变量默认下界为 0。要容许整个实数轴，可为该变量提供 (None, None)。"
+        },
+        {
+          "source_id": "cv-domains",
+          "lines": [
+            99,
+            106
+          ],
+          "sha256": "19ea4ace46a1ef8b2b7cb460b7b34bd55e1dd62e040826b8b0457c4c2cbf3889",
+          "scope": "CVXPY 默认实标量变量",
+          "value": "可以取负值",
+          "finding": "变量构造器的非负属性默认为关，bounds 默认为 None；业务要求非负时需要声明非负属性或添加约束。"
+        }
+      ]
+    },
+    {
+      "id": "milp-default-integrality",
+      "method": "mixed-integer-programming",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "b330611f3f6172a5ecdc3cbccbd7d2461cf11c7313a57c34ab3ddcca7445dcd3"
+        }
+      ],
+      "question": "只声明普通实变量而不指定整数属性时，会自动得到整数约束吗？",
+      "observations": [
+        {
+          "source_id": "sp-milp",
+          "lines": [
+            193,
+            208
+          ],
+          "sha256": "281f42ed8fbdd15c907d0299354aa1e3eb4f0bcc9f2347b0b9b24a7b1462d948",
+          "scope": "SciPy milp，省略 integrality",
+          "value": "默认连续",
+          "finding": "milp 默认将所有变量作为连续变量；要让指定分量取整数，对应 integrality 项可设为 1。"
+        },
+        {
+          "source_id": "cv-domains",
+          "lines": [
+            99,
+            106
+          ],
+          "sha256": "19ea4ace46a1ef8b2b7cb460b7b34bd55e1dd62e040826b8b0457c4c2cbf3889",
+          "scope": "CVXPY Variable，省略 integer 和 boolean",
+          "value": "默认连续",
+          "finding": "布尔与整数属性默认都关闭；需要整数或二元决策时应显式声明。"
+        }
+      ]
+    },
+    {
+      "id": "maxflow-mincut-value",
+      "method": "maximum-flow",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "0574eb1fed2efc9fc1a6dc958635fe236427667a54b69edd4cf1b4bec149e74f"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "7125f3e25ae2dbb0cf943926303a24e5e81cbd2e3cbd8ba8c5d7ee29f382245d"
+        }
+      ],
+      "question": "在具有有限非负整数容量的有向网络中，如何用同一对源汇的最小割核对最大流值？",
+      "observations": [
+        {
+          "source_id": "sp-maxflow",
+          "lines": [
+            81,
+            90
+          ],
+          "sha256": "07f85f7525cc0a5093c44e08af77c80c7e5fe8098283aa6d7d1c6e1810141cd9",
+          "scope": "有向容量网络，同一源汇",
+          "value": "最大流值等于最小割容量",
+          "finding": "SciPy 的说明给出流量守恒条件，并用最小割中各边的容量之和表述最大流值。"
+        },
+        {
+          "source_id": "nx-maxflow",
+          "lines": [
+            308,
+            312
+          ],
+          "sha256": "4f63763b60cbcc084a3c8a5ad0bf6fbaa40be304e65f7bbf474e9a1dd03eda8f",
+          "scope": "有向容量网络，同一源汇",
+          "value": "最大流值等于最小割容量",
+          "finding": "NetworkX 的 minimum_cut 根据最大流最小割定理求割值和节点划分。"
+        }
+      ]
+    },
+    {
+      "id": "welch-unequal-variances",
+      "method": "hypothesis-testing",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "9b2d20ff77da2e895d14ff99beac3914f3bd2e079a45590876820e1a43171589"
+        },
+        {
+          "field": "workflow",
+          "sha256": "3d46ae6b316f30028d19c29595994af91e309e8d83cef93836d5373fc82d41fc"
+        }
+      ],
+      "question": "两独立样本均值检验中，不假定两总体方差相等时可选哪种 t 检验？",
+      "observations": [
+        {
+          "source_id": "sp-stats",
+          "lines": [
+            6726,
+            6730
+          ],
+          "sha256": "8e22c0e4fa469c54c9fadbae605f0e74909654ce3ab6cb43e454b9320efc565d",
+          "scope": "独立样本、总体方差可不同",
+          "value": "Welch t 检验",
+          "finding": "SciPy 的 ttest_ind 默认假定方差相等；显式设置 equal_var=False 切换到 Welch 检验。"
+        },
+        {
+          "source_id": "sm-ttest",
+          "lines": [
+            1315,
+            1318
+          ],
+          "sha256": "d35e1eddfbdb41bde50d2cb05df469c126a04db5b51b09eeb3b030b115353301",
+          "scope": "独立样本、总体方差可不同",
+          "value": "Welch t 检验",
+          "finding": "statsmodels 的 ttest_ind 接受 usevar=\"unequal\"，按 Welch 方法并近似计算自由度。"
+        }
+      ]
+    },
+    {
+      "id": "correlation-linear-monotone",
+      "method": "correlation-diagnosis",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "cb1a1200919544bdf6ebd3cb47477e582575697b25868a5cdfd39f65a9507231"
+        },
+        {
+          "field": "robustness",
+          "sha256": "0a88dbad516fbeb816a65adb6670cd11f5cc37ef203ddbc6ced3e0fe3a94ae67"
+        }
+      ],
+      "question": "Pearson 与 Spearman 系数各自度量两变量的哪类关联？",
+      "observations": [
+        {
+          "source_id": "sp-stats",
+          "lines": [
+            4543,
+            4548
+          ],
+          "sha256": "5e15a009ac439d62665f838a888f18aac3ccefd8b2ed3551fb7ee1ae1eb3104d",
+          "scope": "SciPy pearsonr",
+          "value": "线性关联",
+          "finding": "Pearson 衡量变量的线性关系；系数为 ±1 对应完全线性关系。"
+        },
+        {
+          "source_id": "sp-stats",
+          "lines": [
+            5241,
+            5247
+          ],
+          "sha256": "02abd591b9c580eb723c87e8b70704773c64b23d3ad8856d5dd7489d9731dc81",
+          "scope": "SciPy spearmanr",
+          "value": "单调关联",
+          "finding": "Spearman 采用秩衡量单调关联；并不要求两组变量呈直线关系。"
+        }
+      ]
+    },
+    {
+      "id": "forest-impurity-importance",
+      "method": "random-forest",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "0af4a0657c6d4660be18bb31c754a4b6625401093994e31b9daa09c667366628"
+        },
+        {
+          "field": "workflow",
+          "sha256": "efb83a7405b1b462ef5656ad5d9d68bfa9192101fd0d8e5f3a78892d84259deb"
+        }
+      ],
+      "question": "特征的不同取值数差异很大时，按树节点不纯度下降计算的重要性需要留意什么？",
+      "observations": [
+        {
+          "source_id": "sk-forest",
+          "lines": [
+            662,
+            664
+          ],
+          "sha256": "41969d69a28ff143390e8ec5bcd4830b345f7b41a811bd65691750d918bc4c38",
+          "scope": "按不纯度下降评价特征重要性",
+          "value": "高基数变量的重要性可能误导",
+          "finding": "森林的 feature_importances_ 对取值很多的特征可能产生误导，可改用置换重要性对照。"
+        },
+        {
+          "source_id": "sk-permutation",
+          "lines": [
+            184,
+            191
+          ],
+          "sha256": "0330d1f85c138286466359c0acf61cfaab7e899ccb83030fabe8dc871a531538",
+          "scope": "按不纯度下降评价特征重要性",
+          "value": "高基数变量的重要性可能误导",
+          "finding": "用户指南指出，不纯度指标会偏向取值较多的特征，置换重要性不具有这一特定偏差。"
+        }
+      ]
+    },
+    {
+      "id": "forest-classification-aggregation",
+      "method": "random-forest",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "873d772ae320234e6214d85ab9dd3a41441b7a99177f287b4d4659e2d10ec522"
+        }
+      ],
+      "question": "scikit-learn 的随机森林分类器如何把各树结果合成类别预测？",
+      "observations": [
+        {
+          "source_id": "sk-forest",
+          "lines": [
+            884,
+            891
+          ],
+          "sha256": "b4981b4c0d79a5b4b2f6e75b012adca539234b98a31757b5fa9fbdaf55dac2ef",
+          "scope": "scikit-learn ForestClassifier.predict",
+          "value": "选择平均类别概率最高者",
+          "finding": "分类器先平均各树给出的类别概率，再取平均概率最高的类别。这与直接统计各树硬预测标签的众数可能得到不同结果。"
+        }
+      ]
+    },
+    {
+      "id": "interpolation-outside-domain",
+      "method": "interpolation-fitting",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "69072e625a65e977f78c9e296b002db3c22cf18427bd1151ea9ed0faea6b97aa"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "9e446f6fefa27d31159acff46e96b11cdbe740406751cc2f9ba4e7bbc0e603fa"
+        }
+      ],
+      "question": "用默认参数在观测节点区间以外求值时，interp1d 和 CubicSpline 会怎样处理？",
+      "observations": [
+        {
+          "source_id": "sp-interpolate",
+          "lines": [
+            193,
+            197
+          ],
+          "sha256": "cf1c4ae69d3bfed48d28b6ac2d53f1a542fdb96635e9594a52b541ee4b001d27",
+          "scope": "SciPy interp1d，默认 bounds_error 和 fill_value",
+          "value": "抛出异常",
+          "finding": "interp1d 默认对越界点报错。显式设置 fill_value=\"extrapolate\" 才会启用其外推模式。"
+        },
+        {
+          "source_id": "sp-spline",
+          "lines": [
+            636,
+            640
+          ],
+          "sha256": "794cf7fef1f7217f9a1bc589d25137c7ddf8a2ef39ba823402b7d47655d8fbe2",
+          "scope": "SciPy CubicSpline，非周期边界且未指定 extrapolate",
+          "value": "按端部区间外推",
+          "finding": "在非周期边界下默认允许外推，使用首个或末个样条区间。"
+        },
+        {
+          "source_id": "sp-spline",
+          "lines": [
+            636,
+            640
+          ],
+          "sha256": "794cf7fef1f7217f9a1bc589d25137c7ddf8a2ef39ba823402b7d47655d8fbe2",
+          "scope": "SciPy CubicSpline，周期边界且未指定 extrapolate",
+          "value": "采用周期延拓",
+          "finding": "当 bc_type=\"periodic\" 时，默认的 extrapolate=None 选择周期延拓。"
+        }
+      ]
+    },
+    {
+      "id": "svm-training-scaling",
+      "method": "svm",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "fb2b40a5d06c0205d87d7a3061441af64128bfbff77e0561d6194d3c0330ea2d"
+        },
+        {
+          "field": "workflow",
+          "sha256": "79921bec65c7d060100749a04bf8c48030e6759b91d4a725587725da00cb7f43"
+        }
+      ],
+      "question": "标准化后训练 SVM 时，测试样本应如何转换才与训练空间相同？",
+      "observations": [
+        {
+          "source_id": "sk-svm-guide",
+          "lines": [
+            413,
+            424
+          ],
+          "sha256": "4dbe20161c3bbc85af435345f14df9e63baefe7c12f60c0afbc6622c5b72187d",
+          "scope": "SVM 特征缩放后评估测试集",
+          "value": "对测试集应用训练时的变换",
+          "finding": "SVM 对尺度敏感，训练与测试要使用同一变换。指南示例将 StandardScaler 与 SVC 放在同一流水线。"
+        },
+        {
+          "source_id": "sk-pitfalls",
+          "lines": [
+            106,
+            116
+          ],
+          "sha256": "657c3f591f5f01b9fbafee6f0c79ac6f05531cebb4254bb7ea176743aaa9364d",
+          "scope": "评估留出的测试集",
+          "value": "对测试集应用训练时的变换",
+          "finding": "先划分训练和测试样本，仅在训练数据上拟合预处理；测试数据调用 transform。"
+        }
+      ]
+    },
+    {
+      "id": "temporal-validation-order",
+      "method": "model-validation",
+      "targets": [
+        {
+          "field": "assumptions",
+          "sha256": "52081d158d184151fa6c896295860429b000d14497ab17b594be9403d5d1c64a"
+        },
+        {
+          "field": "workflow",
+          "sha256": "cd6be025b5c97c6b2d29527541ce28e951c50cf1a5d94eface455a7f95db5c89"
+        }
+      ],
+      "question": "按时间先后验证预测性能时，训练记录应位于测试记录的哪一侧？",
+      "observations": [
+        {
+          "source_id": "sk-timesplit",
+          "lines": [
+            1064,
+            1072
+          ],
+          "sha256": "8593c14fb17306472257b5d4ca0a1a1ba324f3ff5cea1591a1da17cc35dcb379",
+          "scope": "按时间顺序切分预测任务",
+          "value": "训练在前，测试在后",
+          "finding": "TimeSeriesSplit 以前面的折训练，用下一折评估；该切分不打乱记录。"
+        },
+        {
+          "source_id": "sk-cv-guide",
+          "lines": [
+            858,
+            867
+          ],
+          "sha256": "3db2686225952ceb5c83dbd4355551f21032c1cdccacb87fdf62d860340c6775",
+          "scope": "按时间顺序切分预测任务",
+          "value": "训练在前，测试在后",
+          "finding": "时间相近的样本可能自相关，指南要求用训练时点之后的观测评估泛化误差。"
+        }
+      ]
+    },
+    {
+      "id": "arima-stationarity-null",
+      "method": "arima",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "a0fbc464598c864d3ddd3b801334ad6fd46fcb9eb3edcd8fa981df417adece09"
+        }
+      ],
+      "question": "为 ARIMA 选择差分阶数时，ADF 和 KPSS 检验的原假设分别是什么？",
+      "observations": [
+        {
+          "source_id": "sm-stattools",
+          "lines": [
+            234,
+            236
+          ],
+          "sha256": "b0cdbae91289c2fbcacb1f672212daac0564dae8364f3bb5aac6f98e6313931a",
+          "scope": "statsmodels adfuller",
+          "value": "存在单位根",
+          "finding": "ADF 的原假设是序列含单位根。较大的 p 值意味着没有足够证据拒绝该假设。"
+        },
+        {
+          "source_id": "sm-stattools",
+          "lines": [
+            1989,
+            2002
+          ],
+          "sha256": "331c9a077d56d08a8600747a028f4fb710de51c1bd217d9da33c2b4a20e59a11",
+          "scope": "statsmodels kpss",
+          "value": "水平平稳或趋势平稳",
+          "finding": "KPSS 在 regression=\"c\" 时以围绕常数平稳为原假设，选 \"ct\" 时改为围绕趋势平稳。"
+        }
+      ]
+    },
+    {
+      "id": "categorical-imputation-strategy",
+      "method": "data-cleaning",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "cded907a1c35f756025bf649eff011b30864fb61a311fb7041eee5f533b4dbc7"
+        },
+        {
+          "field": "workflow",
+          "sha256": "9cc8e379dc243f890a63e4d7901ef51f59cc2e9e8332aefe8730531f7a43dfe7"
+        }
+      ],
+      "question": "对字符串类别列使用 SimpleImputer 时，内置的哪些策略可以直接填补缺失？",
+      "observations": [
+        {
+          "source_id": "sk-impute",
+          "lines": [
+            170,
+            178
+          ],
+          "sha256": "c74b6bb058d45f431c42a651f5dfa849ad0659ab135cef465d7be69154e65378",
+          "scope": "SimpleImputer 的内置字符串策略",
+          "value": "众数或常量",
+          "finding": "均值和中位数策略要求数值列。字符串列可按列取众数，也可提供指定的填充值。"
+        },
+        {
+          "source_id": "sk-impute-guide",
+          "lines": [
+            73,
+            75
+          ],
+          "sha256": "0ad8db1e5d3efc2cd45f3685ca3777406ca8b1fec3d151f5e79a59e23882a6d7",
+          "scope": "SimpleImputer 的内置字符串策略",
+          "value": "众数或常量",
+          "finding": "用户指南列出了可用于字符串及 pandas 类别数据的 most_frequent 和 constant 两种内置策略。"
+        }
+      ]
+    },
+    {
+      "id": "logit-probability-link",
+      "method": "logistic-regression",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "8261d469daef02503203d77c6bad465d6eb6e02445bdea97ffe0352444ec7141"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "98d759eaf66adfd01ea00fbef65cd133253efa994416aa3eefd905c640361147"
+        }
+      ],
+      "question": "二分类响应编码为 0 和 1 时，怎样将含截距的线性预测值 z 转换成类别 1 的概率？",
+      "observations": [
+        {
+          "source_id": "sk-logit-guide",
+          "lines": [
+            898,
+            904
+          ],
+          "sha256": "7eea6a403e3b466d1633388a26e9adcd843f0747a46d948e51e3bbb506448a02",
+          "scope": "二分类 logit 链接",
+          "value": "1/(1+exp(-z))",
+          "finding": "scikit-learn 用拟合的线性预测值计算正类概率。反解后得到 log(p/(1−p)) = z。"
+        },
+        {
+          "source_id": "sm-logit",
+          "lines": [
+            2377,
+            2385
+          ],
+          "sha256": "3b8f48bced12b91d3776c8c814114935488f4e553c55fae2da0ec60f959c2f64",
+          "scope": "二分类 logit 链接",
+          "value": "1/(1+exp(-z))",
+          "finding": "statsmodels 将 Logit 的分布函数定义为线性预测值的 logistic 变换。"
+        }
+      ]
+    },
+    {
+      "id": "mlp-early-stopping-monitor",
+      "method": "bp-neural-network",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "c648425c0a93c35592e43f4681769822880678fe45b7da37ae6333d4d969473c"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "c3a712e1ec18a8e0c5fd8ef0d847358b8fd0088b25e13f6d2690f8254f3fb293"
+        },
+        {
+          "field": "robustness",
+          "sha256": "5473eb53ff040c63c0563463b4ac42f21fb353e64531aa35552652d42d306d53"
+        }
+      ],
+      "question": "做前馈网络回归时，启用早停后实际监控的验证量是什么？",
+      "observations": [
+        {
+          "source_id": "sk-mlp",
+          "lines": [
+            1440,
+            1450
+          ],
+          "sha256": "3712ef58eeffd2e51932cfda23702fff2d3bad3d838582a917832f54f1bab112",
+          "scope": "scikit-learn MLPRegressor，SGD 或 Adam 且启用早停",
+          "value": "验证集 R²",
+          "finding": "保留验证集上每轮的 R²，并记录触发早停所对应的最佳验证分数。"
+        },
+        {
+          "source_id": "keras-early",
+          "lines": [
+            21,
+            29
+          ],
+          "sha256": "6970add7f0f212215a4c0caecf374379bcdb9bf95527a84c04a8ce60ef79e112",
+          "scope": "Keras EarlyStopping，未另设 monitor 且提供验证数据",
+          "value": "验证损失 val_loss",
+          "finding": "回调默认监控日志中的 val_loss；传入自定义 monitor 可改为另一个已记录的指标。"
+        }
+      ]
+    },
+    {
+      "id": "lstm-batch-axis",
+      "method": "lstm",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "e4fc38e77e2aed8eb1154c30c2aa554c7e0368c1bd716d044cb312d94eb7802d"
+        }
+      ],
+      "question": "把一批滑动窗口作为三维张量传入 LSTM 时，哪一轴代表样本批次？",
+      "observations": [
+        {
+          "source_id": "keras-lstm",
+          "lines": [
+            419,
+            421
+          ],
+          "sha256": "0dcc0374cf21dbe0cc26c6fd623628de08c91bb14d6278684434d057745a91a0",
+          "scope": "Keras LSTM 的三维输入",
+          "value": "第 1 轴（从 1 起算）",
+          "finding": "输入按样本批次、时间步、特征排列。"
+        },
+        {
+          "source_id": "torch-rnn",
+          "lines": [
+            839,
+            842
+          ],
+          "sha256": "1fb9760e600fccdad14cf9fc895d11107457d5c4f6ba72e152174229b636934b",
+          "scope": "PyTorch LSTM，默认 batch_first=False",
+          "value": "第 2 轴（从 1 起算）",
+          "finding": "默认输入顺序为时间步、样本批次、特征。"
+        },
+        {
+          "source_id": "torch-rnn",
+          "lines": [
+            839,
+            842
+          ],
+          "sha256": "1fb9760e600fccdad14cf9fc895d11107457d5c4f6ba72e152174229b636934b",
+          "scope": "PyTorch LSTM，batch_first=True",
+          "value": "第 1 轴（从 1 起算）",
+          "finding": "启用 batch_first 后输入采用批次在前的顺序；该参数不改变隐藏状态和细胞状态的轴顺序。"
+        }
+      ]
+    },
+    {
+      "id": "lstm-forget-gate-carry",
+      "method": "lstm",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "065ab03e7db651c7bd9f79df23fb670e72283d86653d179738e7ef7956d35234"
+        }
+      ],
+      "question": "标准 LSTM 更新细胞状态时，哪一道门直接对上一时刻的细胞状态逐元素加权？",
+      "observations": [
+        {
+          "source_id": "keras-lstm",
+          "lines": [
+            218,
+            225
+          ],
+          "sha256": "33fd88475ab8f99af5f054a53e8876606aa32cbf6f1efcdc13f263e5ff2ec7b8",
+          "scope": "标准 LSTM 的细胞状态更新",
+          "value": "遗忘门",
+          "finding": "Keras 的融合分支先算输入门、遗忘门，再将遗忘门乘以前一细胞状态，与输入门调节的新信息相加。"
+        },
+        {
+          "source_id": "torch-rnn",
+          "lines": [
+            800,
+            807
+          ],
+          "sha256": "bdeef340b03632034942cc8cbfb8856c0738e51f6afe8ea118038b07b87a2502",
+          "scope": "标准 LSTM 的细胞状态更新",
+          "value": "遗忘门",
+          "finding": "PyTorch 的公式将上一细胞状态乘以 f_t；候选信息则乘以 i_t 后加入。"
+        }
+      ]
+    },
+    {
+      "id": "boosted-tree-gamma",
+      "method": "xgboost",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "70d89f00a6afd62c24fdbedd474cde61010c500d5860dd218c2507f9b3d0ac62"
+        }
+      ],
+      "question": "在 XGBoost 树提升器中，增大 gamma 对候选叶节点分裂有什么影响？",
+      "observations": [
+        {
+          "source_id": "xgb-tree",
+          "lines": [
+            241,
+            247
+          ],
+          "sha256": "e5f12af906031a8b98419347d3d304df24e76079a62b5de8c60054a0cbf1ff58",
+          "scope": "XGBoost 树提升器的叶节点分裂",
+          "value": "提高分裂所需的损失下降",
+          "finding": "分裂把一片叶子变成两片，新叶带来 gamma 的复杂度代价，候选分裂的净增益要扣除这项代价。"
+        },
+        {
+          "source_id": "xgb-param",
+          "lines": [
+            79,
+            82
+          ],
+          "sha256": "ff4e875b8993843351b2d5db623fde72c69505eea99ae6ea1da6ad00310386d7",
+          "scope": "XGBoost 树提升器的叶节点分裂",
+          "value": "提高分裂所需的损失下降",
+          "finding": "参数表将 gamma 列为 min_split_loss 的别名。提高它会提高继续分裂叶节点的门槛。"
+        }
+      ]
+    },
+    {
+      "id": "prophet-logistic-cap",
+      "method": "prophet",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "410ab2f79bc746d7523ecc86c7274d02548ff876a8dd1c95fa038bcee4186962"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "f22afd95095eaa99a1272a760f9b20450fac03daa8350fd0f46ba119f07a6096"
+        }
+      ],
+      "question": "用 Prophet 的 logistic 趋势做预测时，是否要在输入中提供 cap？",
+      "observations": [
+        {
+          "source_id": "prophet-growth",
+          "lines": [
+            44,
+            44
+          ],
+          "sha256": "f6154d8eca516ce94be5a6959f56bf2046ec81ca1ab7a992e80e002d44bb14a4",
+          "scope": "Prophet logistic 趋势的输入数据",
+          "value": "需要 cap",
+          "finding": "容量须逐行指定，可随时间变化。"
+        },
+        {
+          "source_id": "prophet-py",
+          "lines": [
+            336,
+            345
+          ],
+          "sha256": "65394bf0ee26f2f1915a92eec7cb55100e4dcc677ca828274c523154d46f0c70",
+          "scope": "Prophet logistic 趋势的输入数据",
+          "value": "需要 cap",
+          "finding": "Python 实现检查 cap 列是否存在，并要求每行容量大于相应的 floor。"
+        }
+      ]
+    },
+    {
+      "id": "prophet-trend-cap-forecast",
+      "method": "prophet",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "f22afd95095eaa99a1272a760f9b20450fac03daa8350fd0f46ba119f07a6096"
+        },
+        {
+          "field": "formula",
+          "sha256": "11a212d9b97d33e33cd667cb096cacd1b1d7b5ba605871c23fa509b5df07efe4"
+        }
+      ],
+      "question": "启用 logistic 趋势后，cap 分别对趋势项和含季节效应的最终点预测 yhat 起什么约束？",
+      "observations": [
+        {
+          "source_id": "prophet-growth",
+          "lines": [
+            18,
+            22
+          ],
+          "sha256": "6703c81b88e7aacd9bd51e2f5675fa5bac5c789c13c145a9b839ab5086955248",
+          "scope": "Prophet logistic 增长趋势项",
+          "value": "由 cap 指定饱和上限",
+          "finding": "容量参数用于建模会趋于饱和的 logistic 增长趋势。"
+        },
+        {
+          "source_id": "prophet-py",
+          "lines": [
+            1285,
+            1291
+          ],
+          "sha256": "e72d0118243bb9b28176879d92813cf111a80eddc0d2d2d68e8638750e9747da",
+          "scope": "Prophet 含季节等分量的最终点预测 yhat",
+          "value": "无 cap 硬上界",
+          "finding": "预测代码把趋势乘以 1 加乘性分量，再加上加性分量。因此即使趋势受限，正向分量也可能使最终 yhat 高于 cap。"
+        }
+      ]
+    },
+    {
+      "id": "centrality-weight-meaning",
+      "method": "network-centrality",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "5d329477258bf24ab9838768e0ed13c8cbc946954fd21e681b99eca3c5b084c7"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "f0c925e3644394187662987edd9b10798f73b93156d750dbe2b4d1950c179c24"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "a02ec2793365b9c4e684bcc9ed604e51e19ac9bc3990ca38340ec0e55cee67cd"
+        }
+      ],
+      "question": "把同一张加权网络传给 NetworkX 时，介数中心性和特征向量中心性分别怎样解释边权？",
+      "observations": [
+        {
+          "source_id": "nx-betweenness",
+          "lines": [
+            50,
+            54
+          ],
+          "sha256": "5a42e30cda414556b83883f8c4b1f41efa0cb199d17d373b2a49f72885b80128",
+          "scope": "NetworkX betweenness_centrality 的 weight 属性",
+          "value": "距离",
+          "finding": "边权用于求加权最短路；在其他条件相同的情况下，权重更大的边使该路径更长。"
+        },
+        {
+          "source_id": "nx-eigenvector",
+          "lines": [
+            64,
+            67
+          ],
+          "sha256": "402382d78a5d63884271d4b0cd9460e777f15abbf2d5c25dadaef7ee2bb83e72",
+          "scope": "NetworkX eigenvector_centrality 的 weight 属性",
+          "value": "连接强度",
+          "finding": "边权表示连接强度。建图时要依据原始字段的物理含义选择传入的属性。"
+        }
+      ]
+    },
+    {
+      "id": "routing-optional-customer",
+      "method": "vehicle-routing",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "0dbcda498adf4912e544cb19b35f4273203eaf9d02398825827d6377188f9700"
+        },
+        {
+          "field": "formula",
+          "sha256": "1e2d6ae43afdbb9c8256b0a590b348f9defff01002f9ccf18ba4caefadbc3bec"
+        }
+      ],
+      "question": "OR-Tools 给一个客户设单节点 AddDisjunction 并传入正罚金后，还能按硬约束认定该客户必访吗？",
+      "observations": [
+        {
+          "source_id": "or-routing",
+          "lines": [
+            884,
+            889
+          ],
+          "sha256": "609f613bb98312a8a378ad95ea1c1c5ae6a7a896307ef5ff2996b1b28483f1e8",
+          "scope": "OR-Tools RoutingModel，单客户、正罚金",
+          "value": "可不访问并付罚金",
+          "finding": "单索引配合正罚金可将该次访问设为可选。验收时需区分强制客户与允许跳过的客户。"
+        },
+        {
+          "source_id": "or-drop",
+          "lines": [
+            151,
+            154
+          ],
+          "sha256": "d13d8155af267a82040c45aae300bbbda49d6cf3529c0623dccd8ae48c14e98b",
+          "scope": "OR-Tools RoutingModel，单客户、正罚金",
+          "value": "可不访问并付罚金",
+          "finding": "官方带容量限制的示例为每个客户设单节点约束和 1000 罚金，使模型可通过承担罚金放弃该客户。"
+        }
+      ]
+    },
+    {
+      "id": "sobol-design-row-count",
+      "method": "sensitivity-analysis",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "7760fb8f9874e9f292eeb7dd0eebfa78a588a5c99505aa2fdb7792bfb4e8600c"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "fe7331ac7c934cf6b238a55e31de358cccbc53563cc04f395fcd856618968472"
+        }
+      ],
+      "question": "在 SALib 中对 D 个未分组参数做 Saltelli 设计时，基样本数 N 怎样换算成模型运行次数？",
+      "observations": [
+        {
+          "source_id": "sal-sobol-sample",
+          "lines": [
+            32,
+            33
+          ],
+          "sha256": "8f39cf0a407c8d324e6a5f93b05b09234504958c95c75a6ce8a1518e8d9d7632",
+          "scope": "SALib Saltelli 采样，关闭二阶效应",
+          "value": "N(D+2)",
+          "finding": "不计算二阶效应时，采样矩阵有 N(D+2) 行，每行对应一组模型输入。"
+        },
+        {
+          "source_id": "sal-sobol-sample",
+          "lines": [
+            35,
+            36
+          ],
+          "sha256": "ad573de65cfd60be2b5af01a05d79be6c1717e3f56ac128bfa2216501129f427",
+          "scope": "SALib Saltelli 采样，开启二阶效应",
+          "value": "N(2D+2)",
+          "finding": "加入二阶效应后，同一基样本数会产生更多交叉样本。"
+        },
+        {
+          "source_id": "sal-sobol-analyze",
+          "lines": [
+            119,
+            131
+          ],
+          "sha256": "3cc1a874eb591e0e288a481a468f6cb6ccfa5ed088fb2235f367d237c1f61813",
+          "scope": "SALib 单输出分析，关闭二阶效应",
+          "value": "N(D+2)",
+          "finding": "分析器按 D+2 从输出长度反算基样本数；分析时应沿用采样所用的 calc_second_order 设置。"
+        },
+        {
+          "source_id": "sal-sobol-analyze",
+          "lines": [
+            119,
+            131
+          ],
+          "sha256": "3cc1a874eb591e0e288a481a468f6cb6ccfa5ed088fb2235f367d237c1f61813",
+          "scope": "SALib 单输出分析，开启二阶效应",
+          "value": "N(2D+2)",
+          "finding": "分析器按 2D+2 分组读取输出。此处 D 按无分组参数计算，分组设计须使用有效组数。"
+        }
+      ]
+    },
+    {
+      "id": "latin-hypercube-marginal-strata",
+      "method": "monte-carlo",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "06233734aeb6e2f85270134e5bcc888be12cd62e4e720038bf0509ff8ee8b2f8"
+        }
+      ],
+      "question": "用 n 点普通拉丁超立方设计抽取未分组的均匀输入时，每一维的 n 个等宽区间各有几个样本？",
+      "observations": [
+        {
+          "source_id": "sp-qmc",
+          "lines": [
+            1239,
+            1242
+          ],
+          "sha256": "1c87547175d50555a37f038287a3313682d55798d364220f0d2f274c7cb056f5",
+          "scope": "单位区间上的普通拉丁超立方抽样",
+          "value": "每维每层一个",
+          "finding": "SciPy 将每一维分成 n 个区间，并让每个区间恰好得到一个样本。该分层性质逐维成立。"
+        },
+        {
+          "source_id": "sal-latin",
+          "lines": [
+            53,
+            72
+          ],
+          "sha256": "de8a9c839b3f58c651601156f3d1d687b0f11f852a432af20cbeef9c7fa58ba4",
+          "scope": "单位区间上的普通拉丁超立方抽样",
+          "value": "每维每层一个",
+          "finding": "SALib 先在每个等宽区间内各抽一次，再按列打乱配对。在变换到实际参数分布前，各维仍保留这个分层。"
+        }
+      ]
+    },
+    {
+      "id": "markov-periodic-stationarity",
+      "method": "markov-chain",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "5e468e409cb83e8717e1ef75c74ce437473ed80c04699fe8c727a2df93053263"
+        },
+        {
+          "field": "workflow",
+          "sha256": "d6579581b69d154fcce5031070733a3abdb85d9f689e5d361c8151f6f01b712e"
+        },
+        {
+          "field": "formula",
+          "sha256": "0153aea89562dcf6015d84a060c28854b999254ec0531deb120d2defba8f3e8b"
+        }
+      ],
+      "question": "有限状态不可约链的周期大于 1 时，仍然可以有唯一平稳分布吗？",
+      "observations": [
+        {
+          "source_id": "qe-markov",
+          "lines": [
+            47,
+            55
+          ],
+          "sha256": "6d022f5ae79577d82fbe165d8285c7e3f6510f40eddfb88c474d220847cb469e",
+          "scope": "有限不可约马尔可夫链",
+          "value": "仍有唯一平稳分布",
+          "finding": "有限链恰有一个常返类时平稳分布唯一。不可约链满足此条件，求解平稳方程不要求非周期。"
+        },
+        {
+          "source_id": "qe-markov-tests",
+          "lines": [
+            101,
+            108
+          ],
+          "sha256": "3c411b0a8c75c01a3dd71d209fa632912d017bf337b85b9fadcee676ea6eed46",
+          "scope": "有限不可约马尔可夫链",
+          "value": "仍有唯一平稳分布",
+          "finding": "官方测试给出周期为 2 的两状态交替链，其唯一平稳分布是 (0.5, 0.5)。从单一状态出发则会在两状态间交替。"
+        }
+      ]
+    },
+    {
+      "id": "predator-prey-positive-equilibrium",
+      "method": "predator-prey",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "2885371faf420a32d49e1243b4836c80bdeb074d6234f92e88994ec49d49f17e"
+        },
+        {
+          "field": "workflow",
+          "sha256": "998de258a8238170cf419022b26d08919f73b15dfe6998a4506a781ec7c5e429"
+        }
+      ],
+      "question": "对无承载项、四个参数均为正的经典 Lotka–Volterra 方程，正的共存平衡点如何计算？",
+      "observations": [
+        {
+          "source_id": "sp-ivp",
+          "lines": [
+            504,
+            509
+          ],
+          "sha256": "f2e76890890c5caf93c74e2f89c75952bf199928e7d8ea96f2ed9d6f28fd00b7",
+          "scope": "经典两种群方程，x 为猎物、y 为捕食者",
+          "value": "x*=γ/δ，y*=α/β",
+          "finding": "SciPy 示例定义 x′=ax−bxy、y′=−cy+dxy。令两式为零并取 x,y>0，得到 x=c/d、y=a/b，对应卡片的 γ/δ 与 α/β。"
+        }
+      ]
+    },
+    {
+      "id": "finite-horizon-terminal-payoff",
+      "method": "dynamic-programming",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "1b50a42d7d75db7ca1539311093dc0041565806981e751f3e393bb59c3643f3a"
+        },
+        {
+          "field": "formula",
+          "sha256": "91a748a50d058392a0dbcfd77eadebd6e2444742222be73b027f9e127b29fde5"
+        }
+      ],
+      "question": "有限期动态规划从末期向前递推时，如果终止状态本身有收益，边界值应怎样设置？",
+      "observations": [
+        {
+          "source_id": "qe-ddp",
+          "lines": [
+            1040,
+            1056
+          ],
+          "sha256": "7264b99ee5d086f548e00854252ebc357f0a8e0960278806b65506f9bf02af3d",
+          "scope": "QuantEcon backward_induction，提供终值向量",
+          "value": "以给定的逐状态终值为边界",
+          "finding": "可为每个终止状态传入 v_term，例如剩余资源的处置收益。"
+        },
+        {
+          "source_id": "qe-ddp",
+          "lines": [
+            1040,
+            1056
+          ],
+          "sha256": "7264b99ee5d086f548e00854252ebc357f0a8e0960278806b65506f9bf02af3d",
+          "scope": "QuantEcon backward_induction，省略 v_term",
+          "value": "默认各状态终值为零",
+          "finding": "省略终值采用零向量。带残值的问题若沿用该默认值，求解的目标会少掉终期收益。"
+        }
+      ]
+    },
+    {
+      "id": "pareto-dominance-equality",
+      "method": "multi-objective",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "590c592f2dd1cff89309ca565f3d536cac61ce8bcd33a7deca8092b96b54d65a"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "3437b5da9d7df5ade4828ca4f5dae07e7a5a3e4eb6273ad3a69f0102e7d79f9b"
+        },
+        {
+          "field": "formula",
+          "sha256": "edebb57f3f26cd536e9d12443ebd507d841a83ec2a60f34c1b293276d1b75fa5"
+        }
+      ],
+      "question": "两个可行方案的各项目标完全相同时，Pareto 筛选能否据此认定一个方案支配另一个？",
+      "observations": [
+        {
+          "source_id": "deap-fitness",
+          "lines": [
+            209,
+            225
+          ],
+          "sha256": "6d6640cc216b5a1c9612b29824080a46541f462e367db100dccd79eb10f205bf",
+          "scope": "可行方案、相同优化方向，所有目标分量相等",
+          "value": "互不支配",
+          "finding": "DEAP 比较加权后的各目标；要构成支配，至少一项严格更优。相等的目标向量不满足这一条件。"
+        },
+        {
+          "source_id": "moo-dominance",
+          "lines": [
+            12,
+            32
+          ],
+          "sha256": "9630f8d13bd2c6251b864e719fdbda642c4d37bed1a5ea1a023b3e9b3bbc5a3c",
+          "scope": "可行方案、相同优化方向，所有目标分量相等",
+          "value": "互不支配",
+          "finding": "pymoo 在各分量相等时返回关系值 0。使用约束违背度时应先区分可行性，此处两方案均可行。"
+        }
+      ]
+    },
+    {
+      "id": "genetic-roulette-objective",
+      "method": "genetic-algorithm",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "b7dcda1e5f48e96fe33dc728e000ea2f17094989e8c1b2bbcb55515bda293c4a"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "6cd545288005c1859c77113a00d0ab4203735b3f7060f9dae1769c8682c15e25"
+        },
+        {
+          "field": "workflow",
+          "sha256": "5715185011a5a7f907247532b7d757c8de729d971eaae9c17a082c7c56011c4d"
+        }
+      ],
+      "question": "将代价最小化的原始目标值直接传给 DEAP 的轮盘赌选择时，卡片中的比例公式适用吗？",
+      "observations": [
+        {
+          "source_id": "deap-selection",
+          "lines": [
+            72,
+            88
+          ],
+          "sha256": "d9c335c04cba9598506cf8cbbd57029a0ce70e58948f35554cb2bca699923890",
+          "scope": "DEAP selRoulette 的第一适应度分量",
+          "value": "要求正的最大化适应度",
+          "finding": "该算子仅使用第一目标，文档明确排除最小化和非正的适应度。直接按正代价作比例也会给高代价个体更大的机会。"
+        }
+      ]
+    },
+    {
+      "id": "annealing-uphill-acceptance",
+      "method": "simulated-annealing",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "c41f25f10846d1636baa6f86434edab7bee34f6b1128578ab3165985d875841f"
+        },
+        {
+          "field": "formula",
+          "sha256": "921670c337aa0b870660c8f6e07563b16c7318168b997a16bcf945129ff9efde"
+        }
+      ],
+      "question": "最小化中一次上坡移动的能量增量等于本步有效温度时，标准 Metropolis 和广义退火是否都以 exp(-1) 接受？",
+      "observations": [
+        {
+          "source_id": "sa-anneal",
+          "lines": [
+            246,
+            251
+          ],
+          "sha256": "c41a0bb67d0099bab555228237673ce22b1c270e654e4ae64d330691d14345df",
+          "scope": "simanneal 的 Metropolis 判据，ΔE=T>0",
+          "value": "接受概率为 exp(-1)",
+          "finding": "上坡时比较均匀随机数与 exp(−ΔE/T)。代入 ΔE=T 得到约 0.368。"
+        },
+        {
+          "source_id": "sp-dual-annealing",
+          "lines": [
+            267,
+            275
+          ],
+          "sha256": "cd88830cf5a708efe7ed891b88420efc4582442301c4d0b6945126153dc62f7d",
+          "scope": "SciPy dual_annealing，accept=-5 且 ΔE=temperature_step>0",
+          "value": "接受概率为 0",
+          "finding": "广义接受公式先算 1−(1−q)ΔE/temperature_step。取 q=−5 和该比值 1，结果为负，代码将接受概率置零。"
+        }
+      ]
+    },
+    {
+      "id": "entropy-zero-proportion",
+      "method": "entropy-weight",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "87ff2a9a8d9fd9ab095debe5f76ebe82b5b56cca5bc8f1575727e4e54af181bf"
+        },
+        {
+          "field": "workflow",
+          "sha256": "0e8ce05547e55d6b331ffe5d1760db1a81d92f0853d6e0070b3285d5b7dee5c0"
+        },
+        {
+          "field": "formula",
+          "sha256": "4876eeba28a0198e1a13d0ba1cb49336b5612261781579fba5e148971b12309a"
+        }
+      ],
+      "question": "对三行非负数据中的指标列 (0,1,1) 求归一化熵时，单个零值会怎样影响整列的熵？",
+      "observations": [
+        {
+          "source_id": "skc-weights",
+          "lines": [
+            217,
+            235
+          ],
+          "sha256": "9867a5047ce02c955b3124b621c7b37394dc746361de372b64e6e564655277ca",
+          "scope": "scikit-criteria 0.9 熵权器的目标列",
+          "value": "ln(2)/ln(3)",
+          "finding": "熵权器按列调用 scipy.stats.entropy，以方案数 3 为对数底。该列归一化为 (0,0.5,0.5)。"
+        },
+        {
+          "source_id": "sp-entropy",
+          "lines": [
+            143,
+            158
+          ],
+          "sha256": "0984077b18cd5076202794434eda361a16d538c43b5232992ad90f7e08e80458",
+          "scope": "SciPy 1.14.1 stats.entropy，单列且 base=3",
+          "value": "ln(2)/ln(3)",
+          "finding": "函数先归一化概率，逐项调用 entr、求和，再除以 ln(3)。"
+        },
+        {
+          "source_id": "sp-entr",
+          "lines": [
+            3,
+            10
+          ],
+          "sha256": "07db2af1a6bee36e0eb43ddb1c9c5fe62ee130dc1e36778c6e86cd2fd6ef234c",
+          "scope": "SciPy 1.14.1 以 entr 逐项计算并按 ln(3) 归一",
+          "value": "ln(2)/ln(3)",
+          "finding": "零概率项贡献零，两个 0.5 的贡献合计为 ln(2)。这个例子无需给零项人为添加极小量。"
+        },
+        {
+          "source_id": "pym-weights",
+          "lines": [
+            65,
+            76
+          ],
+          "sha256": "e9ec0b49a4fd0946f0a6caa33c2ef0fb7a8759e0d51494b884d321e61cd15d64",
+          "scope": "PyMCDM 1.3.1 entropy_weights 的目标列",
+          "value": "0",
+          "finding": "这一版本的实现检查整列，只要出现零值就把该列的熵置零。不能将该实现的输出直接解释成逐项计算的 Shannon 熵。"
+        }
+      ]
+    },
+    {
+      "id": "critic-deviation-divisor",
+      "method": "critic",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "005dc082aed2bf32f19996abcb7eead732c8af48a565fc6d1c9adacb8a20a202"
+        },
+        {
+          "field": "workflow",
+          "sha256": "d853f165181448eef85e737cb8a17f0c5f00e23da8b672d37a356d9f6eaf8923"
+        },
+        {
+          "field": "formula",
+          "sha256": "6dc1a7699aeec4c0e75382ecdd2f93b7fd967138b7826dba871d1d50c817be9c"
+        }
+      ],
+      "question": "对每列均含 m 个完整观测（m>1）的矩阵，这两个 CRITIC 实现计算标准差时分别采用什么除数？",
+      "observations": [
+        {
+          "source_id": "skc-weights",
+          "lines": [
+            346,
+            354
+          ],
+          "sha256": "17f5a4179b58311c7a6a83af05f24f996f319b6cbbe8843ea2cea97ae58db561",
+          "scope": "scikit-criteria 0.9 CRITIC，标准差的输入矩阵固定",
+          "value": "m",
+          "finding": "np.std 按列调用且沿用默认 ddof=0，再把与冲突度相乘得到的信息量归一为权重。"
+        },
+        {
+          "source_id": "pym-weights",
+          "lines": [
+            138,
+            142
+          ],
+          "sha256": "0049cc98cfda0f454ed8cf203a8e278fba31acd6cd871b7c715eefbb6fbc465e",
+          "scope": "PyMCDM 1.3.1 CRITIC，标准差的输入矩阵固定",
+          "value": "m−1",
+          "finding": "源码明确指定 ddof=1。若列样本量、归一化输入和相关矩阵均一致且总信息量非零，各列共有的比例因子会在权重归一化时抵消。"
+        }
+      ]
+    },
+    {
+      "id": "topsis-relative-closeness",
+      "method": "topsis",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "668062e8d40e42bcdf91968829e3a0980615587e34e1cf8b368a8578f482630b"
+        },
+        {
+          "field": "workflow",
+          "sha256": "8cd1de59bf3667b3039129be6598098769f62a66617d0aa068328f95f6753898"
+        }
+      ],
+      "question": "加权矩阵的正负理想距离已经确定，且距离之和大于零时，TOPSIS 贴近度的分子应取哪一个距离？",
+      "observations": [
+        {
+          "source_id": "skc-topsis",
+          "lines": [
+            54,
+            66
+          ],
+          "sha256": "f799aaabe7f55ff617c6e832ba1fd2258cbd2ba396daa09405bdf4d7243ed63a",
+          "scope": "正负理想距离之和大于零",
+          "value": "到负理想点的距离",
+          "finding": "scikit-criteria 用到最差点的距离除以两种距离之和，再按该相似度降序排列。"
+        },
+        {
+          "source_id": "pym-topsis",
+          "lines": [
+            67,
+            77
+          ],
+          "sha256": "3e96f6407ffed06021d6311585813739c31883a10acd6e4d56f0cd734f957549",
+          "scope": "正负理想距离之和大于零",
+          "value": "到负理想点的距离",
+          "finding": "PyMCDM 从加权列的最大最小值求理想点，并以 Dm/(Dm+Dp) 得到偏好值。"
+        }
+      ]
+    },
+    {
+      "id": "ahp-consistency-threshold-equality",
+      "method": "ahp",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "bcc55673189a76a4d5d3c70bef825c8e085073607da431785bc69ed8a6da2a1d"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "fa718095af9a2d314c5feba2963cecf9520e84cfc5ca22057521b1b710672e96"
+        }
+      ],
+      "question": "在 PyMCDM 1.3.1 中给定 CR 恰好等于 0.10，这个值是否包含在指南列出的判据及默认实现的合格范围内？",
+      "observations": [
+        {
+          "source_id": "pym-subjective-guide",
+          "lines": [
+            75,
+            78
+          ],
+          "sha256": "a9f73cd1cf9f751e28d42859f987e0f98607925c44da421dca03bb76d7e29b88",
+          "scope": "PyMCDM 1.3.1 AHP，CR=0.10，默认阈值 0.10",
+          "value": "公式不包含等号",
+          "finding": "指南给出的判据为 CR<0.1，恰好等于阈值并不满足这条严格不等式。"
+        },
+        {
+          "source_id": "pym-ahp",
+          "lines": [
+            80,
+            97
+          ],
+          "sha256": "eb16da502c3fabed1463ba8e4d26fc28b171db000b60336be8a7a2bb8736af24",
+          "scope": "PyMCDM 1.3.1 AHP，CR=0.10，默认阈值 0.10",
+          "value": "实现包含等号",
+          "finding": "方法的默认阈值为 0.1，返回条件使用 <=。在输入 CR 与阈值相等时，实际方法返回 True。"
+        }
+      ]
+    },
+    {
+      "id": "simulation-warmup-statistics",
+      "method": "discrete-event",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "fa16169cef2b07a655ea5f1ab21a9bdc10668f60cbc02a2fb5e5a6ef882fb289"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "1c06285575a00266f2ef5e51edd78443f08e729461ae47ea3fb674ed4d8f489c"
+        }
+      ],
+      "question": "从空系统启动离散事件仿真来估计稳态等待时，初始预热期记录要不要进入稳态样本？",
+      "observations": [
+        {
+          "source_id": "ciw-practice",
+          "lines": [
+            30,
+            33
+          ],
+          "sha256": "639031cf151f984b265b7d081cf19e1e21fe9b9d3447416e3df3db04e476ef97",
+          "scope": "Ciw 稳态仿真，从空系统启动",
+          "value": "剔除预热期记录",
+          "finding": "初始条件会影响早期等待统计，应先让系统运行一段时间，再按定义的观察窗口取样。"
+        },
+        {
+          "source_id": "ciw-tutorial",
+          "lines": [
+            31,
+            40
+          ],
+          "sha256": "1eec3140ce2bc915db9b9111071b12b841556cffd00d70c76795e9b5613ab7f7",
+          "scope": "Ciw 稳态仿真，从空系统启动",
+          "value": "剔除预热期记录",
+          "finding": "官方示例按到达时间筛选预热后观察窗口内的顾客。示例中的截点是该算例的设置。"
+        }
+      ]
+    },
+    {
+      "id": "cellular-synchronous-update",
+      "method": "cellular-automata",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "1f867abc47692eb39381e1713b9a3bed2956ef105f16f500f9c47946ad4a29c3"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "edf8cad0116aca53c5f2a1dd690ff6719102fc80bd2ba6dd8b167c9809307d72"
+        },
+        {
+          "field": "formula",
+          "sha256": "237d66ffbb143ac008e7606bfaba7786543e18494e5ff01c5c2ba518507c5aab"
+        }
+      ],
+      "question": "同步元胞自动机的一轮更新里，后处理的元胞能否看到同一轮早先元胞的新状态？",
+      "observations": [
+        {
+          "source_id": "mesa-life-model",
+          "lines": [
+            25,
+            31
+          ],
+          "sha256": "de8dde36dd625a8f449a11b3b12183b6cacedcdde2c9bba29cbca8ff43d128e1",
+          "scope": "Mesa Conway 示例的同步一步",
+          "value": "本轮统一读取旧状态",
+          "finding": "模型先让所有元胞确定下一状态，之后才让所有元胞接受新状态。"
+        },
+        {
+          "source_id": "mesa-life-cells",
+          "lines": [
+            25,
+            47
+          ],
+          "sha256": "706dc9d33eff19235a991c8a649cefd7061a6135005a1e2a911c62cc41aaafb1",
+          "scope": "Mesa Conway 示例的同步一步",
+          "value": "本轮统一读取旧状态",
+          "finding": "元胞先按邻居当前状态计算并保存 _next_state；更换当前状态发生在独立的第二阶段。"
+        }
+      ]
+    },
+    {
+      "id": "agent-activation-order",
+      "method": "agent-based",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "8596aeb23f54132f2cc85469f8a3dcdbe159e083e992e1b67d18e45048646384"
+        },
+        {
+          "field": "workflow",
+          "sha256": "70ba48724778c310fdb0553d9b5f1cd24e75a74441b9b1f986d008566ae6aa46"
+        }
+      ],
+      "question": "Mesa 的 AgentSet 要逐个调用智能体规则，固定顺序激活与每轮随机顺序激活分别应调用什么？",
+      "observations": [
+        {
+          "source_id": "mesa-activation",
+          "lines": [
+            157,
+            174
+          ],
+          "sha256": "7da851155679e3519fa3114e5a5906b7ba2af820727c6f85e32bba64d62cbd48",
+          "scope": "Mesa 3.1.1，保持当前顺序激活",
+          "value": "AgentSet.do",
+          "finding": "迁移指南将按现有顺序逐个激活的调度替换为 agents.do。"
+        },
+        {
+          "source_id": "mesa-agents",
+          "lines": [
+            307,
+            341
+          ],
+          "sha256": "b77ebdb15b5e2b334a260d93379896bc2e52ba2ac1b7967ef74c0305cec42328",
+          "scope": "Mesa 3.1.1，每轮随机顺序激活",
+          "value": "AgentSet.shuffle_do",
+          "finding": "shuffle_do 在本轮调用各智能体方法前先打乱顺序。随机顺序激活仍是逐个执行。"
+        }
+      ]
+    },
+    {
+      "id": "heat-explicit-stability-bound",
+      "method": "heat-equation",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "d8f9be76910edaaa731fbfcaa233fcb89833871dcfc15072f9ecd2809389a732"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "0effa4b7ca865c780165fa5cd21b3491389155bb5426e8f8a0e6e2b747df3e6f"
+        },
+        {
+          "field": "formula",
+          "sha256": "11555540da9b89a4c02b424aea9e89fb4e684d6b9035f30cd8ac6761b0ed7a2e"
+        }
+      ],
+      "question": "在均匀一维网格上用常数热扩散率 D>0 做显式扩散步进时，网格间距减半后稳定允许的最大时间步如何变化？",
+      "observations": [
+        {
+          "source_id": "fipy-diffusion",
+          "lines": [
+            101,
+            105
+          ],
+          "sha256": "568d9ae81599b8dd488651dd4e2e28a6780a3ca8b8eee41a22b5da033b201a7f",
+          "scope": "FiPy 一维常系数显式扩散、均匀网格",
+          "value": "最大时间步变为原来的四分之一",
+          "finding": "显式格式须满足 Δt≤Δx²/(2D)。在 D 不变时将 Δx 减半，右端界限缩小到四分之一。"
+        }
+      ]
+    },
+    {
+      "id": "pso-social-attractor-topology",
+      "method": "particle-swarm",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "0d20c924c3d2c4400b12b93ae0fd39149ce31ef9e6dbe1bd845cceadbd139c0d"
+        },
+        {
+          "field": "formula",
+          "sha256": "37d14f893f408276bb9664bfe6855f4781c111ce96112df0b22b66611da4e61f"
+        }
+      ],
+      "question": "速度更新中的社会项，取整个粒子群的最优位置还是邻域的最优位置？",
+      "observations": [
+        {
+          "source_id": "pso-global",
+          "lines": [
+            21,
+            28
+          ],
+          "sha256": "5629c2c6402543a3bc4f720501feef9a5d093988fbfd0b7a9d1c9791ceaeec5e",
+          "scope": "PySwarms 1.3.0 的全局最优变体",
+          "value": "全群最优",
+          "finding": "速度公式区分个体经验项和社会项；后者以整个粒子群的最优位置为目标。"
+        },
+        {
+          "source_id": "pso-local",
+          "lines": [
+            25,
+            34
+          ],
+          "sha256": "6bc1c52b1e937ff3ec80b59965e2e3165214fe81016e7e3c1c6bc696eb75e63a",
+          "scope": "PySwarms 1.3.0 的局部最优变体",
+          "value": "邻域最优",
+          "finding": "每个粒子比较近邻的表现。这里的近邻通过距离查询得到，社会项的取值范围随拓扑而变。"
+        }
+      ]
+    },
+    {
+      "id": "grey-relation-distinguishing-default",
+      "method": "grey-relational",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "33444c7bf01988ece13d4bd99fe48dad2143e562f58d275d80a1e4e591c9dd53"
+        },
+        {
+          "field": "formula",
+          "sha256": "5453ba394f38838baf29285ac6142d37b379755f7936e45d167f48e5e8ed76ab"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "52200298006aa2937d88c0bccdcb3ddd70a923dc3afe2834c2ad0eb3704c587f"
+        }
+      ],
+      "question": "计算灰色关联系数时，省略分辨系数是否一定得到 0.5？",
+      "observations": [
+        {
+          "source_id": "grey-relation",
+          "lines": [
+            27,
+            45
+          ],
+          "sha256": "57b4e78613635dfc54b9ec178afbc455f08c08abc723d513499cb15865c5c982",
+          "scope": "GreyTheory 2.0.0 的 grey_relation",
+          "value": "0.5",
+          "finding": "默认采用 0.5，可指定 (0,1] 内的其他值。该系数参与逐点关联系数的分子和分母。"
+        },
+        {
+          "source_id": "grey2-incidence",
+          "lines": [
+            15,
+            33
+          ],
+          "sha256": "a55ab63e793c3bdb464cf4283d7d38692d5fb0f648d9fcf52e80e77b62c0b956",
+          "scope": "Grey_Model 的 gery_inci（固定提交）",
+          "value": "0.8",
+          "finding": "该实现把分辨系数命名为 alpha，缺省为 0.8，代入差值与极差构成的关联系数。复现实验时需写明实现和取值。"
+        }
+      ]
+    },
+    {
+      "id": "fuzzy-relation-composition-example",
+      "method": "fuzzy-evaluation",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "47deca5e7fb3235578840d8d22b15a8e38d7b4f9a67fa2239dedce249bfc2b68"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "35d39b1b29bc683a5ce8c276df8eac8ee846119111ce3cf8c01e067fc4ccf9d0"
+        }
+      ],
+      "question": "对同一对隶属向量，取小取大与乘积取大能否互换？",
+      "observations": [
+        {
+          "source_id": "fuzzy-composition",
+          "lines": [
+            482,
+            494
+          ],
+          "sha256": "7d7493d157da2b9deab2d5af01d69f6a0993fc378976ff41e46c205282fb8d9c",
+          "scope": "scikit-fuzzy 0.5.0 的取小取大合成",
+          "value": "先取小再取最大",
+          "finding": "将向量视作行与列，对应位置取较小隶属度，再从这些值中取最大值。"
+        },
+        {
+          "source_id": "fuzzy-composition-tests",
+          "lines": [
+            268,
+            272
+          ],
+          "sha256": "67afd382fd0f038b6e83cb8221259f0d5d118ef91dec6434c6f865bda0c92e64",
+          "scope": "scikit-fuzzy 0.5.0 的取小取大合成",
+          "value": "先取小再取最大",
+          "finding": "上游七维隶属向量算例的结果为 0.6。这里比较的是模糊关系的合成。"
+        },
+        {
+          "source_id": "fuzzy-composition",
+          "lines": [
+            514,
+            526
+          ],
+          "sha256": "4995077adf93ac99d113a01a90841315c757382915e40567e282b2c560cc45de",
+          "scope": "scikit-fuzzy 0.5.0 的乘积取大合成",
+          "value": "先相乘再取最大",
+          "finding": "逐位置相乘后取最大乘积。这与卡片另列的加权求和也有不同的聚合规则。"
+        },
+        {
+          "source_id": "fuzzy-composition-tests",
+          "lines": [
+            291,
+            295
+          ],
+          "sha256": "6f1e9be48f6323e26db8b54e914af5497b7e36c9a4b859a21b85c270f88a7e89",
+          "scope": "scikit-fuzzy 0.5.0 的乘积取大合成",
+          "value": "先相乘再取最大",
+          "finding": "对完全相同的两组隶属值，乘积取大得到 0.42。改变合成算子会改变输出。"
+        }
+      ]
+    },
+    {
+      "id": "seir-initial-group-accounting",
+      "method": "seir",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "661d25676d04cf8900e8bff674dbd0f523c7cc02ea1f84c4049f29ea447bed50"
+        }
+      ],
+      "question": "按人群分组记录初始舱室占比时，应逐组还是跨组合计检查人数分配？",
+      "observations": [
+        {
+          "source_id": "pop-accounting",
+          "lines": [
+            129,
+            136
+          ],
+          "sha256": "2f99547bc98af9bd8315bfce9aefb3d802297d7384cccfae7a10c5098636564c",
+          "scope": "Epiverse epidemics 0.4.0 的分组初始化",
+          "value": "逐组行和为 1",
+          "finding": "实现要求初始矩阵行数等于分组数，逐行检查占比总和与 1 的绝对差小于 0.001。该容差只用于初始化检查。"
+        },
+        {
+          "source_id": "pop-accounting-tests",
+          "lines": [
+            7,
+            26
+          ],
+          "sha256": "16fcf191d58d67f7b2fcaa6dcfe88bbd2d55ac913f258207484b611adb24b192",
+          "scope": "Epiverse epidemics 0.4.0 的分组初始化",
+          "value": "逐组行和为 1",
+          "finding": "官方样例给两个分组分别填入合计为 1 的五列占比，并通过校验。此例含一个额外舱室，核对的是按组记账的约定。"
+        }
+      ]
+    },
+    {
+      "id": "logistic-inflection-capacity",
+      "method": "logistic-growth",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "ac3f01f30164c212b33e9417498fe50719e1494dd3c9e741e5f670ac11fa19af"
+        },
+        {
+          "field": "formula",
+          "sha256": "a2e6da685c50626003719815134c4a79424b3e9964617807e45cc2cbec723806"
+        },
+        {
+          "field": "pitfalls",
+          "sha256": "9b18ce47b4fa99f280a2537043d0760bd311e8f38431751eea17509961accbcc"
+        }
+      ],
+      "question": "经典增长型 Logistic 曲线的拐点对应承载上限，还是上限的一半？",
+      "observations": [
+        {
+          "source_id": "growth-vignette",
+          "lines": [
+            138,
+            138
+          ],
+          "sha256": "ec730e7d82c961c48f6f3928ec3f3aad339f3702c573b1a41d660b24f98703f4",
+          "scope": "经典 Logistic，r>0 且 0<x₀<K/2",
+          "value": "K/2",
+          "finding": "指南将 t_mid 定义为达到 K/2 的时刻。在这些初值条件下，拐点出现在观测起点之后，增长曲线尚未达到上限。"
+        },
+        {
+          "source_id": "growth-inflection",
+          "lines": [
+            139,
+            140
+          ],
+          "sha256": "2bc6eaa3d187fb25d362f15dfd1b9def883e7145cf3ba481e54e1e645d3078f5",
+          "scope": "经典 Logistic，r>0 且 0<x₀<K/2",
+          "value": "K/2",
+          "finding": "结果字段说明把曲线的拐点高度明确定义为承载力的一半。"
+        }
+      ]
+    },
+    {
+      "id": "queue-kendall-waiting-capacity",
+      "method": "queueing-theory",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "1bcb038f23d72bf5d8cbffbf01e180e90f5dfaea44ecb312a0cc252074193dd5"
+        },
+        {
+          "field": "workflow",
+          "sha256": "091307763e111db72f9cf7affb08d51736e830e39dd7126df84e566d846fb69f"
+        }
+      ],
+      "question": "M/M/c 省略容量项且采用经典 Erlang C 时，所有服务台都忙会限制等候人数吗？",
+      "observations": [
+        {
+          "source_id": "ciw-kendall-capacity",
+          "lines": [
+            17,
+            32
+          ],
+          "sha256": "0c16c01335f0d0264a99b1e826fefaa275207ec4db876ac3f8b9b25b46ed8f26",
+          "scope": "省略容量项的 Kendall 记号",
+          "value": "等候容量无限",
+          "finding": "第三项给出服务台数；省略容量等后三项时，默认容量无限、客源无限、先来先服务。"
+        },
+        {
+          "source_id": "erlang-guidance",
+          "lines": [
+            19,
+            27
+          ],
+          "sha256": "870a70c0b44e343d14e04a490ca102f694a209c31ab3ff73465d14ce65140722",
+          "scope": "经典 Erlang C 共享队列",
+          "value": "等候容量无限",
+          "finding": "服务台数量固定，繁忙时请求可以进入无限等候队列，且假定不会中途离开。有限缓冲区需另行建模。"
+        }
+      ]
+    },
+    {
+      "id": "erlangc-productive-server-count",
+      "method": "queueing-theory",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "f6c5db8757d9f98bda6a3e3724c75e54039a1893a76cd7997833d023e14c62b9"
+        },
+        {
+          "field": "formula",
+          "sha256": "e59591ca410f1d5e1b62bf9987d9e05c76d771ef7898cee749e6e5091399f31f"
+        }
+      ],
+      "question": "排班人数包含不可服务时间时，计算利用率应以多少实际可服务的席位为分母？",
+      "observations": [
+        {
+          "source_id": "erlang-calculator",
+          "lines": [
+            105,
+            117
+          ],
+          "sha256": "835a14ecf9bb0175510df0b0be166b550a50147af18bb63e056244b3830d9d9f",
+          "scope": "PyWorkforce 0.5.1，20 个排班席位、折减比例 30%、流量 10 Erlang",
+          "value": "14 个有效席位",
+          "finding": "启用排班折减后，有效席位取 (1−折减比例)×排班席位的下整，利用率为流量除以有效席位。代入示例得到 10/14。"
+        },
+        {
+          "source_id": "erlang-tests",
+          "lines": [
+            21,
+            32
+          ],
+          "sha256": "69037e979611fb8208cc93dc7e7e49cadde322b9a2eaba71cb60321c5d9b3444",
+          "scope": "PyWorkforce 0.5.1，20 个排班席位、折减比例 30%、流量 10 Erlang",
+          "value": "14 个有效席位",
+          "finding": "测试使用每 30 个时间单位到达 100 个请求、平均服务时长 3，对 20 个排班席位启用折减，得到利用率约 0.714。"
+        }
+      ]
+    },
+    {
+      "id": "stock-forward-euler-increment",
+      "method": "system-dynamics",
+      "targets": [
+        {
+          "field": "formula",
+          "sha256": "1ed450a504f36f99874b72259d2a4db4f7d08daa2efea991e59bc8ff9c5e63e1"
+        }
+      ],
+      "question": "前向欧拉法中，给定存量与当前净流率，一个时间步后的存量怎样更新？",
+      "observations": [
+        {
+          "source_id": "pysd-euler",
+          "lines": [
+            2305,
+            2316
+          ],
+          "sha256": "0338f0e9818f3e2e086943558e1790fc1e43248680351d77f7b1ae0a73f1c677",
+          "scope": "PySD 3.13.3 的前向欧拉单步",
+          "value": "原存量加当前净流率乘步长",
+          "finding": "实现给当前状态加上当前导数乘 dt。采用流入减流出作导数时，dt 的时间单位应与流率一致。"
+        },
+        {
+          "source_id": "pysd-euler-tests",
+          "lines": [
+            74,
+            83
+          ],
+          "sha256": "df2e398bc9d00c75c84ba99ef9628bbb544af6ef23437c766a85e2595042964e",
+          "scope": "PySD 3.13.3 的前向欧拉单步",
+          "value": "原存量加当前净流率乘步长",
+          "finding": "局部误差测试用起始时刻和起始存量求导，再乘以步长加回起始值，作为一次欧拉推进。"
+        }
+      ]
+    },
+    {
+      "id": "stock-euler-step-refinement",
+      "method": "system-dynamics",
+      "targets": [
+        {
+          "field": "pitfalls",
+          "sha256": "e928069355efe498f0c679b3281d396e3aa37221ff93100e28fb229e8a0aff3d"
+        },
+        {
+          "field": "assumptions",
+          "sha256": "65533bf99f1190a0be83a56e9cc2fb43bbf34f0e1a80b9e3df73264b585e69f6"
+        }
+      ],
+      "question": "已有解析解时，如何检验当前时间步会不会主导存量仿真的误差？",
+      "observations": [
+        {
+          "source_id": "pysd-euler-tests",
+          "lines": [
+            185,
+            211
+          ],
+          "sha256": "2df744868726d2869afb87ea3db9b22fe5a18f8f43d12ae3c4963eb020151566",
+          "scope": "PySD 3.13.3 的欧拉收敛测试，有解析参考解",
+          "value": "逐步缩小时比较存量误差",
+          "finding": "每个步长都重新加载模型，并在对应输出时刻计算相对解析解的均方根误差。该组测试要求误差随步长减小而下降。"
+        }
+      ]
+    },
+    {
+      "id": "gm11-accumulated-background",
+      "method": "gm11",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "d77767cc9bdd0322e5926e8d11e1f90d39d8ce816c18a7a6909fde65e5da69d2"
+        },
+        {
+          "field": "workflow",
+          "sha256": "6b891ca12b5c28095b6aaf2c988bb971950636a419aea0832c1097b5c9537239"
+        }
+      ],
+      "question": "采用对半权重的经典 GM(1,1) 时，相邻均值取自原始序列还是累加序列？",
+      "observations": [
+        {
+          "source_id": "grey-ago-generation",
+          "lines": [
+            32,
+            44
+          ],
+          "sha256": "e058cebf08d860d197630bdc2c48ab379603d981335b94af3cf7b863ca512b26",
+          "scope": "等权相邻均值，背景系数取 0.5",
+          "value": "对一次累加序列的相邻两项取均值",
+          "finding": "先按时间方向累加原序列，再从累加后的序列构造背景值。系数为 0.5 时两个相邻时点等权。"
+        },
+        {
+          "source_id": "grey2-gm11",
+          "lines": [
+            35,
+            50
+          ],
+          "sha256": "5e56e6893c7b3ece318fd68da6814e3e710330dbc165741de230a4a2215b8e54",
+          "scope": "等权相邻均值，背景系数取 0.5",
+          "value": "对一次累加序列的相邻两项取均值",
+          "finding": "实现以累计和的相邻值求均值，将其负值与常数列组成回归矩阵，右端使用从第二项开始的原始观测。"
+        }
+      ]
+    },
+    {
+      "id": "gm11-background-weight-convention",
+      "method": "gm11",
+      "targets": [
+        {
+          "field": "workflow",
+          "sha256": "6b891ca12b5c28095b6aaf2c988bb971950636a419aea0832c1097b5c9537239"
+        }
+      ],
+      "question": "在 GreyTheory 2.0.0 中，把背景系数从 0.5 改为 0.8，两个相邻累加值的权重仍会合计为 1 吗？",
+      "observations": [
+        {
+          "source_id": "grey-ago-generation",
+          "lines": [
+            32,
+            35
+          ],
+          "sha256": "cddb0039543ae366597c23b888b734336d21322f71affb38674b11e308fa8070",
+          "scope": "GreyTheory 2.0.0，legacy 模式，α=0.8",
+          "value": "两项权重和为 1.6",
+          "finding": "代码对当前与前一累加值都赋 α；代入 0.8，两项各占 0.8。此模式在 α 离开 0.5 时不再给出凸组合。"
+        },
+        {
+          "source_id": "grey-ago-generation",
+          "lines": [
+            26,
+            35
+          ],
+          "sha256": "e731a5a1c043abd5f6e941289f662e877f020e5c38a3e5671283248a23a5a621",
+          "scope": "GreyTheory 2.0.0，corrected 或 standard 模式，α=0.8",
+          "value": "两项权重和为 1",
+          "finding": "standard 映射为 corrected。当前值用 α，前一值用 1−α，此例两项分别为 0.8 和 0.2。"
         }
       ]
     }

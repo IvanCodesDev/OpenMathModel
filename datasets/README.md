@@ -31,7 +31,7 @@ splits:
 
 ## 方法卡与陷阱卡
 
-方法原文和三语言配方沿用 Web 方法库的两份 TypeScript 数据。更新方法说明、公式或示例时编辑原文，新增方法时同步登记别名。编译器读取字符串字面量并核对关联赛题，可在仓库根目录使用以下命令。
+方法原文和三语言配方沿用 Web 方法库的两份 TypeScript 数据。方法检索还会读取 49 条英文导言、147 条适用场景译文和 49 条输出译文。修改中文原文时，复核对应译文并更新其 `source_sha256`。同一字段内的译文按原文顺序排列，编译时会检查条数和每条原文摘要。旧快照仍可使用原有语料。[方法卡检索译文](knowledge/method-introductions.en.json)
 
 ```shell
 node datasets/recipes/compile_method_cards.mjs build
@@ -43,17 +43,19 @@ node datasets/recipes/compile_method_cards.mjs audit --snapshot runs/archive/met
 
 Agent 可以用 `knowledge_search(kind="method")` 查方法，用 `kind="pitfall"` 查误用，再用 `knowledge_read` 按章节读取。方法卡提供 overview、selection、procedure、validation、recipe，陷阱卡提供 avoid、corrections、checks。建模方案接口的 `plan_proposal.method_evidence` 保留运行当时的来源和引用方。项目编写的建议在此追溯，论文参考文献沿用原有来源核验流程。
 
-首批外部核对覆盖 PCA、K-Means、层次聚类、线性回归和最短路。清单将 9 条卡片内容关联到 10 份上游文件，逐项记录固定版本、原文行号、适用条件和核对结论。`knowledge_read(card_id, section="external")` 可单独读取这些记录。对同一问题，系统按所登记的条件和值区分单一来源、多份原文一致、随条件而异、同条件有分歧。采用卡片的方案保存当次证据，供日后回看。[外部来源清单](knowledge/method-evidence.json)
+49 种方法均附上游依据，覆盖 110 条卡片内容、56 个问题和 92 份固定版本文件。调用 `knowledge_read(card_id, section="external")` 可查看实现、适用条件和原文行号。例如，PyMCDM 1.3.1 的 AHP 指南给出 `CR < 0.1`，默认实现接受等号。提议材料优先列出同一条件下有分歧的判据和出处，引用过长时指向 `external` 章节。采用卡片的方案保存当时的证据。[外部来源清单](knowledge/method-evidence.json)
 
 ```shell
 node datasets/recipes/compile_method_cards.mjs verify-sources
+node datasets/recipes/compile_method_cards.mjs verify-sources --git
 node datasets/recipes/compile_method_cards.mjs verify-sources --offline
 node datasets/recipes/compile_method_cards.mjs compare-source sk-kmeans f159b78dc59f250cdde8fe391a21f0bc871960ad
+node datasets/recipes/compile_method_cards.mjs compare-release scikit-learn/scikit-learn f159b78dc59f250cdde8fe391a21f0bc871960ad --git
 ```
 
-`verify-sources` 从上游取回固定版本，核对整份文件和指定行的 SHA-256，并将原件缓存在 `datasets/raw/method-sources/`。`--offline` 核验已有原件，缺件即报错。`build` 优先使用通过核验的缓存，缺失或损坏时重新取件。`audit` 离线比对发布快照和当前清单。CI 同时检查快照和原文，按清单内容复用缓存。
+`verify-sources` 核验文件和指定行的 SHA-256。GitHub 接口限流时可加 `--git`，直接从固定提交的文件树读取原件。两种传输共用按仓库、提交、路径和内容摘要绑定的缓存。CI 首次使用 Git 取件，缓存命中后用 `--offline` 复核。`build` 优先使用已核验的副本，`audit` 离线比对发布快照与当前清单。
 
-`compare-source` 取回候选提交，与缓存里的原版本逐段比较。原文唯一匹配时报告所在行。找不到原文或有多个匹配位置时，以状态码 2 提示复核。要采用新版本，需另行修改清单并重新构建。
+`compare-source` 比较单份文件，`compare-release` 比较仓库内所有已引用的文件。两者均可加 `--git`。同一段原文出现多次时，工具核对原版本和候选版本的相邻内容，只有能唯一定位时才接受。所有引用可定位返回 0，内容改变、位置仍有歧义或确认原文件已移除返回 2。批量报告在 `methods_to_review` 列出受影响的方法。网络或版本核对失败返回 1，并保留已查结果与错误。要采用新版本，需更新清单并重新构建。
 
 ## 官方赛题采集（Wave A）
 

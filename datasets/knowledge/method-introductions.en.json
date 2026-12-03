@@ -1,0 +1,1181 @@
+{
+  "version": 1,
+  "methods": {
+    "data-cleaning": {
+      "scenarios": [
+        {
+          "source_sha256": "0c94104f9c9feb57dd3642cf4e92973a62a1953cbfa675903df74d51882dfc83",
+          "text": "Raw observations contain missing values, sensor drift, or data entry errors."
+        },
+        {
+          "source_sha256": "0818bc0993edd0ba24ca6aef82a7f03d8dc329c31a7388733f3b2ef06d467308",
+          "text": "Data from different sources use inconsistent units or definitions after merging."
+        },
+        {
+          "source_sha256": "d7bfc5d8a92b9fcacc800f6803cf5aa583f8d20fc6ab7ce2d65e8f8ce047b990",
+          "text": "A few extreme values substantially affect means, regression coefficients, or clustering results."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "45aea4a118b1d99f73a5b9998349578d977d4206493311fe9ca006101cf304ca",
+          "text": "A cleaned dataset, a processing log, flag columns for missing values and anomalies, and a report comparing the data before and after cleaning."
+        }
+      ],
+      "source_sha256": "4d2a9285839e109ffd4099ac4a59c46d8aacf6dcf20a7db5ac9784e4effc635b",
+      "text": "Before modeling, identify why data are missing and where anomalies originate. Choose deletion, imputation or robust treatment so that a few bad observations do not dominate the model. Record the assumptions introduced by each treatment and revisit them in the sensitivity analysis."
+    },
+    "interpolation-fitting": {
+      "scenarios": [
+        {
+          "source_sha256": "112138e15a71b68f83071d90be88b268cd2a6d5f47bb731427112feb48c32e71",
+          "text": "Observations are sparse but the next model needs a continuous function or a denser grid."
+        },
+        {
+          "source_sha256": "e7b7f20bc1ef1775482a18935be8bb9cc2fec96a0c3303d082343b3d352d9286",
+          "text": "Infer an empirical formula and its parameters from experimental data."
+        },
+        {
+          "source_sha256": "81f7818e82b2b5538b527d4f1e0a065478477a8192e7e52fcda9e0f5a1e0c9a4",
+          "text": "Reconstruct a continuous field such as temperature, concentration, or terrain from spatial samples."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "78ab9abb8b8aa235c83211d50f5cbe3118954675d334961ae9591fe1568932e1",
+          "text": "Continuous function, values on a denser grid, fitted parameters, and residual diagnostics."
+        }
+      ],
+      "source_sha256": "f05330eea89d12d54a3ec25df720072891ad2c33a84fec127cfe3253ee7625c7",
+      "text": "An interpolating curve must pass through every observation. It suits reliable data that need a finer grid. A fitted curve permits residuals and can extract trends from noisy data. Confusing these two objectives is a common mistake."
+    },
+    "correlation-diagnosis": {
+      "scenarios": [
+        {
+          "source_sha256": "eaf4ece6a65c5bde0e3e577af3dca26e4017af5f0a04c2a2ce9e0e975ea5d44b",
+          "text": "Screen explanatory variables before regression modeling."
+        },
+        {
+          "source_sha256": "45a426272f7cdd6565f90b96b2431640ba957c8c9642939c67e9fb103eb89099",
+          "text": "Remove redundant indicators from a composite evaluation system."
+        },
+        {
+          "source_sha256": "6ba300b83c9d9c5d29b1eaf3e36a8f859548dc2e995d296da13c9ad69c1fa3f3",
+          "text": "Explore the structure of high-dimensional features before modeling."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "d3fdf1fbf37abcfac42d35566c167bb0f1491ebe35ac676c6c01e13c7078a996",
+          "text": "Correlation matrix, variance inflation factor table, groups of redundant variables, and recommendations for variable selection."
+        }
+      ],
+      "source_sha256": "4c3dbe79d2e7ecbe90e0e63cd755e64da787459894a57f8b59722831834c55be",
+      "text": "Measure the strength of linear and nonlinear associations between variables before regression, scoring or dimensionality reduction. Identify highly redundant groups of variables so that collinearity does not distort coefficient estimates or give the same information repeated weight."
+    },
+    "linear-regression": {
+      "scenarios": [
+        {
+          "source_sha256": "1e669c85b21fc7c47c2e7c8bcffceab57561cff0b99708a41aa924d1adf5070d",
+          "text": "Analyze factors that influence an outcome."
+        },
+        {
+          "source_sha256": "9e25547e5d41aef70d69f2eacb228b989b3f20e8ef2388399b8f75f121b70ea2",
+          "text": "Build an interpretable baseline for predicting a continuous indicator."
+        },
+        {
+          "source_sha256": "f22b8a78bae28056c91f3b745f814ebc9ac2453eb9cae89b1744305cff91dd3f",
+          "text": "Report coefficients, intervals, and statistical significance."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "063571c60e0601707ef79a93a54a02e378ca218c6038ac0df533ef4861599785",
+          "text": "Predictions, regression coefficients, confidence intervals, and diagnostic statistics."
+        }
+      ],
+      "source_sha256": "fc4cad420b745839195c627fa1722345418c3115af3b0a2f433f1a875e1945f5",
+      "text": "Estimate a continuous response from a linear combination of explanatory variables. Use confidence intervals, significance tests and residual diagnostics to quantify the direction and uncertainty of their associations."
+    },
+    "regularized-regression": {
+      "scenarios": [
+        {
+          "source_sha256": "f90393f80f70d5e6a02f3ee82433ac1a3a7c73aec368a305cece8ce640c0d540",
+          "text": "Predictors are highly correlated and ordinary least-squares coefficients are unstable or have unexpected signs."
+        },
+        {
+          "source_sha256": "9c05d5b05e6352e73044d735c952bb0c5b99ef77ce2dc542a5041fcee40fbb6c",
+          "text": "Select key factors automatically from a large number of variables."
+        },
+        {
+          "source_sha256": "fece10115197884399f01bb65c0c4a3229d06bcf5717cfda28658f5f47aa7293",
+          "text": "There are too few observations to support unbiased estimation of all predictor coefficients."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "4d0307190a0a722fe9774bc346d061538e690467471ba6d180218c1bf05593ae",
+          "text": "Shrunken coefficients, selected variables, predictions, and a cross-validation curve."
+        }
+      ],
+      "source_sha256": "58ca7ef88ae46c301b22fb30ec898195bed006955c0ad5d2d4632f4c3d2a22ac",
+      "text": "Add a coefficient penalty to the least-squares objective. Ridge uses an L2 penalty to shrink all coefficients and counter collinearity. LASSO uses an L1 penalty to shrink some coefficients to zero and select variables. The elastic net combines both penalties."
+    },
+    "principal-component-analysis": {
+      "scenarios": [
+        {
+          "source_sha256": "e6bd905a963647f208afda4b005971f4566ef4ef95e1212753e6ac14f3ae894f",
+          "text": "Compress high-dimensional correlated indicators."
+        },
+        {
+          "source_sha256": "68833b170e109184988f7a32abfeba06cff0828c1eeef145d91707a42efd08b3",
+          "text": "Build a composite index or low-dimensional inputs for a subsequent model."
+        },
+        {
+          "source_sha256": "30385efcbaa6f5fb553fdf201e42b1a4b80781955732084f63bd341c57ada30c",
+          "text": "Explore the data visually in two or three dimensions."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "3a3a8957afbc40ba9b59b1c98f093e3fe5b6ccafaabc34eae86116463a0e5e3f",
+          "text": "Principal component scores, loadings, and explained variance ratios."
+        }
+      ],
+      "source_sha256": "a5b96d6027ea22c26c180013cbe67e4a8789ccdcf72c8c1832a4c93069420e5f",
+      "text": "Linearly transform correlated variables into orthogonal components ordered by decreasing variance. Reducing the number of dimensions while retaining as much total variation as possible can mitigate collinearity and aid visualization."
+    },
+    "hypothesis-testing": {
+      "scenarios": [
+        {
+          "source_sha256": "a871adb42fccd6952a1fdc196ceb575a6879e37a74a84169bd9ffa44177a5f98",
+          "text": "Compare means or proportions across two or more groups."
+        },
+        {
+          "source_sha256": "1b2226a0dee0590fbec670f07ca7eda7a45c82a83e3f8875af6d737dc546a378",
+          "text": "Test the independence or correlation of variables."
+        },
+        {
+          "source_sha256": "2510fa2118b9f737e5926385e43116a4bcbe9e05e9d4331468aaa5c07ed25818",
+          "text": "Evaluate effects before and after an experiment, policy, or strategy."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "a5afdc69282f866343936a19c89b2ab0fa4cd2a1f73ef480570c79329a6826e4",
+          "text": "Test statistic, p-value, effect size, and confidence interval."
+        }
+      ],
+      "source_sha256": "04326fc336cb6305ee74017c863fad8f999a89786b06b0f390781e00deeaf7a9",
+      "text": "Compute a statistic and its p-value under a prespecified null hypothesis. Control the probability of wrongly rejecting it and interpret the effect size and confidence interval to judge the practical importance of a difference."
+    },
+    "markov-chain": {
+      "scenarios": [
+        {
+          "source_sha256": "b4dc55bb8c6450e0e4e9582fec6e33f80f5b37a6dd63cfd94136067601a17570",
+          "text": "Model transitions between equipment health states, credit grades, or customer segments."
+        },
+        {
+          "source_sha256": "e7fc0735844df7526568f467d800669107ad7dde213485e379fde8e5d6a2edc1",
+          "text": "Track the evolution of queues, inventory levels, or channel occupancy."
+        },
+        {
+          "source_sha256": "ff3adf7090d5a3e1ad88d860960660b4b9f17ca31678ce717ea42e48bebb8b1b",
+          "text": "Estimate long-run state proportions or mean first-passage times."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "d49c9b26b671b86d37b32aa6d496f43914ec81fa4b1bdbb2c24d09c7ac02699e",
+          "text": "Transition matrix, n-step transition probabilities, stationary distribution, and absorption or first-passage times."
+        }
+      ],
+      "source_sha256": "fd895ae62159110fdee45bea753840ee63cc348889aa57e025a0f41f3f1d2df9",
+      "text": "Assume the next state of a system depends only on its current state, independently of its earlier history. A transition probability matrix describes the evolution of states and yields multi-step transition probabilities, a stationary distribution and first-passage times."
+    },
+    "gm11": {
+      "scenarios": [
+        {
+          "source_sha256": "0e91027e6b199fa382faa6601044f6cfb67c5b0a7ea3d432b7a090becc7c4cc1",
+          "text": "Annual data or observations collected at successive stages provide only 4 to 20 data points."
+        },
+        {
+          "source_sha256": "68d85b45bbb13e02a0594e75cc0bd6f7afff93230aecf7034654734f14ba2e4c",
+          "text": "There is too little history for ARIMA or machine learning."
+        },
+        {
+          "source_sha256": "82320f0bc1a7e7c3b3e4ab2528b57ddfe00dfe119c10a8640e86392b362025a0",
+          "text": "The series has an approximately exponential, monotonically rising or falling trend."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "35a3179c03db02d08fa8fe61ebe453af46b9459347ae9ffb94fb5773598c921c",
+          "text": "Fitted values, extrapolated forecasts, development coefficient a, and accuracy grade."
+        }
+      ],
+      "source_sha256": "7ef78656c0e30cf9d7992908eb7049a16ebbbb906f7172b7678d75b8b25ded29",
+      "text": "Accumulate the original series once to turn random fluctuations into a more regular, approximately exponential series. Fit a first-order differential equation and reverse the accumulation. This supports short-term trend forecasting when there are too few samples for a statistical model."
+    },
+    "arima": {
+      "scenarios": [
+        {
+          "source_sha256": "bd9602435037d545162c270ade58d32f0186accef4637b274e0048174178b898",
+          "text": "Produce short-term univariate forecasts of sales, flow, or load."
+        },
+        {
+          "source_sha256": "2f90876e3d2b49ceac7845e75eae28848e42cf1ab0195b665aba25970d5665d4",
+          "text": "Differencing can remove the trend from a series."
+        },
+        {
+          "source_sha256": "0b0ec2b472e4d074d8b8250174c2bee1437b5ea3a60f6814aead56e293147d6f",
+          "text": "Build a baseline with statistical intervals and interpretable parameters."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "3bbfd4320fac311b403980ad3606b775a3ded7be15cb376968c4c0dcc55110ed",
+          "text": "Point forecasts, confidence intervals, and residual diagnostics."
+        }
+      ],
+      "source_sha256": "f8280707965708c2fd9137c4c16c05c2b21c742b61e31c1cdb50a3458b36ca53",
+      "text": "Difference a nonstationary series until it is approximately stationary, then model its autocorrelation with a linear combination of past observations and past disturbances. This provides a univariate baseline forecast when the time ordering is clear."
+    },
+    "xgboost": {
+      "scenarios": [
+        {
+          "source_sha256": "c537d85cd42665a2443500135ceea3f5dc8a7fd30b4aa34a5dd1670a1b4ed6c4",
+          "text": "Perform regression or classification on structured tabular data."
+        },
+        {
+          "source_sha256": "739c88566a4f8e2ede721d7dfd7157db982db707e1b43a549ee42156aa13628e",
+          "text": "Predict demand, prices, or risk when the relationships are nonlinear."
+        },
+        {
+          "source_sha256": "45cbb7d683e8e693c69238410124b537814adbbe5992a3dce1e12759f8a41701",
+          "text": "Explain the importance of individual features."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "8cb749d3a4b858a023111931229df6be554ab885e7305fa26b2a5cd1212f6481",
+          "text": "Continuous predictions, class probabilities, or ranking scores."
+        }
+      ],
+      "source_sha256": "646b345c118d57b58d5e71d0fbd83afc4f59fbf26e191384dd0780cc77f5769b",
+      "text": "Build an additive tree model by fitting the negative gradient of the loss at each round. A second-order Taylor expansion, regularization of leaves, row and column sampling, and a default direction for missing values improve accuracy and generalization."
+    },
+    "bp-neural-network": {
+      "scenarios": [
+        {
+          "source_sha256": "c7c99235fc9818550de5fa3534891d5628fa1cffc1cc193ed6a3d6b574f76b25",
+          "text": "The input-output relationship is clearly nonlinear but its mechanism is unknown."
+        },
+        {
+          "source_sha256": "3ba2a677fa15dbf3570f4604a75fa0c26fc09167337ce957ddacfc6fc0f64f69",
+          "text": "Fit a mapping with multiple inputs and outputs."
+        },
+        {
+          "source_sha256": "95a3ded16c4a458bbb07aca3cf0bd5a8e4408c7061f223bc5f691f0da40cf7a1",
+          "text": "Classify or regress with thousands of samples available."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "40cf0deddd101276a8fda3c8182c4772f408b0b335da7c47ad9a1abc589dce05",
+          "text": "Predictions, training and validation loss curves, and network weights."
+        }
+      ],
+      "source_sha256": "821bd9aa9cb9fd013c9cce600773b891b6e46c066e52d6973f0ab798985bce41",
+      "text": "A feedforward network has an input layer, hidden layers and an output layer. Error backpropagation adjusts the weights layer by layer. With sufficient samples the network can approximate arbitrary continuous functions."
+    },
+    "lstm": {
+      "scenarios": [
+        {
+          "source_sha256": "93718271af788db000bce0b4a6cbe13db85d11a981c7827619d48d599061a8cf",
+          "text": "Forecast multivariate time series."
+        },
+        {
+          "source_sha256": "cfa34aed8e78b8e44d42903bc9cb50ff759313f2239d0cf1d85343632f8a10d1",
+          "text": "Model long lags, nonlinear behavior, and fluctuations at several scales."
+        },
+        {
+          "source_sha256": "da4dca2685abcba63bc9f2efc0152c306e47b232d54f038d21ce0664600dfa66",
+          "text": "The dataset is large and iterative training is feasible."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "00c80e34b5ad7da8b29e0dcdcf2bc7dd540a2fcde25242ea826a0944e6650187",
+          "text": "Single-step or multi-step continuous values, or class probabilities."
+        }
+      ],
+      "source_sha256": "9e22408be2da17ce425c53cd836c84739f56613b9e00f59496212307e2a6bf80",
+      "text": "Input, forget and output gates control how a memory cell retains and updates information. This allows a predictive model to learn from long sequences, multiple covariates and complex nonlinear relationships."
+    },
+    "prophet": {
+      "scenarios": [
+        {
+          "source_sha256": "295b728d99d379fa16ae7665ffdd5ebb634e27d696c43d55fd9d3608402dd131",
+          "text": "Business indicators exhibit weekly, monthly, or yearly seasonality."
+        },
+        {
+          "source_sha256": "1402d4f8054c0b69e04fda01d296e3df4ad16e489b08cb970fbb9914694f1451",
+          "text": "Holidays and unplanned events have pronounced effects."
+        },
+        {
+          "source_sha256": "7973855723bb4bb4e06bbe6300f086ff364ccd69e7f7354c2872f2627430a5fd",
+          "text": "A series has many gaps but covers a sufficiently long time span."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "a7221c9e1594ef9fe06eb40bbb92e0814ad5b64852f5a66bef26d9fbe10e1947",
+          "text": "Forecast yhat, lower and upper bounds, and trend and seasonal components."
+        }
+      ],
+      "source_sha256": "51d6a03854db16fab86e3cf808f33fbc1adfaa0468213d61853c5c2b2d03ef00",
+      "text": "Decompose a time series into a piecewise trend, multiple seasonal components, holiday effects and random error. Interpretable parameters provide a quick baseline for business forecasting."
+    },
+    "logistic-regression": {
+      "scenarios": [
+        {
+          "source_sha256": "b7b0e86813e786139c9398b674cc712291b4aa077586a0c4ab69ee4d281bdb2f",
+          "text": "Build a binary or multiclass classification baseline."
+        },
+        {
+          "source_sha256": "7fd46c8819ac7d4354a5eaa3f853fe030a0523ead89a8e098b6387325132c95a",
+          "text": "Score risk or estimate event probabilities."
+        },
+        {
+          "source_sha256": "f3f5793974c8c4a7bdf110913430b234aff6f6ab4423c5c5432839a951520aa0",
+          "text": "Interpret coefficient signs, assess statistical significance, or calibrate predicted probabilities."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "38ee949c5f120334825092361b6f2d2082cb526c05cb3b85fe4d7b5e7477afb9",
+          "text": "Class probabilities, predicted labels, and coefficients or odds ratios."
+        }
+      ],
+      "source_sha256": "4aca63185e9da239200150283247c2d9058ff41fe7264ce9209a714f50e5886f",
+      "text": "Apply the logistic function to a linear combination of features to obtain an event probability and estimate the parameters by maximum likelihood. Convert coefficients to odds ratios to interpret associations between features and classes."
+    },
+    "svm": {
+      "scenarios": [
+        {
+          "source_sha256": "a6147941465806948d58001303cb15b8a8f7391d1ec1281359383e11cf6a8def",
+          "text": "Classify high-dimensional data with a small or moderate sample size."
+        },
+        {
+          "source_sha256": "e303df64a5e4c0b23fda175213d482aa2ad629434a3b7b8c9d1146691ee7029d",
+          "text": "Work with text, spectral, or shape features."
+        },
+        {
+          "source_sha256": "99745745220e04d8dc821fd2e771c5dc93f5cc6b55da880b1c74f420b30f338b",
+          "text": "Class boundaries are complex and observations are limited."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "abec765267c8eda15c29ce7abb7a9daf6ecec4c6c87fb2994484c92055369ae0",
+          "text": "Class labels, decision function values, and optionally calibrated probabilities."
+        }
+      ],
+      "source_sha256": "7a59e409ce745108c603b8b832edc468379a2136fc8065466c344c2169968771",
+      "text": "Construct a decision boundary by maximizing the margin between classes. A kernel implicitly maps data that cannot be separated linearly into a higher-dimensional space."
+    },
+    "random-forest": {
+      "scenarios": [
+        {
+          "source_sha256": "ae888577e674178678e73885c02064c4a33f86da048d4c4fbe8d97cb2b429052",
+          "text": "Classify or regress on tabular data."
+        },
+        {
+          "source_sha256": "ee81b003e54f3b4925e9571bb6faa1ca2d2bfcb7dd5a64d6722bbcf73cea9282",
+          "text": "Variables interact in complex ways and data contain missing values or anomalies."
+        },
+        {
+          "source_sha256": "013c30e7d40cb8148cda61cab936c638eecb944d9be2553813186e71d99a72c7",
+          "text": "Build a nonlinear baseline and compute permutation importance."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "068fee4269f9a0f6c4c1f48144468368dee1dbb7103825d47c77f6a091b90a00",
+          "text": "Class probabilities, labels chosen by voting, or continuous predictions."
+        }
+      ],
+      "source_sha256": "7212871f8046d69e525f8f9c6c608958d4c70ad4749191bd15f923dbff87517f",
+      "text": "Train multiple decision trees on repeated random samples of observations and features. Voting or averaging reduces the variance of a single tree and enables robust nonlinear fits with little preprocessing."
+    },
+    "kmeans": {
+      "scenarios": [
+        {
+          "source_sha256": "e584f4bd231c5b2efda6354d033ee27ee31179284e14548c31ff95bd8c28c9bc",
+          "text": "Segment users, sites, or regions into groups."
+        },
+        {
+          "source_sha256": "124b15b8bba01fef65d7a77f4d982ca5d1913aa53761a49f1a191985b561fc2a",
+          "text": "Develop strategies for different segments or generate representative points."
+        },
+        {
+          "source_sha256": "b88ca46a7625e1a438b5540247730555a1dbf33b7d216a59ce43ad45d604e17e",
+          "text": "Discover structure before optimization or forecasting."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "53813b45a17f988de4e35b10592f6b4db7dcad531930f49d2892a338db0debb9",
+          "text": "Cluster labels, centroids, and the within-cluster sum of squares."
+        }
+      ],
+      "source_sha256": "16212c861c009000fdd41f641cf57226aa430b8154e477f9099c0f689b419bff",
+      "text": "Partition samples into K clusters by minimizing the sum of squared distances from each sample to the centroid of its cluster. This is suited to finding compact, approximately spherical groups of comparable scale."
+    },
+    "hierarchical-clustering": {
+      "scenarios": [
+        {
+          "source_sha256": "61dfcf245832e73c00bc4b11c66cd33f81ca1d97e7aa29993a623d5891bba379",
+          "text": "Inspect the hierarchical structure of a small or moderate sample."
+        },
+        {
+          "source_sha256": "25aa045ea0cd6e0f84133c6b2f8dd8eabeb7f1b5caf7a60ace44e7c120841747",
+          "text": "Analyze hierarchical relationships among species, regions, indicators, or products."
+        },
+        {
+          "source_sha256": "2202f8c9838b99f657307195e21cf1b96c6744ff03bc47cb4336dcd4207ec6de",
+          "text": "Determine the number of clusters after the analysis."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "5a38ee0eb988d2d2db1f0b2c4f23950686ccdffcd6bc4df8117b0c0736a46c38",
+          "text": "Dendrogram, linkage matrix, and cluster labels at a specified level."
+        }
+      ],
+      "source_sha256": "ee78a7b47397c987031502a73438416734ed56294f4af48746bab331a85ce60f",
+      "text": "Use distances between samples to merge clusters from the bottom up or split them from the top down. The resulting tree diagram displays relationships among groups at multiple scales."
+    },
+    "dbscan": {
+      "scenarios": [
+        {
+          "source_sha256": "205ba1c1103f11f5823e1d59d62f5d9887744b170c7e03aa503e558e1d4f98d5",
+          "text": "Analyze spatial trajectories and identify anomalous events or hotspots."
+        },
+        {
+          "source_sha256": "c8d3133abd3caf46d1f47e68890a9c18a63f38bef421385dd6aa52506b7fa4f4",
+          "text": "Clusters are nonconvex and the data contain considerable noise."
+        },
+        {
+          "source_sha256": "769d2e2e4d817016b7dc603c360f84b1b1e1f4ad97e2194b6c0efbc772b3f17a",
+          "text": "The number of clusters should not be specified in advance."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "5e7b39ffe542d45e787772b3f1f9588be27474a99f35dfc3d5a736d293fff460",
+          "text": "Cluster labels, core samples, and the noise label −1."
+        }
+      ],
+      "source_sha256": "5438cc7765803d1c0f6ddf687fb1597d53912e4e138794620cd77e027aaf39a8",
+      "text": "Define core points by a neighborhood radius and a minimum count of samples. Expand clusters from dense regions and label isolated points as noise. This can detect groups of arbitrary shape."
+    },
+    "linear-programming": {
+      "scenarios": [
+        {
+          "source_sha256": "706cd20397b53e2780a93dea3911404b037510b3defa3a87288274e89934758d",
+          "text": "Allocate budgets and production capacity."
+        },
+        {
+          "source_sha256": "1929a9c7f539b256e5c9d10acf4ca0b95a99f14663fe2741daac8574eb7efa4a",
+          "text": "Plan transportation, blending, or production."
+        },
+        {
+          "source_sha256": "74338148e549bc3549b0e8ebc8625645fa7898973b9841cb6b1a4407e757c683",
+          "text": "The objective and constraints can be expressed linearly."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "20ab1edd04fef620ab2c3b27405015f8812cebaf069aeff679b6f12b374ddb63",
+          "text": "Optimal decision variables x*, objective value, dual values, and constraint slack."
+        }
+      ],
+      "source_sha256": "7d43bb93e61f0991bf97a679446a72564c0efc206de398e3c41d9f8f4ca8613a",
+      "text": "Find the optimal combination of continuous decision variables under a linear objective and linear equality or inequality constraints. Applications include resource allocation, blending, transportation and production planning."
+    },
+    "mixed-integer-programming": {
+      "scenarios": [
+        {
+          "source_sha256": "5c6c4f2c833d47d0d4bb91f9ff9b5029285d9c90530e4576c0b1bab1c596d920",
+          "text": "Plan facility locations, shifts, routes, or loading."
+        },
+        {
+          "source_sha256": "14edfc7e05cce10103a91638efc285fc69a80cbadad9bdddd9d21cb58e353965",
+          "text": "Decisions involve starting or stopping, making a selection, or incurring fixed costs."
+        },
+        {
+          "source_sha256": "dc731985db65e0a8444b253f0148fec010240784d5fce40eb65f2382f267b18f",
+          "text": "A moderately sized problem needs a proof of optimality or a bound on the optimum."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "3d882e7e1599a19835ec15ae4ac6a546632d295e9dedbad602742785f3ee594b",
+          "text": "Feasible discrete plan, objective value, lower and upper bounds, and optimality gap."
+        }
+      ],
+      "source_sha256": "2b617fdd81087d2f6bd70bc6996d48f46a8c24100fb323d0626a8fe50f98fe1b",
+      "text": "Add integer or binary variables alongside continuous variables. Algebraic constraints express selection, quantities, precedence and fixed costs. Algorithms such as branch and bound solve the resulting problem."
+    },
+    "dynamic-programming": {
+      "scenarios": [
+        {
+          "source_sha256": "bad674a637abc3a6da7b178e72c39a726c9f87ea8bca404cbdb71cd4cacb005e",
+          "text": "Make inventory, production, investment, or scheduling decisions in stages."
+        },
+        {
+          "source_sha256": "de3d76af63e25abc4f0f4cd4564aaa1014b00bfadf7aa9b107284af35efa26cf",
+          "text": "Optimize combinatorial problems involving knapsacks, cutting, paths, or resource allocation."
+        },
+        {
+          "source_sha256": "31bbced043ee1caca1e26b2d9cdf9e0dde082ff5afd63fb05b04698e7335b10c",
+          "text": "Recover the optimal policy as well as its value."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "bc65016c85fdcd975ce638054c488845b1f6c81496d863e68335a0ba81a94169",
+          "text": "Optimal objective value, optimal decisions at each stage, and the state trajectory."
+        }
+      ],
+      "source_sha256": "b71947bbf58944f493ac93c2acf8d2bec5a13c59676fc31879c2ec0453fb1a84",
+      "text": "Decompose a multistage decision problem by stage and state. Once the current state is specified, earlier decisions need not be retained. Optimal substructure then allows a recurrence from boundary conditions to a globally optimal policy without exhaustive enumeration of exponentially many alternatives."
+    },
+    "multi-objective": {
+      "scenarios": [
+        {
+          "source_sha256": "ec9cb64d24d18a5825fe5ef215544ea91693a192ca030c1f85ffbd9accbb9368",
+          "text": "Coordinate economic, environmental, and social decisions."
+        },
+        {
+          "source_sha256": "4a351241c476cfb439854b552ea555a82a1752106d7b79d270f8275e710e3eb8",
+          "text": "Trade off efficiency against fairness."
+        },
+        {
+          "source_sha256": "0ac0bd2408a34be8d97f4be5b486cd2d89b5d8872c7c66694df73d61cdd7139e",
+          "text": "Reviewers need to compare solutions under different preferences."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "c838300b15240a6085560907b3bc4807bb1149b644237e865b7b156b9e93527c",
+          "text": "Pareto frontier, trade-off curves, and a recommended compromise."
+        }
+      ],
+      "source_sha256": "a6cfd506d9f48ee82b87a5f4dd34ad3a7472a8032bcb2298f03643cac42c19d3",
+      "text": "Handle conflicting objectives such as cost, return, fairness, risk and environmental impact. Find the set of Pareto solutions for which improving one objective requires sacrificing another."
+    },
+    "genetic-algorithm": {
+      "scenarios": [
+        {
+          "source_sha256": "d1ae3d600a8f11ce04e653832ed2df5da6cde89e6b34d9aaf275028d92146c7d",
+          "text": "Optimize combinatorial problems such as routing, layout, or scheduling."
+        },
+        {
+          "source_sha256": "683bdeb94dd62716d76fa9a3f098dd174b42950d4bbd00359fd1b11860fa0462",
+          "text": "The objective is nondifferentiable or evaluated by a black-box simulation."
+        },
+        {
+          "source_sha256": "11db7434a7e9e3cbe9e37b4e8f398a5fe1b808ebe0e67c86d53453e760836939",
+          "text": "Exact algorithms struggle to solve a large instance within the time limit."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "0ddd83131d1d8a3f0ed020904fff6ae5fd5fa256a11ace99e406ff7ea2cbcbf1",
+          "text": "Approximately optimal solution and its convergence history."
+        }
+      ],
+      "source_sha256": "765952559e4de517fc15d554eba4fbbb5c6da55ba5d81c876ad0d867317f8055",
+      "text": "Encode candidate solutions as chromosomes and search a complex space iteratively through selection, crossover, mutation and elitism. The approach suits nondifferentiable, nonconvex or distinctly combinatorial problems."
+    },
+    "simulated-annealing": {
+      "scenarios": [
+        {
+          "source_sha256": "21159b9bb992bf65031ade3d9f09de45e4e9cb2d4fe89f03a94cb51ef6079410",
+          "text": "Solve combinatorial problems such as the traveling salesman problem, nesting, or facility location."
+        },
+        {
+          "source_sha256": "572c3b281f30aeafa01e8540b8d4c29074c0c85e29f848b2c6b8c228a041fe95",
+          "text": "Optimize a continuous objective with many local extrema."
+        },
+        {
+          "source_sha256": "b8151300b27db4eaed83bbe94b51867881d1c59cd0927ed9c1aec220af553d2c",
+          "text": "Use single-point search when the computing budget cannot maintain a large population."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "d3311ecae55c32e1ef34db22f9a6ec811035731ed60c6bb3203c7a49343a4800",
+          "text": "Approximately optimal solution, objective value history, and acceptance rate curve."
+        }
+      ],
+      "source_sha256": "4a90f9e2c85e60011dbd5c2613b829194aab71d6e1388f878ec104a5cd431246",
+      "text": "Simulate the annealing of metal. At high temperatures, accept worse solutions with a relatively high probability to escape a local optimum. Cooling gradually concentrates the search on high-quality solutions. This suits single-point search for combinatorial and continuous optimization."
+    },
+    "particle-swarm": {
+      "scenarios": [
+        {
+          "source_sha256": "c20b153b093f7a66be6b99efa8a0e70d98200e0e0b27023308874879ff88ded6",
+          "text": "Optimize continuous parameters or calibrate a model."
+        },
+        {
+          "source_sha256": "5372a9245a7310ffcd7403ba55895bd2b6cb51aa7a25a8ab31ce573a8dc8e92f",
+          "text": "Optimize engineering shapes, structures, or control parameters."
+        },
+        {
+          "source_sha256": "ab68c1b21d81d1e2a232f28593332e51ac704fa01c33496d9ee0f3eab2a70e45",
+          "text": "The objective is a black-box simulation and each evaluation has an acceptable cost."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "62764294bed20e07f0f3a09b28e35c561f1fbbd085ed14cbdc254d221e1fbbde",
+          "text": "Best position found by the swarm (gbest), best fitness, and convergence history."
+        }
+      ],
+      "source_sha256": "f411c41495f40b0193004bc2781918c2e61b55da6999204290db7eefbf70c3fd",
+      "text": "Treat candidate solutions as particles flying in the search space. Each particle adjusts its velocity and position using its personal best and the swarm's best so far. Sharing information brings the particles rapidly toward high-quality solutions, especially for continuous variables."
+    },
+    "ahp": {
+      "scenarios": [
+        {
+          "source_sha256": "67caae090863616671a3bc9b05c96495ed2cc12508896b8cd9fe0f44b8268837",
+          "text": "Build a composite evaluation with a clear hierarchy of indicators and limited data."
+        },
+        {
+          "source_sha256": "5a0b77521a20ba20f49bfc64eeee93335614e4c2dd506e91eb8134bdbec83780",
+          "text": "Select alternatives when expert knowledge is important."
+        },
+        {
+          "source_sha256": "f479502c3d43617b2219fe3374eb8bcd2345308609358aeafcf4eaf2d4665c50",
+          "text": "Explain where the decision weights come from."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "696df1f2afa62e8f1db1dac207134c9fdd55a97c46605d896812db3b07140a65",
+          "text": "Indicator weights, consistency test results, and ranking of alternatives."
+        }
+      ],
+      "source_sha256": "2ee48c5aab2788e2c0a8285ff3587b26751182c758905cf52912527b3902a666",
+      "text": "Break a complex decision into levels of objectives, criteria and alternatives. Calculate weights from pairwise comparison matrices and use a consistency test to check logical contradictions in expert judgments."
+    },
+    "entropy-weight": {
+      "scenarios": [
+        {
+          "source_sha256": "cf70c284d2e5702372e1171d4c77818dcf0172f15b8effc8fb34de9f8f2a6401",
+          "text": "Evaluate multiple alternatives against several indicators using objective weights."
+        },
+        {
+          "source_sha256": "a77b8d0a51811e4dbcd8184ec3b38150df78056cc3c6784a138eb9dcc73cf8a8",
+          "text": "Reduce the influence of manually assigned weights."
+        },
+        {
+          "source_sha256": "20be9c9c31e6bfa4d51bbc6875f186e3ad7ef2e850880adce44a0da596400cf4",
+          "text": "Rank alternatives when indicators vary sufficiently across samples."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "ca7f922f154eb5b216969dc1a45618a5fef2b6b4eeccaa47606d80a0fd04c75f",
+          "text": "Objective indicator weights and a weighted standardized matrix."
+        }
+      ],
+      "source_sha256": "baeef8b9aa1d2751b3a68f2ea929350450cdc70df6026f016d3a8f45f5ce2fa0",
+      "text": "Determine weights from the variation in information across samples. An indicator with greater variation and stronger discriminating power receives a higher weight. This is often paired with a composite evaluation method such as TOPSIS."
+    },
+    "critic": {
+      "scenarios": [
+        {
+          "source_sha256": "6b28d969d483d03aa474abad8ecb0e90d70e6f73f835a1364ae5c393b2513119",
+          "text": "Indicators are clearly correlated and may count the same information twice."
+        },
+        {
+          "source_sha256": "4c57fe7b5e074057b8f1ceeb0e1d9a2b4863cc601f864b9ccc7dbabdb3fb641a",
+          "text": "Objective weights need to reflect more than entropy weighting alone."
+        },
+        {
+          "source_sha256": "c159e82128b777d1ae6e31f3e5d77763c1e03b72995d5d813d8ccd02fbb72d70",
+          "text": "An indicator system has many dimensions and has not undergone dimensionality reduction."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "3aaedf324c4a5c80db6e86b4e7521e7e794cd48869901840018a57de852a7257",
+          "text": "Objective weights that account for conflict between indicators and a weighted evaluation matrix."
+        }
+      ],
+      "source_sha256": "e85a6602faa30200781f7f17e5c09f94aa549dc975fc98ecdf2d4cfd8349cf9b",
+      "text": "Beyond the dispersion used in entropy weighting, consider each indicator's contrast intensity, measured by its standard deviation, and conflict between indicators, measured by correlation. Highly correlated redundant indicators receive less weight."
+    },
+    "topsis": {
+      "scenarios": [
+        {
+          "source_sha256": "bacbfa6a9a37f64a6651654575023535b388feda11d803b3e33ad29cbca56c77",
+          "text": "Produce a composite ranking of several alternatives."
+        },
+        {
+          "source_sha256": "05e9815bd1f1166b22b5758765c23796b1bc2dc9601015d311674464e7342fcc",
+          "text": "Indicator directions and weights are known."
+        },
+        {
+          "source_sha256": "43324794257e04fa1a152f68dd5045564bd2211819708dc4e10689b03b662889",
+          "text": "Allow a strong indicator to compensate for a weaker one."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "e3c6d8877dc20e1e76bb44f925d7a19392ed1227de05078f9e0d8e1711fda60c",
+          "text": "Relative closeness Cᵢ and ranking of alternatives."
+        }
+      ],
+      "source_sha256": "e7b784003557f7c4fb6e4915b886eccaaa048813d5e69c3eb96188ab257978f3",
+      "text": "Compare each alternative's distance from positive and negative ideal solutions to calculate its relative closeness. Alternatives that are near the best state and far from the worst rank higher."
+    },
+    "grey-relational": {
+      "scenarios": [
+        {
+          "source_sha256": "fcc0c83730fd43ed32e70474602cbbfc015d75c5f50e9f7b584ab1164568c017",
+          "text": "Evaluate a small sample when statistical distributional assumptions are untenable."
+        },
+        {
+          "source_sha256": "efdc983882476f4a6fdb48876af9bbb3a10daf56badca98a322c5e237b6511cd",
+          "text": "Rank factors by how strongly they influence the primary factor."
+        },
+        {
+          "source_sha256": "5d4e199fe062b75fed08702aae4f43eaebe12c108d98ad124e7dd2164f94e7ca",
+          "text": "Cross-check rankings alongside TOPSIS."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "3d0afe9706676d33e4215c05fb68915a8d0684582b40d0fa5f3fec4230e5b87f",
+          "text": "Matrix of relational coefficients, relational grade for each alternative, and ranking."
+        }
+      ],
+      "source_sha256": "14a44eaad37f0a057c8d99d4ef6aa583a45569a7d872cfec0f36d4d31f620d5e",
+      "text": "Compare each sequence to a reference sequence for each indicator. Average the relational coefficients to summarize overall similarity. This supports evaluation and analysis of influencing factors with small samples, unknown distributions and little basis for statistical testing."
+    },
+    "fuzzy-evaluation": {
+      "scenarios": [
+        {
+          "source_sha256": "ed40d78c1eeb074b2a15d0af224ee90616a25d2d92cf24e837c40c8583721f99",
+          "text": "Assess quality or risk when hard thresholds are difficult to set."
+        },
+        {
+          "source_sha256": "aa19ebe53b64e5df0bb5f62294003707a65b89830e459bd35d4883bc9ce4e1d7",
+          "text": "Combine qualitative grades with quantitative indicators."
+        },
+        {
+          "source_sha256": "99ad4fdde5e9d48e4443a733097622d0fa32f33ddf23f7f757ca4affccfc1b9f",
+          "text": "Report which grades apply and the strength of membership in each grade."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "395f47dfcf1a01f87a573049b5602c23f2dc23697a39df4de2d0ac0eaf290b98",
+          "text": "Membership in each grade, composite score, or evaluation grade."
+        }
+      ],
+      "source_sha256": "f7b5b754be74faa88d69b9171abf163322fcf853dedea2d2bf40e45da190ec87",
+      "text": "Represent concepts with imprecise boundaries, such as safety, satisfaction or excellence, by degrees of membership. Combine weights with a fuzzy relation matrix to form a composite evaluation vector."
+    },
+    "shortest-path": {
+      "scenarios": [
+        {
+          "source_sha256": "8eccb093b6247b31f0724a11201e810c39b6fec585751200d240b122a133b804",
+          "text": "Plan transport and logistics routes."
+        },
+        {
+          "source_sha256": "caa8fa4a2598e568893e1773f5f96729eedf8ab47f4e61e673f1d092368847e3",
+          "text": "Analyze communication networks or state transitions."
+        },
+        {
+          "source_sha256": "8fbcbc50dd85b8377bef89b41c1abf9036b8ca6072df06b212eeeb2925147d90",
+          "text": "Identify the least-cost chain in a multistage decision."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "beed350dd7c36261158527685692acf305fc6b612f136528e40c66ebe54672cb",
+          "text": "Shortest distance, sequence of nodes or edges on the path, and an indicator for unreachable destinations."
+        }
+      ],
+      "source_sha256": "7eab063c343b293008a16618b2c9a88df606fa27aee74fb381b9cfadf13bb900",
+      "text": "Represent places or states as nodes and their connections as weighted edges. Find a path between the endpoints that minimizes total distance, time, cost or risk."
+    },
+    "vehicle-routing": {
+      "scenarios": [
+        {
+          "source_sha256": "68914b3582b399e863a97cc5713677ba883725b36f5f6260eb41a74adbd645fb",
+          "text": "Plan deliveries, waste collection, inspection rounds, or cold-chain transportation."
+        },
+        {
+          "source_sha256": "8c2cb8bba0bfcaa23e8ca999d64aad535dd60704056075557b153e43b752283e",
+          "text": "Schedule multiple vehicles and customers with capacity constraints or time windows."
+        },
+        {
+          "source_sha256": "1b1bf2a4398f0e15bdfc403a07b4eec8fe94bfa62e28da9490edc5b9b5ce910d",
+          "text": "Determine both the number of vehicles and the order of visits for each vehicle."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "d383d9fef2a23eb03d94ef71e4e94f0e09fe6200d3f892c331bd47ae7baabe2f",
+          "text": "Visit sequence for each vehicle, total mileage or cost, number of vehicles used, and compliance with time windows."
+        }
+      ],
+      "source_sha256": "be4fc24ebad9bd7403bf90515ba1ea484be9e25e06fd32442d663f617fa39fc1",
+      "text": "Plan routes from a depot through a set of customers and back to the depot under vehicle capacity, mileage, time window and service duration constraints. Minimize total distance, fleet size or total cost. This extends the traveling salesman problem to several vehicles and additional constraints."
+    },
+    "maximum-flow": {
+      "scenarios": [
+        {
+          "source_sha256": "a4f1d5f3e9621db5401dafeb5e2159ff263b9b014346b7a84af2b4ed3d103569",
+          "text": "Allocate capacity in logistics, water supply, electricity, or communications networks."
+        },
+        {
+          "source_sha256": "34f3c212e8c2403d0242cf765da870daa4390dc15aa0233f3cbfcd99cace3887",
+          "text": "Plan evacuation or assign tasks."
+        },
+        {
+          "source_sha256": "5e2d8e00b71199be9f1f3b5094488a39fa0d450454bb283cc371cb00f82f7286",
+          "text": "Identify critical cut sets that disconnect a network."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "a94063bfe8d38b75ce279dc2fdfb36da886f84f32e0b0215f1e1b793fa7a37d5",
+          "text": "Maximum flow value, flow on each edge, and the node sets of a minimum cut."
+        }
+      ],
+      "source_sha256": "b226d871eb7aa9e21c81c41183825526437df26fb36d710d5d44734b9ae6ff4e",
+      "text": "Maximize total flow from a source to a sink subject to capacity limits and flow conservation at intermediate nodes. The maximum flow value equals the capacity of a minimum cut and can reveal bottlenecks in the system."
+    },
+    "network-centrality": {
+      "scenarios": [
+        {
+          "source_sha256": "c9c657f53e645b6a548172a8c90283b9505090d9292a194837ffdd0a0783b131",
+          "text": "Analyze social, transportation, supply chain, or ecological networks."
+        },
+        {
+          "source_sha256": "235d52c89464f04beed1186e3fdfe4528ea1b3b9c773ffa24833ab8b9851a405",
+          "text": "Identify key nodes and allocate resources."
+        },
+        {
+          "source_sha256": "744f07504da01a388562504e42f884b1cb4837c21a08ed82cfe72e3123e14a40",
+          "text": "Analyze network resilience and interventions in propagation."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "60db22205f667a0640ae66a3ad5b5f4008079e642c06d82932dedfc3060a93db",
+          "text": "Centrality scores and ranks for nodes, and key subgraphs."
+        }
+      ],
+      "source_sha256": "cc61dc737a1e78cb7335604dac1599de8453a4af1ed12a361541b96a0d0b51e1",
+      "text": "Assess a node's position in a network using its degree, shortest paths, role as an information broker or spectral structure. This identifies hubs, bridges, centers of propagation and vulnerable points."
+    },
+    "seir": {
+      "scenarios": [
+        {
+          "source_sha256": "b67d7080f76b1078e498d846faca5e2412c1d3563ebc0dac3e74e48f7035da20",
+          "text": "Model the spread of infectious disease, information, or behavior."
+        },
+        {
+          "source_sha256": "95118fc74b4a4cc2d8d42d13dc833f067c9eda7eee1066c632311d5abf895c9f",
+          "text": "Forecast the timing of a peak and evaluate interventions."
+        },
+        {
+          "source_sha256": "282bf41a0db2cb36e34abd9ce70b6989023489a9a4186a4606d8cef688c5fcef",
+          "text": "Analyze scenarios when prior estimates of prevalence or transition rates are available."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "954299bef42b7ddc775d867ad46f4b34dab43c08dd1063aaccd480df32674551",
+          "text": "Trajectories for each compartment, peak values, reproduction number, and differences between scenarios."
+        }
+      ],
+      "source_sha256": "577367669e90674ca28ccdc59760eaae3fdc053fa7aa03373ab82e0b694999d1",
+      "text": "Divide a population into susceptible, exposed, infectious and recovered compartments. Ordinary differential equations describe transitions between compartments and the transmission process."
+    },
+    "logistic-growth": {
+      "scenarios": [
+        {
+          "source_sha256": "ba333614bcbff8484006d8d7ad9fc108655649a651a5cc86f8235cd8b56e7142",
+          "text": "Forecast population, user counts, or installed stock in the medium to long term."
+        },
+        {
+          "source_sha256": "1160a186e74f75cc285cfa12582efd3c8dff8c4880eef946451cb59e30fb62a4",
+          "text": "Forecast market penetration of new technologies or new energy products."
+        },
+        {
+          "source_sha256": "47b813c3517bf58b3f0c84c9268bed76a49d4b3722c9d1acaf5538257260c4b1",
+          "text": "Growth is subject to a clear resource or capacity limit."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "02a7dabde65161e71d4915d54cf70c35fc5991171ccf1157b14f205fc0a39b75",
+          "text": "Parameters r and K, time of inflection, fitted curve, and extrapolated forecasts."
+        }
+      ],
+      "source_sha256": "ddfde14924d89b305a13a98aaf7cce01c48a4030dd166864006d8a7803aadd0f",
+      "text": "Introduce an environmental carrying capacity K into exponential growth. As the population or quantity approaches this limit its growth rate declines, producing an S-shaped curve. Applications include population growth, market penetration, technology diffusion and resource consumption."
+    },
+    "predator-prey": {
+      "scenarios": [
+        {
+          "source_sha256": "3c590179515da7d3bb2beda137484fbb1547fccf376d90a273d95910c4b3f241",
+          "text": "Analyze ecological populations and competition for resources."
+        },
+        {
+          "source_sha256": "e3d97b7fe7e7daf68c45fd0d11e71050fffb14ac716c784e354bcf2d0debeaf9",
+          "text": "Study interactions among market participants or among technologies as they spread."
+        },
+        {
+          "source_sha256": "d0ca4d3562bf15a3c1d768e5fd0edc88558b768010e26e7fd164358e4f9feed6",
+          "text": "Explain long-run equilibrium and responses to disturbances."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "c8274cffe405aa7927438e6559fe22597ab5d66d7c308cf92fb5804de42131b5",
+          "text": "Population trajectories, equilibria, periods, and stability conclusions."
+        }
+      ],
+      "source_sha256": "f747547dc18da3d1daf1393c6fbab3c736b23b96c89aff1f2715459656bf74fc",
+      "text": "Use coupled nonlinear differential equations to model growth and interactions between populations engaged in predation, competition or mutualism. Analyze equilibria, cycles and stability."
+    },
+    "heat-equation": {
+      "scenarios": [
+        {
+          "source_sha256": "a24c4d4d2a31324c9ce5bf73c9f3f7bd033779328eb76d11b8d3fc3fca0801d4",
+          "text": "Model temperature fields in materials and design insulation."
+        },
+        {
+          "source_sha256": "9a442d40f7e826cfca46478e77544b294dca3bf389a077769741c5f30d79ba2a",
+          "text": "Approximate dispersion of pollutants or diffusion of concentration."
+        },
+        {
+          "source_sha256": "a24d6eaef56f3a0827c7533ad3737db2cdbc4874c81cb6114b70e8b505988823",
+          "text": "Simulate engineering systems that require a continuous field over space and time."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "c77beb007c72d0716562ce1a036c92a4dd528badc859b6c8e549f56300746b83",
+          "text": "Discrete temperature field over space and time, heat flux, and times when key thresholds are reached."
+        }
+      ],
+      "source_sha256": "8369794afdbfa87eb854ee04abf2dd3ebe5dfbdf94a24a50980d082fcd96d8d4",
+      "text": "Describe heat diffusion in a material or space with a partial differential equation. The rate of temperature change over time equals thermal diffusivity times the spatial curvature of temperature."
+    },
+    "monte-carlo": {
+      "scenarios": [
+        {
+          "source_sha256": "1744f519c5a9a3aa9137ad6f606352756665705ef807b67949d03729671ef067",
+          "text": "Assess parameter uncertainty and risk."
+        },
+        {
+          "source_sha256": "37ec4196986010bf2ee690e244f9ce230424c1b0e30dc69a2682941d542907f6",
+          "text": "Analyze complex systems for which analytical solutions are difficult to obtain."
+        },
+        {
+          "source_sha256": "5d00fed7683e8ef074d8f6c3be33994d79678f154086f15d3b77524c0c25f562",
+          "text": "Estimate quantities in investment, reliability, queueing, or integration problems."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "233cb531f3cb4a9add7ecda9f82f0c62659191ad00dbf2a9d55b055ceeaff38e",
+          "text": "Empirical output distribution, expectation, variance, quantiles, and probability of exceeding a limit."
+        }
+      ],
+      "source_sha256": "dc969a5db643c4a468d133fc8d2f1584f6b6ffd943e04998e910eb87908eb41d",
+      "text": "Draw repeated samples from input probability distributions and run the model on each sample. Use the empirical distribution of outcomes to estimate risk, expected values, confidence intervals and extreme event probabilities."
+    },
+    "queueing-theory": {
+      "scenarios": [
+        {
+          "source_sha256": "80789335a50598ec1af183335dc2837c85691797bce51a7902899e02647b26fa",
+          "text": "Decide how many service points to operate at public counters, hospitals, ports, or toll stations."
+        },
+        {
+          "source_sha256": "0f0273a9468ba3cb829c188b5e32c2347b4c2644f0e50215b6f703e5c0944893",
+          "text": "Plan capacity for call centers or communication channels."
+        },
+        {
+          "source_sha256": "1e907e5331b006e9fc2d154be01b171dfe39f5095e88826c4cb6aec4341c986e",
+          "text": "Quickly estimate steady-state performance without simulating every event."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "7a0b735d2fc42e875e50c1e117ad7cd182eb3d20523058e6bb71efeaff2dfbc4",
+          "text": "Mean number in the system (L) and in the queue (Lq), mean time in the system (W) and in the queue (Wq), utilization ρ, and probability of waiting."
+        }
+      ],
+      "source_sha256": "0f82961ecd7eb7b3c4857bb47179c97050edb3f900bc5d935fb66fde9cd54019",
+      "text": "Describe a waiting system by its arrival process, service time distribution, number of servers and queue discipline. Under steady-state conditions, derive mean queue length, waiting time and utilization analytically to quantify resource needs."
+    },
+    "discrete-event": {
+      "scenarios": [
+        {
+          "source_sha256": "efaa0799e71844df7f56d7115f883459277512534db901c6d72c8df0f9bd4a62",
+          "text": "Simulate queues, hospitals, manufacturing, or logistics systems."
+        },
+        {
+          "source_sha256": "69167f1cac68bbf7046705fd94e39d8f01dabfdf40529cc3dfced0a5c72fc139",
+          "text": "Allocate resources or design shifts."
+        },
+        {
+          "source_sha256": "36ca248620676c9833d63312f9ee818214e5645ebee0902e9ae1983c82d4683d",
+          "text": "Process rules are complex and an analytical queueing model is inapplicable."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "9cb6fc821aa2ea70fa7dc629dbbc7feb1a4e5680cadddc59bfc4aabfc3f58a1f",
+          "text": "Waiting time, queue length, utilization, throughput, and service level."
+        }
+      ],
+      "source_sha256": "ed85c0a64294fbc98fccb66090bc5b4e011be299eed828eed3011bb277faf1d2",
+      "text": "Advance a simulation clock through discrete events such as arrivals, service completions and failures. Track queues, resources and the state of entities to assess waiting times and throughput in complex processes."
+    },
+    "cellular-automata": {
+      "scenarios": [
+        {
+          "source_sha256": "2c411152a9810008f185bfb6582fbb9b58789cfb304d7e735b16e4e646fb9c64",
+          "text": "Model traffic flow and the formation of congestion, as in the NaSch model."
+        },
+        {
+          "source_sha256": "c120d8cc1bde334d2bfe2b5d473d7afff145270fb9ee9a849658e25f3e98ea21",
+          "text": "Simulate the spatial spread of fires, floods, or epidemics."
+        },
+        {
+          "source_sha256": "53546ed424f49abf13d5861863e457c3685375f4c6bef53f8b5320b84881da6a",
+          "text": "Study land use, urban expansion, or percolation."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "63dc831275e80e45bfd65c8adce0d61ec4883b7c7ffc6fbd9c7f80930da0dbe1",
+          "text": "Sequence of states over space and time, aggregate statistics, and phase transition thresholds."
+        }
+      ],
+      "source_sha256": "5468a6e9cdc52455764d58d3b6a03eaf86fd7289d4d18106f0dd521c2cbe6658",
+      "text": "Divide space into a regular grid. Each cell updates synchronously under the same local rule using its own state and the states of its neighbors. Simple rules reproduce complex patterns in traffic flow, fire spread, percolation and urban expansion."
+    },
+    "system-dynamics": {
+      "scenarios": [
+        {
+          "source_sha256": "274d2b792b17fbf940448a2092a6f46ea64e79e824bd5589058e6fcf1c996cb4",
+          "text": "Model interacting resources, population, and environment."
+        },
+        {
+          "source_sha256": "a6384022b5cdcaba433a3f1577b53496197b9a302be8349f2bd6b4c4b290ec31",
+          "text": "Evaluate policy scenarios and long-term strategies."
+        },
+        {
+          "source_sha256": "2b37d8afa6856dc3e539ecc8ecbf598bb47eb2f8e9cb2cdc298528227c42fc07",
+          "text": "Study aggregate problems with feedback, delays, and accumulation."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "cb80ab19971da3bdf88f220bb15b325b87bde0f3af17b6f043b0fa749a8452f0",
+          "text": "Stock trajectories, key turning points, policy comparisons, and sensitivity results."
+        }
+      ],
+      "source_sha256": "80049330e0151a6d91ac5c025232b7890791683375e0918f13c300e9d37cc77b",
+      "text": "Represent accumulation and delays using stocks, flows, auxiliary variables and feedback loops. Examine long-term, nonlinear and counterintuitive behavior resulting from policy changes."
+    },
+    "agent-based": {
+      "scenarios": [
+        {
+          "source_sha256": "a4817c55892eb6d43efcb10052577e7135c6569f81d22e0b3974a520a71c8718",
+          "text": "Study crowds, transportation, markets, or ecological systems."
+        },
+        {
+          "source_sha256": "bd8982c466630dcd14e8674227f1cf4fbf7de07030a07b501c4de2f66848007c",
+          "text": "Individuals differ substantially and interact through a network."
+        },
+        {
+          "source_sha256": "30673c241fe3b5322ee71f0c0cb4b89e280ef1f0cb94cc03ec36358f74cccb92",
+          "text": "Test the emergent effects of rules, incentives, or interventions."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "f3cacc1ef80962b3287d52238fa76d72b260b13e8b511a1a811bfdca33bc08fe",
+          "text": "Individual trajectories, distributions of aggregate indicators, and scenario comparisons."
+        }
+      ],
+      "source_sha256": "e4df4ffdc34ebf7993e58093fadb4d6666025c0f2cd84ce6a7bb3bdcaa3db20d",
+      "text": "Represent people, vehicles, institutions or organisms as agents with states, rules and local interactions. Simulate their individual behavior to study aggregate patterns and policy responses."
+    },
+    "sensitivity-analysis": {
+      "scenarios": [
+        {
+          "source_sha256": "6660ad2821d67931714b9f6fec11acf63621d80e6ef5395b573b25e5e3082fe9",
+          "text": "A model has many parameters and the robustness of its conclusion needs explanation."
+        },
+        {
+          "source_sha256": "18ad4b51a0250570374aa3b5a7e7882199c345908d628494b268ae00dde15fa5",
+          "text": "Identify parameters worth investing in to measure more precisely."
+        },
+        {
+          "source_sha256": "53a49c6d4b2d476690424107caca5dcf78ccfd54f2a02e74aea5fc8c0ece6fac",
+          "text": "Report quantitative sensitivity results so readers can assess the robustness of the conclusions."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "0ef1b40e3afe04e8de26cfc8a4b42ca7369ed0bea0d9ee430f1edfce0d8b647c",
+          "text": "First-order and total-effect sensitivity indices, ranking of parameter importance, and interaction strengths."
+        }
+      ],
+      "source_sha256": "75df0a9b3a4f1494260d256a54644885dbd802164a563c4b88897dc111d82268",
+      "text": "Sample parameters jointly across their ranges and decompose output variance into contributions from individual inputs and their interactions. This identifies the parameters that drive a conclusion more reliably than local analysis that changes one parameter at a time."
+    },
+    "model-validation": {
+      "scenarios": [
+        {
+          "source_sha256": "1800099bf07b153e8ef590803a3a4c1a2338b8805bac15a792f853d3775dfd4d",
+          "text": "Check a regression, forecast, or mechanistic model before presenting conclusions."
+        },
+        {
+          "source_sha256": "7ad5bfed422b14fc6cdcfc3fadae7110dbdb0789017df68d47dad88fe2e2e4ed",
+          "text": "Demonstrate that a model has not overfit the data."
+        },
+        {
+          "source_sha256": "67b7dd45d605427aeb5b4476649d0ae42c1dc9c600e1c5257e7852d52884b069",
+          "text": "Make the final choice between competing models."
+        }
+      ],
+      "output": [
+        {
+          "source_sha256": "7e8d693b3cbe077ea9ad70b65cbba3adc6cb7da74bced4fc727883f14e6ac914",
+          "text": "Diagnostic plots, test statistics, list of influential observations, and final external validation metrics."
+        }
+      ],
+      "source_sha256": "ac2e9871e1c7cc20770325ae474ea588592116ce673cf685b881ce539e9a5307",
+      "text": "Systematically check model assumptions, the error structure and whether performance generalizes beyond the data used to build the model. These checks establish credibility beyond a successful run and are often omitted in papers yet questioned by judges."
+    }
+  }
+}

@@ -1,0 +1,14 @@
+[
+  {"kind":"method","query":"Wildlife sightings trace two winding belts across a valley. Can we group nearby sightings while leaving solitary points unassigned?","expected":["dbscan"]},
+  {"kind":"method","query":"A shop wants six customer groups. Each group should be represented by the average basket of its members, with small within-group distances.","expected":["kmeans"]},
+  {"kind":"method","query":"Starting from individual specimens, repeatedly merge the most similar groups. We want to inspect the resulting tree before choosing a cutoff.","expected":["hierarchical-clustering"]},
+  {"kind":"method","query":"Two reservoirs are connected by one-way pipes with different throughput limits. How many litres per minute can the entire network deliver between them?","expected":["maximum-flow"]},
+  {"kind":"method","query":"A courier must travel between two towns. Each road has a travel time. Which sequence of roads has the least total time?","expected":["shortest-path"]},
+  {"kind":"method","query":"To find a broker in a friendship graph, count how often other people's quickest connections pass through that person.","expected":["network-centrality"]},
+  {"kind":"method","query":"公园定位点沿几条弯曲的步道聚集，想按局部密度把它们分组，并保留孤立的噪声点。","expected":["dbscan"]},
+  {"kind":"method","query":"园区管网从一处入口向出口输水，每个管段有容量上限，中途不能蓄水。求稳态下每小时最多能送多少水。","expected":["maximum-flow"]},
+  {"kind":"method","query":"配送中心有一支车队，每家门店只收一次货，车型载重各异。怎样安排各车的访问顺序，让总里程尽量少？","expected":["vehicle-routing"]},
+  {"kind":"method","query":"门诊记录了顾客到达间隔、窗口服务耗时和并行窗口个数，想估计高峰期平均要等多久。","expected":["queueing-theory","discrete-event"]},
+  {"kind":"method","query":"把历月销量分成训练期与留出期后，想用去趋势后的滞后相关性来判断差分阶数与下一期销量。","expected":["arima"]},
+  {"kind":"method","query":"Several chemicals are measured on different scales and move together. Find orthogonal axes that preserve most of their variation in two dimensions.","expected":["principal-component-analysis"]}
+]

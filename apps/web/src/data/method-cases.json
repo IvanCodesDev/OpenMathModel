@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "cases": {
+    "805392c51cea1593412f8830d97860426262a75c99b045d30382696e163e40f3": {
+      "type": "retrieval_miss",
+      "suite": "objectives",
+      "case_number": 4,
+      "kind": "method",
+      "method": "shortest-path",
+      "introduction_sha256": "7eab063c343b293008a16618b2c9a88df606fa27aee74fb381b9cfadf13bb900",
+      "case_sha256": "a2a5c29b0d8bc8876858bd277469cb91adb74d6f1bd6e7b3591425f37ec4793e",
+      "labels_sha256": "ba4282e3cb7c37b243d69ddc4bed897c0fb1de36b63f73a9ecf3858e48620f41",
+      "report_sha256": "9193d3366db49b5eb0913bc31274a8d2b6ecfe57d48f06f3b7766facfc97b647",
+      "method_vault_sha256": "1f4dd17642c98f5f273db97a2bb5bcf44aa140316cc49b24acaee2ba524210fe",
+      "retriever_module_sha256": "cca8fbb46fc460ba222166510b969fea2e66834f8555cc2d654b53b84af0b6ca",
+      "knowledge_sha256": "281ef9c5f120f8367e4c6fa6dcb5229180649591b9ad2c70cb624e09a5687fdb",
+      "k": 3,
+      "returned": [
+        "method:vehicle-routing",
+        "method:hierarchical-clustering",
+        "method:kmeans"
+      ]
+    }
+  }
+}

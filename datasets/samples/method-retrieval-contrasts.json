@@ -1,0 +1,14 @@
+[
+  {"kind":"method","query":"Customers visit many stores, but we only need four purchasing profiles and a typical feature vector at the center of each profile.","expected":["kmeans"]},
+  {"kind":"method","query":"Even though all the groups overlap on a map, the scientist wants to inspect a nested tree of how pairs of similar species are joined at successive heights.","expected":["hierarchical-clustering"]},
+  {"kind":"method","query":"There may be dozens of clusters. Follow the dense bands around a crater and keep the sparse observations outside all groups.","expected":["dbscan"]},
+  {"kind":"method","query":"A utility can use several transmission lines at the same time. What total output can reach the receiving station without exceeding any line's rating or storing power at intermediate stations?","expected":["maximum-flow"]},
+  {"kind":"method","query":"Many network intersections are busy. Ignore their importance and pick a single journey whose summed tolls from the start to the destination are lowest.","expected":["shortest-path"]},
+  {"kind":"method","query":"A road planner wants to rank junctions by how often the fastest trips between other pairs of towns would cross them, regardless of the total number of their roads.","expected":["network-centrality"]},
+  {"kind":"method","query":"这批服务器每天服务许多不同客户，要估算请求到达后等待空闲服务台的平均时长，暂不调整网络线路。","expected":["queueing-theory","discrete-event"]},
+  {"kind":"method","query":"各区域用水量有长短不同的记录。其中水管连接关系未知，目标是根据历年同月份的规律推测下一年每月的用水量。","expected":["prophet","arima"]},
+  {"kind":"method","query":"从仓库给商户送货，路线可以经过多个路口。司机有载重限制，每个商户恰好访问一次，要统一压低车队总路程。","expected":["vehicle-routing"]},
+  {"kind":"method","query":"一批测量指标彼此相关，既不要给样本分组也不要预测类别，需要尽可能保留总方差的低维正交坐标。","expected":["principal-component-analysis"]},
+  {"kind":"method","query":"地图上有多条供货通道，每条都有限额。只关心在中转站进出数量相等时，从产地运到终点的货量合计能有多大。","expected":["maximum-flow"]},
+  {"kind":"method","query":"虽然观测值包含时间戳，研究者关心的是两个独立组的均值之差能否用抽样波动解释，并要求报告置信区间。","expected":["hypothesis-testing"]}
+]

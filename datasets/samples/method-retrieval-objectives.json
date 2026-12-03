@@ -1,0 +1,12 @@
+[
+  {"kind":"method","query":"A regional team is segmenting clinics. They fixed the number of groups ahead of time and want one representative numeric profile per group.","expected":["kmeans"]},
+  {"kind":"method","query":"A road map includes travel times. Which crossroads would disrupt trips between many other locations if those junctions were removed?","expected":["network-centrality"]},
+  {"kind":"method","query":"A set of industries sells electricity all year. To forecast the recurring monthly and holiday pattern, we have several calendar years of records.","expected":["prophet","arima"]},
+  {"kind":"method","query":"A single vehicle travels from the depot to a specified village. The task is to pick the sequence of road segments with the lowest toll.","expected":["shortest-path"]},
+  {"kind":"method","query":"树木的测量指标很多，需要先展示嵌套的群组关系再选定截断层级，这些地点之间没有运输关系。","expected":["hierarchical-clustering"]},
+  {"kind":"method","query":"客服队列同时开放多个窗口。想计算到达的顾客遇上全部窗口忙碌时要等多久。","expected":["queueing-theory","discrete-event"]},
+  {"kind":"method","query":"按日登记的游客数有节假日峰值，目标是给出分段趋势及不同时间周期带来的季节效应。","expected":["prophet"]},
+  {"kind":"method","query":"各个仓库共用同一张配送图。每台车有载重上限，门店都要得到一次服务，目标是让整个车队的里程总和最小。","expected":["vehicle-routing"]},
+  {"kind":"method","query":"Technicians collect dozens of correlated readings. They need fewer mutually perpendicular coordinates, while retaining variability, for a three-dimensional display.","expected":["principal-component-analysis"]},
+  {"kind":"method","query":"Directed conveyor belts connect an intake to a loading bay. Each belt has a capacity and nothing accumulates at intermediate stations. How much material can pass per hour?","expected":["maximum-flow"]}
+]

@@ -5,10 +5,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import ts from "typescript";
-import { attachExternalEvidence, compareRevision, readEvidenceCatalog, verifySources } from "./method_sources.mjs";
+import { attachExternalEvidence, compareRelease, compareRevision, readEvidenceCatalog, verifySources } from "./method_sources.mjs";
 
 const dataDir = fileURLToPath(new URL("../../apps/web/src/data/", import.meta.url));
 const aliasPath = fileURLToPath(new URL("../knowledge/method-aliases.json", import.meta.url));
+const introductionsPath = fileURLToPath(new URL("../knowledge/method-introductions.en.json", import.meta.url));
 const output = join(dataDir, "method-cards.json");
 const hash = text => createHash("sha256").update(text, "utf8").digest("hex");
 const guideFields = [
@@ -65,7 +66,16 @@ function claim(source, node) {
   return { line: source.line(node), text, sha256: hash(text) };
 }
 
-export function compileVault(dir = dataDir, aliasesFile = aliasPath, evidence = readEvidenceCatalog()) {
+function bindTranslation(row, original, location) {
+  if (!row || typeof row.text !== "string" || !row.text.trim() ||
+      row.text.trim() !== row.text || !row.text.isWellFormed() ||
+      row.source_sha256 !== original.sha256) {
+    throw Error(`Invalid or stale English ${location}`);
+  }
+  return {text: row.text, source_sha256: original.sha256, sha256: hash(row.text)};
+}
+
+export function compileVault(dir = dataDir, aliasesFile = aliasPath, evidence = readEvidenceCatalog(), introductionsFile = introductionsPath) {
   const guide = loadSource(dir, "method-library", "methodLibrary");
   const recipes = loadSource(dir, "method-recipes", "methodRecipes");
   const recipeMap = fields(recipes.node);
@@ -115,10 +125,31 @@ export function compileVault(dir = dataDir, aliasesFile = aliasPath, evidence = 
   }
   if (recipeMap.size) throw Error(`Orphaned recipes: ${[...recipeMap.keys()].join(", ")}`);
   if (Object.keys(aliases).length !== Object.keys(methods).length) throw Error("Orphaned aliases in catalog");
+  const introductionsText = readFileSync(introductionsFile, "utf8").replace(/\r\n/g, "\n");
+  const translations = JSON.parse(introductionsText);
+  if (translations?.version !== 1 || !translations.methods || typeof translations.methods !== "object" ||
+      Array.isArray(translations.methods)) throw Error("Invalid English introductions catalog");
+  for (const [id, translation] of Object.entries(translations.methods)) {
+    if (!Object.hasOwn(methods, id)) throw Error(`Invalid or stale English introduction: ${id}`);
+    const method = methods[id];
+    method.english_introduction = bindTranslation(translation, method.claims.introduction[0], `introduction: ${id}`);
+    for (const field of ["scenarios", "output"]) {
+      if (!Object.hasOwn(translation, field)) continue;
+      const originals = method.claims[field];
+      const rows = translation[field];
+      if (!Array.isArray(rows) || rows.length !== originals.length) {
+        throw Error(`Incomplete English ${field}: ${id}`);
+      }
+      for (const [index, original] of originals.entries()) {
+        original.english = bindTranslation(rows[index], original, `${field}: ${id}[${index}]`);
+      }
+    }
+  }
   const external_sources = attachExternalEvidence(methods, evidence);
   return {
     version: 1, sources: { guide: guide.meta, recipes: recipes.meta,
       aliases: { path: "datasets/knowledge/method-aliases.json", sha256: hash(aliasesText) } }, methods, external_sources,
+    english_introductions_source: {path: "datasets/knowledge/method-introductions.en.json", sha256: hash(introductionsText)},
   };
 }
 
@@ -137,21 +168,25 @@ async function main(args) {
   const mode = args[0] ?? "audit";
   const archive = args.length === 3 && mode === "audit" && args[1] === "--snapshot";
   const offline = args.length === 2 && mode === "verify-sources" && args[1] === "--offline";
-  if (mode === "compare-source" && args.length === 3) {
+  const git = args.length === 2 && mode === "verify-sources" && args[1] === "--git";
+  if (["compare-source", "compare-release"].includes(mode) &&
+      (args.length === 3 || (args.length === 4 && args[3] === "--git"))) {
     const catalog = readEvidenceCatalog();
     compileVault(dataDir, aliasPath, catalog);
-    const report = await compareRevision(catalog, args[1], args[2]);
+    const compare = mode === "compare-source" ? compareRevision : compareRelease;
+    const report = await compare(catalog, args[1], args[2], {git: args[3] === "--git"});
     console.log(JSON.stringify(report, null, 2));
-    if (report.needs_review) process.exitCode = 2;
+    if (report.complete === false) process.exitCode = 1;
+    else if (report.needs_review) process.exitCode = 2;
     return;
   }
-  if ((!archive && !offline && args.length > 1) || !["build", "audit", "verify-sources"].includes(mode)) {
-    throw Error("Usage: compile_method_cards.mjs build | audit [--snapshot PATH] | verify-sources [--offline] | compare-source SOURCE_ID COMMIT");
+  if ((!archive && !offline && !git && args.length > 1) || !["build", "audit", "verify-sources"].includes(mode)) {
+    throw Error("Usage: compile_method_cards.mjs build | audit [--snapshot PATH] | verify-sources [--offline | --git] | compare-source SOURCE_ID COMMIT [--git] | compare-release OWNER/REPO COMMIT [--git]");
   }
   const evidence = readEvidenceCatalog();
   const expected = compileVault(dataDir, aliasPath, evidence);
   if (mode === "verify-sources") {
-    console.log(JSON.stringify(await verifySources(evidence, {offline})));
+    console.log(JSON.stringify(await verifySources(evidence, {offline, git})));
     return;
   }
   if (mode === "build") {
@@ -169,6 +204,9 @@ async function main(args) {
   const methods = Object.values(expected.methods);
   console.log(JSON.stringify({
     methods: methods.length, pitfall_cards: methods.length,
+    english_introductions: methods.filter(m => m.english_introduction).length,
+    english_scenarios: methods.reduce((n, m) => n + m.claims.scenarios.filter(c => c.english).length, 0),
+    english_outputs: methods.reduce((n, m) => n + m.claims.output.filter(c => c.english).length, 0),
     claims: methods.reduce((n, m) => n + Object.values(m.claims).flat().length, 0),
     related_problem_links: methods.reduce((n, m) => n + m.related_problems.length, 0),
     externally_reviewed_methods: methods.filter(m => m.external_reviews?.length).length,

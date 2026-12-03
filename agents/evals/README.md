@@ -50,6 +50,28 @@ python tools/mmbench.py --offline retrieval --k 5 --out runs/evals/mmbench/retri
 
 ```shell
 python -m omm_agent_evals.method_retrieval --k 3 --out runs/evals/method-retrieval.json
+python -m omm_agent_evals.method_retrieval --k 3 --labels datasets/samples/method-retrieval-transfer.json --out runs/evals/transfer-retrieval.json
+python -m omm_agent_evals.method_retrieval --k 3 --labels datasets/samples/method-retrieval-neighbors.json --out runs/evals/neighbors-retrieval.json
+python -m omm_agent_evals.method_retrieval --k 3 --labels datasets/samples/method-retrieval-contrasts.json --out runs/evals/contrasts-retrieval.json
 ```
 
-使用生产检索器，分别报告方法名、标识符和受控别名的精确命中，以及 16 条项目维护的中英文场景查询的前 k 命中。每条场景记录预期卡、实际排序与首次命中名次。报告保留两份快照与样例集的 SHA-256，便于比较不同版本。[样例及标注](../../datasets/samples/method-retrieval.json)
+四组场景单独计分。原有 16 条覆盖常用方法和误用，迁移 12 条加入中英文表述。相邻方法 12 条在引入英文导言前冻结，区分聚类和网络等相近任务。干扰场景 12 条在引入场景译文和关联赛题摘要前冻结，检查不同任务目标及无关背景对排名的影响。[原有场景](../../datasets/samples/method-retrieval.json) · [迁移场景](../../datasets/samples/method-retrieval-transfer.json) · [相邻方法场景](../../datasets/samples/method-retrieval-neighbors.json) · [干扰场景](../../datasets/samples/method-retrieval-contrasts.json)
+
+每份报告列出精确名称和别名的首位命中数，以及场景的首位命中、前 k 命中、MRR@k（首个正确结果排名倒数的均值，未命中计零）、逐题排名和输入 SHA-256。
+
+用 `compare` 比较同一组样例的两次运行。
+
+```shell
+python -m omm_agent_evals.method_retrieval compare runs/evals/before.json runs/evals/after.json --out runs/evals/diff.json
+```
+
+两次运行须使用相同的 k、题库快照和样例文件 SHA-256，并能按查询、卡片类型和预期结果配对。差异报告记录两份输入报告、方法卡快照和检索模块的指纹，按场景列出修复、漏检与排名变化。旧报告缺少的检索模块指纹显示为 `null`。
+
+第五组 `datasets/samples/method-retrieval-objectives.json` 单独评测 10 个任务目标。给 `method_retrieval` 传入该文件生成报告后，可回放公开样例，将已复核的漏检写入对应陷阱卡。
+
+```shell
+python -m omm_agent_evals.method_cases propose --suite objectives --report objectives.json --out candidates.json
+python -m omm_agent_evals.method_cases publish --suite objectives --report objectives.json --review candidates.json --id CASE_SHA256 --out apps/web/src/data/method-cases.json
+```
+
+发布前工具通过原检索代码、两份快照和公开标签重新计算排名。`knowledge_read("pitfall:shortest-path", section="cases")` 可读取案例类型、返回的候选、题号和来源摘要指纹。

@@ -1,0 +1,14 @@
+[
+  {"kind":"method","query":"We measured noisy sensor readings. How can explained variance and loadings summarize the features?","expected":["principal-component-analysis"]},
+  {"kind":"method","query":"Which model uses a kernel and support vectors to separate two classes with a wide margin?","expected":["svm"]},
+  {"kind":"method","query":"How can event arrivals and departures be simulated with limited server capacity?","expected":["discrete-event","queueing-theory"]},
+  {"kind":"method","query":"We need suspicious observations labeled as noise instead of assigned to the nearest centroid; use a minimum number of neighbors.","expected":["dbscan"]},
+  {"kind":"method","query":"Given capacities on directed edges, what is the largest quantity that can be sent from a source to a sink?","expected":["maximum-flow"]},
+  {"kind":"method","query":"How do we measure the influence of an individual node by betweenness or closeness?","expected":["network-centrality"]},
+  {"kind":"method","query":"仓库有多辆货车，客户分散在不同小区。目标是让每个客户恰好被访问一次并满足各车载重。","expected":["vehicle-routing"]},
+  {"kind":"method","query":"采集了大量样品并清洗了异常值，希望从协方差矩阵提取低维的正交表示。","expected":["principal-component-analysis"]},
+  {"kind":"method","query":"有一份全市路段长度表，想求救护车从医院到某个路口的最小累计路程。","expected":["shortest-path"]},
+  {"kind":"pitfall","query":"如何判断一个看似精确的分类模型是否只是在复述泄漏到训练集的答案？","expected":["model-validation","data-cleaning"]},
+  {"kind":"pitfall","query":"预测曲线在留出期明显变差，季节周期和残差的自相关应怎样复核？","expected":["arima","prophet"]},
+  {"kind":"pitfall","query":"几位评委对指标的相对重要性意见相反，判断矩阵的传递关系如何复核？","expected":["ahp"]}
+]

@@ -624,16 +624,69 @@ def _knowledge_paper_line(hit: Mapping[str, Any]) -> str:
     return line + "：模型 = " + "、".join(_clean_strs(hit.get("models")))
 
 
-def _selected_method_line(card: Mapping[str, Any], title: str) -> str:
-    line = (f"- 用户选用 [{card['id']}] 《{title}》 {card['source_id']}#{card['source_loc']}："
-            + str(card.get("summary") or "")[:180])
-    for review in card.get("external_reviews", []):
-        if review["status"] not in ("scope_dependent", "conflict"):
-            continue
-        label = "按条件区分" if review["status"] == "scope_dependent" else "来源分歧待验证"
-        values = "；".join(f"{o['scope']}={o['value']}" for o in review["observations"])
-        line += f" 【{label}】{review['question']} " + (values if len(values) <= 220 else "详见 external 章节")
-    return line
+def _method_review_answer(review: Mapping[str, Any]) -> str:
+    rows = review["observations"]
+    if review["status"] == "conflict":
+        by_scope: dict[str, list[Mapping[str, str]]] = {}
+        for row in rows:
+            by_scope.setdefault(row["scope"], []).append(row)
+        disputed = []
+        for scope, sources in by_scope.items():
+            if len({row["value"] for row in sources}) > 1:
+                findings = "；".join(
+                    f"{row['source_id']}#{row['loc']}={row['value']}" for row in sources
+                )
+                disputed.append(f"{scope}（{findings}）")
+        answer = "；".join(disputed)
+        if len(answer) > 220:
+            return "请读 external 章节核对同一条件下的原文和判据"
+        return answer
+    values = "；".join(dict.fromkeys(f"{row['scope']}={row['value']}" for row in rows))
+    return values if len(values) <= 220 else "详见 external 章节"
+
+
+def _selected_method_lines(port: KnowledgePort, metadata: Sequence[Any]) -> list[str]:
+    selected = [
+        (title, card) for title, card in selected_method_cards(port, metadata)
+        if card and card.get("id") and card.get("source_id") and card.get("source_loc")
+    ]
+    lines = [
+        f"- 用户选用 [{card['id']}] 《{title}》 {card['source_id']}#{card['source_loc']}"
+        for title, card in selected
+    ]
+    # Reserve space for the selections before spending it on any individual card.
+    labels = {
+        "conflict": "来源分歧待验证", "scope_dependent": "按条件区分",
+        "single_source": "单一来源", "agreement": "原文一致",
+    }
+    details: dict[str, list[str]] = {status: [] for status in labels}
+    summaries = []
+    for _, card in selected:
+        ref = f"[{card['id']}]"
+        for review in card.get("external_reviews") or ():
+            status = review["status"]
+            if status not in labels:
+                continue
+            answer = _method_review_answer(review)
+            details[status].append(f"- {ref} 【{labels[status]}】{review['question']} {answer}")
+        if summary := str(card.get("summary") or "")[:180]:
+            summaries.append(f"- {ref} {summary}")
+    priority_lines = details["conflict"] + details["scope_dependent"]
+    if len("\n".join(lines + priority_lines)) > KNOWLEDGE_MATERIAL_CHARS:
+        compact = "- 用户选用"
+        for _, card in selected:
+            ref = f" [{card['id']}]"
+            if len(compact) + len(ref) > KNOWLEDGE_MATERIAL_CHARS:
+                break
+            compact += ref
+        lines = [compact]
+    remaining = KNOWLEDGE_MATERIAL_CHARS - len("\n".join(lines))
+    for group in (*details.values(), summaries):
+        for line in group:
+            if len(line) + 1 <= remaining:
+                lines.append(line)
+                remaining -= len(line) + 1
+    return lines
 
 
 def knowledge_material(
@@ -646,11 +699,7 @@ def knowledge_material(
     """
     if port is None:
         return NO_KNOWLEDGE_NOTE
-    lines = [
-        _selected_method_line(card, title)
-        for title, card in selected_method_cards(port, reference_metadata)
-        if card and card.get("id") and card.get("source_id") and card.get("source_loc")
-    ]
+    lines = _selected_method_lines(port, reference_metadata)
     query = knowledge_query(analysis)
     try:
         problems = port.search(query, kind="problem", limit=KNOWLEDGE_PROBLEM_HITS) if query else []
@@ -680,13 +729,13 @@ def knowledge_material(
     if not lines:
         return NO_KNOWLEDGE_HITS_NOTE
 
-    kept: list[str] = []
-    total = 0
-    for line in lines:
-        if kept and total + len(line) + 1 > KNOWLEDGE_MATERIAL_CHARS:
+    kept = [lines[0][:KNOWLEDGE_MATERIAL_CHARS]]
+    remaining = KNOWLEDGE_MATERIAL_CHARS - len(kept[0])
+    for line in lines[1:]:
+        if len(line) + 1 > remaining:
             break
-        kept.append(line[:KNOWLEDGE_MATERIAL_CHARS])
-        total += len(kept[-1]) + 1
+        kept.append(line)
+        remaining -= len(line) + 1
     return "\n".join(kept)
 
 

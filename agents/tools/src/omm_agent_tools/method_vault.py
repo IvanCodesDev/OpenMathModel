@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .method_external import resolve_reviews, reviews_for_fields
 
@@ -53,6 +53,7 @@ class MethodClaim(TypedDict):
     line: int
     text: str
     sha256: str
+    english: NotRequired[dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,9 @@ class MethodRecord:
     sources: dict[str, dict[str, str]]
     external_reviews: list[dict[str, Any]]
     external_review_warnings: list[str]
+    english_introduction: str = ""
+    english_scenarios: tuple[str, ...] = ()
+    english_outputs: tuple[str, ...] = ()
 
     @property
     def source_url(self) -> str:
@@ -111,6 +115,24 @@ class MethodRecord:
         if self.external_review_warnings:
             details["external_review_warnings"] = list(self.external_review_warnings)
         return details
+
+
+def _english_translation(value: object, source_sha256: str) -> str:
+    if not isinstance(value, dict) or value.get("source_sha256") != source_sha256:
+        return ""
+    text = value.get("text")
+    if not isinstance(text, str) or not text or text.strip() != text:
+        return ""
+    try:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+    except UnicodeEncodeError:
+        return ""
+    return text if digest == value.get("sha256") else ""
+
+
+def _translated_claims(claims: list[MethodClaim]) -> tuple[str, ...]:
+    return tuple(text for claim in claims
+                 if (text := _english_translation(claim.get("english"), claim["sha256"])))
 
 
 def parse_method_vault(raw: bytes) -> tuple[MethodRecord, ...]:
@@ -178,6 +200,11 @@ def parse_method_vault(raw: bytes) -> tuple[MethodRecord, ...]:
                 sources,
                 external,
                 warnings,
+                _english_translation(
+                    entry.get("english_introduction"), claims["introduction"][0]["sha256"]
+                ),
+                _translated_claims(claims["scenarios"]),
+                _translated_claims(claims["output"]),
             )
         )
     return tuple(records)

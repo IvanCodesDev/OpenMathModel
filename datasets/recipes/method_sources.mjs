@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MissingGitFileError, sourcePath, withPinnedGitReader } from "./method_source_git.mjs";
 
 const catalogPath = fileURLToPath(new URL("../knowledge/method-evidence.json", import.meta.url));
 const cacheDir = fileURLToPath(new URL("../raw/method-sources/", import.meta.url));
@@ -27,16 +28,6 @@ export function reviewStatus(observations) {
   return new Set(observations.map(o => o.source_id)).size > 1 ? "agreement" : "single_source";
 }
 
-function sourcePath(source) {
-  const {repo, revision, path} = source;
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
-      !/^[0-9a-f]{40}$/.test(revision) || !filled(path) ||
-      !path.split("/").every(p => /^[A-Za-z0-9_.-]+$/.test(p) && p !== "." && p !== "..")) {
-    throw Error(`Expected an immutable GitHub source: ${repo}/${revision}/${path}`);
-  }
-  return `https://github.com/${repo}/blob/${revision}/${path}`;
-}
-
 export function attachExternalEvidence(methods, catalog) {
   const external = Object.create(null);
   const locations = new Set();
@@ -52,7 +43,8 @@ export function attachExternalEvidence(methods, catalog) {
   const used = new Set();
   for (const {id, method, targets, question, observations} of catalog.reviews) {
     const entry = methods[method];
-    if (!Object.hasOwn(methods, method) || !slug.test(id) || ids.has(id) || !filled(question) ||
+    if (typeof method !== "string" || !Object.hasOwn(methods, method) ||
+        typeof id !== "string" || !slug.test(id) || ids.has(id) || !filled(question) ||
         !Array.isArray(targets) || !targets.length || !Array.isArray(observations) || !observations.length) {
       throw Error(`Invalid external review: ${id}`);
     }
@@ -68,7 +60,7 @@ export function attachExternalEvidence(methods, catalog) {
     const seen = new Set();
     const rows = observations.map(({source_id, lines, sha256, scope, value, finding}) => {
       const key = JSON.stringify([source_id, scope]);
-      if (!Object.hasOwn(external, source_id) || !Array.isArray(lines) || lines.length !== 2 ||
+      if (typeof source_id !== "string" || !Object.hasOwn(external, source_id) || !Array.isArray(lines) || lines.length !== 2 ||
           !lines.every(n => Number.isSafeInteger(n) && n > 0) || lines[1] < lines[0] ||
           !isHash(sha256) || ![scope, value, finding].every(filled) || seen.has(key)) {
         throw Error(`Invalid or duplicate observation: ${id}/${source_id}`);
@@ -105,11 +97,15 @@ async function upstreamBytes(source) {
   const api = `https://api.github.com/repos/${source.repo}/contents/${source.path}?ref=${source.revision}`;
   const raw = `https://raw.githubusercontent.com/${source.repo}/${source.revision}/${source.path}`;
   const failures = [];
+  let missing = 0;
   for (const url of [api, raw]) {
     try {
       const res = await fetch(url, {headers: {"User-Agent": "OpenMathModel-method-audit"},
         signal: AbortSignal.timeout(20000)});
-      if (!res.ok) throw Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        if (res.status === 404) missing++;
+        throw Error(`HTTP ${res.status}`);
+      }
       if (url === raw) return Buffer.from(await res.arrayBuffer());
       const file = await res.json();
       if (file.encoding !== "base64" || !file.content) throw Error("No GitHub file content");
@@ -121,76 +117,186 @@ async function upstreamBytes(source) {
       failures.push(err.message);
     }
   }
-  throw Error(`Could not fetch ${source.repo}/${source.path}: ${failures.join(", ")}`);
+  const message = `Could not fetch ${source.repo}/${source.path}: ${failures.join(", ")}`;
+  if (missing === 2) throw new MissingSourceError(message);
+  throw Error(message);
 }
 
-export async function verifySources(catalog, {offline = false, preferCache = false, cache = cacheDir} = {}) {
-  if (!offline) await mkdir(cache, {recursive: true});
-  let documents = 0;
-  let passages = 0;
-  for (const [id, source] of Object.entries(catalog.sources)) {
-    sourcePath(source);
-    if (!isHash(source.sha256)) throw Error(`Invalid document digest: ${id}`);
-    const rows = catalog.reviews.flatMap(r => r.observations.filter(o => o.source_id === id));
-    const stored = join(cache, source.sha256);
-    let verified = false;
-    if (offline || preferCache) {
-      try {
-        verifyDocument(await readFile(stored), id, source, rows);
-        verified = true;
-      } catch (err) {
-        if (offline) throw err;
-      }
-    }
-    if (!verified) {
-      const bytes = await upstreamBytes(source);
+class MissingSourceError extends Error {}
+
+async function verifiedOriginal(id, source, rows, {offline = false, preferCache = false, cache = cacheDir}, read = upstreamBytes) {
+  const url = sourcePath(source);
+  if (!isHash(source.sha256)) throw Error(`Invalid document digest: ${id}`);
+  // An identical file at a different path or revision still needs its own upstream lookup.
+  const stored = join(cache, `${digest(url)}-${source.sha256}`);
+  if (offline || preferCache) {
+    try {
+      const bytes = await readFile(stored);
       verifyDocument(bytes, id, source, rows);
-      const temp = `${stored}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temp, bytes, {flag: "wx"});
-        await rename(temp, stored);
-      } finally {
-        await rm(temp, {force: true});
+      return bytes;
+    } catch (err) {
+      if (offline && err.code === "ENOENT") {
+        err.message = `No verified copy of ${id} at ${url}; run verify-sources online`;
       }
+      if (offline) throw err;
     }
-    documents++;
-    passages += rows.length;
   }
-  return {documents, observations: passages, mode: offline ? "offline" : preferCache ? "cached" : "upstream"};
+  const bytes = await read(source);
+  verifyDocument(bytes, id, source, rows);
+  await mkdir(cache, {recursive: true});
+  const temp = `${stored}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, bytes, {flag: "wx"});
+    await rename(temp, stored);
+  } finally {
+    await rm(temp, {force: true});
+  }
+  return bytes;
+}
+
+export async function verifySources(catalog, options = {}) {
+  async function verify(read) {
+    let documents = 0;
+    let passages = 0;
+    for (const [id, source] of Object.entries(catalog.sources)) {
+      const rows = catalog.reviews.flatMap(r => r.observations.filter(o => o.source_id === id));
+      await verifiedOriginal(id, source, rows, options, read);
+      documents++;
+      passages += rows.length;
+    }
+    const mode = options.offline ? "offline" : options.preferCache ? "cached" : options.git ? "git" : "upstream";
+    return {documents, observations: passages, mode};
+  }
+  return options.git && !options.offline ? withPinnedGitReader(Object.values(catalog.sources), verify) : verify(upstreamBytes);
+}
+
+function passageStarts(lines, passage) {
+  const matches = [];
+  for (let i = 0; i <= lines.length - passage.length; i++) {
+    if (passage.every((line, offset) => line === lines[i + offset])) {
+      matches.push(i);
+    }
+  }
+  return matches;
+}
+
+function adjacentContext(lines, index, direction) {
+  const window = [];
+  for (let n = 0; n < 8 && index >= 0 && index < lines.length; n++, index += direction) {
+    window.push(lines[index]);
+  }
+  // Skip empty lines and markup rulers. Keep spelling and indentation of each anchor exact.
+  const anchors = window.filter(line => /[\p{L}\p{N}]/u.test(line)).slice(0, 2);
+  const edge = (index < 0 || index >= lines.length) && window.every(line => !line.trim());
+  return {anchors, edge};
+}
+
+function resolveDuplicate(original, candidate, originalStart, passage, matches) {
+  const contextAt = (lines, i) => [
+    adjacentContext(lines, i - 1, -1), adjacentContext(lines, i + passage.length, 1),
+  ];
+  const expected = contextAt(original, originalStart);
+  if (expected.some(side => !side.anchors.length && !side.edge) ||
+      new Set(expected.flatMap(side => side.anchors)).size < 2) return matches;
+
+  // Both flanks must agree. At a file edge the opposite flank must distinguish
+  // the text on its own: merely being the first or last copy is not evidence.
+  const supported = sides => expected.every(({anchors}, k) =>
+    anchors.every((line, n) => line === sides[k].anchors[n]));
+  const candidates = matches.filter(i => supported(contextAt(candidate, i)));
+  if (candidates.length !== 1) return matches;
+  const found = contextAt(candidate, candidates[0]);
+  if (expected.some((side, k) => side.edge && !found[k].edge)) return matches;
+  if (passageStarts(original, passage).some(i => i !== originalStart && supported(contextAt(original, i)))) {
+    return matches;
+  }
+  return candidates;
 }
 
 export function locatePassage(originalLines, candidateLines, range) {
   const [start, end] = range;
   const passage = originalLines.slice(start - 1, end);
-  const matches = [];
-  for (let i = 0; i <= candidateLines.length - passage.length; i++) {
-    if (passage.every((line, offset) => line === candidateLines[i + offset])) {
-      matches.push(locator([i + 1, i + passage.length]));
-    }
-  }
+  let starts = passageStarts(candidateLines, passage);
+  if (starts.length > 1) starts = resolveDuplicate(originalLines, candidateLines, start - 1, passage, starts);
+  const matches = starts.map(i => locator([i + 1, i + passage.length]));
   let status = "changed";
   if (matches.length === 1) status = matches[0] === locator(range) ? "same_lines" : "moved";
   if (matches.length > 1) status = "ambiguous";
   return {status, matches};
 }
 
-export async function compareRevision(catalog, id, revision) {
-  if (!Object.hasOwn(catalog.sources, id)) throw Error(`Unknown source: ${id}`);
+function requiresReview(passage) {
+  return passage.status !== "same_lines" && passage.status !== "moved";
+}
+
+async function confirmCommit(repo, revision) {
+  const url = `https://api.github.com/repos/${repo}/git/commits/${revision}`;
+  const res = await fetch(url, {headers: {"User-Agent": "OpenMathModel-method-audit"},
+    signal: AbortSignal.timeout(20000)});
+  if (!res.ok || (await res.json()).sha !== revision) {
+    throw Error(`Could not confirm candidate commit ${repo}@${revision} (HTTP ${res.status})`);
+  }
+}
+
+async function compareDocument(catalog, id, revision, {cache = cacheDir}, read) {
   const original = catalog.sources[id];
   const candidate = {...original, revision};
   const candidateUrl = sourcePath(candidate);
   const observations = catalog.reviews.flatMap(review => review.observations
-    .filter(o => o.source_id === id).map(o => ({...o, review: review.id})));
-  const before = await readFile(join(cacheDir, original.sha256));
-  verifyDocument(before, id, original, observations);
-  const after = await upstreamBytes(candidate);
+    .filter(o => o.source_id === id).map(o => ({...o, review: review.id, method: review.method})));
+  const before = await verifiedOriginal(id, original, observations, {cache, preferCache: true}, read);
+  let after;
+  try {
+    after = revision === original.revision ? before : await read(candidate);
+  } catch (err) {
+    if (err instanceof MissingSourceError) await confirmCommit(original.repo, revision);
+    else if (!(err instanceof MissingGitFileError)) throw err;
+  }
   const originalLines = sourceLines(before);
-  const candidateLines = sourceLines(after);
-  const passages = observations.map(o => ({
-    review: o.review, scope: o.scope, original_loc: locator(o.lines), passage_sha256: o.sha256,
-    ...locatePassage(originalLines, candidateLines, o.lines),
-  }));
+  const candidateLines = after && sourceLines(after);
+  const candidateHash = after ? digest(after) : null;
+  const passages = observations.map(o => {
+    const originalLoc = locator(o.lines);
+    let match = {status: "file_missing", matches: []};
+    if (candidateHash === original.sha256) match = {status: "same_lines", matches: [originalLoc]};
+    else if (candidateLines) match = locatePassage(originalLines, candidateLines, o.lines);
+    return {method: o.method, review: o.review, scope: o.scope, original_loc: originalLoc,
+      passage_sha256: o.sha256, ...match};
+  });
   return {source_id: id, original_url: sourcePath(original), original_sha256: original.sha256,
-    candidate_url: candidateUrl, candidate_sha256: digest(after), passages,
-    needs_review: passages.some(p => p.status === "changed" || p.status === "ambiguous")};
+    candidate_url: candidateUrl, candidate_sha256: candidateHash, passages,
+    needs_review: passages.some(requiresReview)};
+}
+
+function withRevisionReader(entries, revision, options, compare) {
+  if (!options.git) return compare(upstreamBytes);
+  const sources = entries.flatMap(([, original]) => [original, {...original, revision}]);
+  return withPinnedGitReader(sources, compare);
+}
+
+export async function compareRevision(catalog, id, revision, options = {}) {
+  if (!Object.hasOwn(catalog.sources, id)) throw Error(`Unknown source: ${id}`);
+  return withRevisionReader([[id, catalog.sources[id]]], revision, options,
+    read => compareDocument(catalog, id, revision, options, read));
+}
+
+export async function compareRelease(catalog, repo, revision, options = {}) {
+  const entries = Object.entries(catalog.sources).filter(([, source]) => source.repo === repo);
+  if (!entries.length) throw Error(`No reviewed sources in repository: ${repo}`);
+  sourcePath({...entries[0][1], revision});
+  const documents = [];
+  const errors = [];
+  await withRevisionReader(entries, revision, options, async read => {
+    for (const [id] of entries) {
+      try {
+        documents.push(await compareDocument(catalog, id, revision, options, read));
+      } catch (err) {
+        errors.push({source_id: id, error: err.message});
+      }
+    }
+  });
+  const methodsToReview = new Set(documents.flatMap(doc =>
+    doc.passages.filter(requiresReview).map(p => p.method)));
+  return {repo, revision, complete: errors.length === 0, needs_review: methodsToReview.size > 0,
+    methods_to_review: [...methodsToReview].sort(), documents, errors};
 }
