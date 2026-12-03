@@ -22,6 +22,7 @@ from ..errors import ApiError, ConflictError, NotFoundError
 from ..idempotency import with_idempotency
 from ..ids import new_id
 from ..orm import ArtifactRow, PaperExportRow, ProjectRow, TaskRunRow
+from .. import paper_contest
 from ..paper_export import (
     CHROMIUM_UNSUPPORTED_HINT,
     HTML_MEDIA_TYPE,
@@ -85,12 +86,18 @@ def create_paper_export(
         project = session.get(ProjectRow, payload.project_id)
         if project is None or project.owner != ctx.user.id:
             raise NotFoundError(f"项目不存在：{payload.project_id}")
+        profile = payload.profile
         if payload.run_id:
             run = session.get(TaskRunRow, payload.run_id)
             if run is None:
                 raise NotFoundError(f"任务运行不存在：{payload.run_id}")
             if run.project_id != payload.project_id:
                 raise ConflictError("run_id 与 project_id 不属于同一个项目")
+            if profile is None and is_html:
+                profile = (run.params or {}).get("paper_export_profile")
+                if profile not in (None, "generic", paper_contest.PROFILE):
+                    raise ApiError(422, "UNKNOWN_PAPER_PROFILE", "任务指定了不支持的论文导出规格")
+        contest = profile == paper_contest.PROFILE
 
         wants_pdf = payload.format is PaperExportFormat.pdf
         if wants_pdf:
@@ -134,7 +141,7 @@ def create_paper_export(
             uri=f"local://{sha256}",
             sha256=sha256,
             size_bytes=size,
-            media_type=media_type,
+            media_type=paper_contest.SOURCE_MEDIA_TYPE if contest else media_type,
             producer_step=None,
             inputs=[],
             status=ArtifactStatus.READY.value,
@@ -158,16 +165,18 @@ def create_paper_export(
             row.ended_at = now
         elif (find_chromium(settings) if is_html else find_tectonic(settings)) is None:
             row.status = PaperExportStatus.UNSUPPORTED.value
-            row.detail = (CHROMIUM_UNSUPPORTED_HINT if is_html else UNSUPPORTED_HINT)[:500]
+            hint = CHROMIUM_UNSUPPORTED_HINT if is_html else UNSUPPORTED_HINT
+            row.detail = (paper_contest.PREFIX + hint if contest else hint)[:500]
             row.ended_at = now
         session.add(row)
         session.flush()
-        return paper_export_to_contract(row).model_dump(mode="json")
+        return paper_export_to_contract(row, paper_contest.PROFILE if contest else "generic").model_dump(mode="json")
 
     status_code, body = with_idempotency(
         session_factory,
         request.headers.get("Idempotency-Key"),
-        {"op": "create_paper_export", "body": payload.model_dump(mode="json")},
+        {"op": "create_paper_export",
+         "body": payload.model_dump(mode="json", exclude={"profile"} if payload.profile is None else set())},
         lambda: (202, _run_in_tx(session_factory, _create)),
     )
     return JSONResponse(status_code=status_code, content=body)
@@ -179,11 +188,13 @@ def get_paper_export(
     ctx: AuthContext = Depends(get_auth_context),
     session: Session = Depends(get_session),
 ) -> PaperExport:
-    row = session.execute(
-        select(PaperExportRow)
+    result = session.execute(
+        select(PaperExportRow, ArtifactRow.media_type)
         .join(ProjectRow, ProjectRow.id == PaperExportRow.project_id)
+        .outerjoin(ArtifactRow, ArtifactRow.id == PaperExportRow.source_artifact_id)
         .where(PaperExportRow.id == export_id, ProjectRow.owner == ctx.user.id)
-    ).scalar_one_or_none()
-    if row is None:
+    ).one_or_none()
+    if result is None:
         raise NotFoundError(f"导出任务不存在：{export_id}")
-    return paper_export_to_contract(row)
+    row, media_type = result
+    return paper_export_to_contract(row, paper_contest.PROFILE if media_type == paper_contest.SOURCE_MEDIA_TYPE else "generic")

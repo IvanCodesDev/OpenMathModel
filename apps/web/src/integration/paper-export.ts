@@ -177,6 +177,7 @@ export async function buildPaperHtml(doc: PaperDocument): Promise<string> {
 // ── PDF：服务端打印 ──────────────────────────────────────────────────────────
 
 interface PaperExportRecord {
+  profile?: string;
   id: string;
   status: "QUEUED" | "RUNNING" | "READY" | "FAILED" | "UNSUPPORTED";
   artifact_id?: string | null;
@@ -220,25 +221,26 @@ async function requestServerPdf(html: string, title: string, notify: Notify): Pr
     headers: { "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": crypto.randomUUID() },
     body: JSON.stringify({ project_id: projectId, run_id: runId, format: "pdf", title: title.slice(0, 300), source_html: html }),
   });
-  if (created.status === 409) {
+  if (created.status === 409 || created.status === 422) {
     // 同一用户同时只排一个导出：明说原因，不悄悄退回打印
     throw new Error(await readError(created));
   }
   if (!created.ok) throw new PdfServiceUnavailable(await readError(created));
   let record = (await created.json()) as PaperExportRecord;
+  const ExportFailure = record.profile === "cumcm-2026" ? Error : PdfServiceUnavailable;
   const deadline = Date.now() + 120_000;
   while (record.status === "QUEUED" || record.status === "RUNNING") {
-    if (Date.now() > deadline) throw new PdfServiceUnavailable(t("服务端生成超时"));
+    if (Date.now() > deadline) throw new ExportFailure(t("服务端生成超时"));
     await new Promise(resolve => setTimeout(resolve, 700));
     const polled = await fetch(`/api/v1/paper-exports/${encodeURIComponent(record.id)}`, {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
-    if (!polled.ok) throw new PdfServiceUnavailable(await readError(polled));
+    if (!polled.ok) throw new ExportFailure(await readError(polled));
     record = (await polled.json()) as PaperExportRecord;
   }
   if (record.status !== "READY" || !record.artifact_id) {
-    throw new PdfServiceUnavailable(record.detail || t("服务端未能生成 PDF"));
+    throw new ExportFailure(record.detail || t("服务端未能生成 PDF"));
   }
   const link = document.createElement("a");
   link.href = `/api/v1/artifacts/${encodeURIComponent(record.artifact_id)}/download`;

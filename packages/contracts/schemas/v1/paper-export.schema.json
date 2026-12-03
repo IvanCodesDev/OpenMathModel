@@ -19,6 +19,12 @@
       "enum": ["pdf", "tex"],
       "description": "pdf = 排队编译；tex = 只落源产物并立即 READY。"
     },
+    "profile": {
+      "type": "string",
+      "enum": ["generic", "cumcm-2026"],
+      "default": "generic",
+      "description": "受理时选用的电子版排版规格，随本次导出冻结。"
+    },
     "status": {
       "type": "string",
       "enum": ["QUEUED", "RUNNING", "READY", "FAILED", "UNSUPPORTED"],

@@ -24,6 +24,10 @@ export interface PaperExport {
    */
   format: "pdf" | "tex";
   /**
+   * 受理时选用的电子版排版规格，随本次导出冻结。
+   */
+  profile?: "generic" | "cumcm-2026";
+  /**
    * UNSUPPORTED = 服务端未安装编译器，诚实降级不伪装成功。
    */
   status: "QUEUED" | "RUNNING" | "READY" | "FAILED" | "UNSUPPORTED";

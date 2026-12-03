@@ -34,6 +34,7 @@ from sqlalchemy import select
 from omm_contracts import ArtifactKind, ArtifactStatus, PaperExportStatus
 
 from .blobstore import ArtifactBlobStore
+from . import paper_contest
 from .config import Settings
 from .db import Database
 from .events import append_event, lock_run
@@ -411,26 +412,38 @@ class PaperExportProcessor:
         finally:
             session.close()
 
-        is_html = source_media_type == HTML_MEDIA_TYPE
+        contest = source_media_type == paper_contest.SOURCE_MEDIA_TYPE
+        is_html = contest or source_media_type == HTML_MEDIA_TYPE
+        prefix = paper_contest.PREFIX if contest else ""
         engine = find_chromium(self._settings) if is_html else find_tectonic(self._settings)
         if engine is None:
-            return PaperExportStatus.UNSUPPORTED.value, None, CHROMIUM_UNSUPPORTED_HINT if is_html else UNSUPPORTED_HINT
+            return PaperExportStatus.UNSUPPORTED.value, None, prefix + (CHROMIUM_UNSUPPORTED_HINT if is_html else UNSUPPORTED_HINT)
 
         handle = self._blobs.open(source_sha256) if source_sha256 else None
         if handle is None:
-            return PaperExportStatus.FAILED.value, None, f"{'html' if is_html else 'tex'} 源内容对象缺失，无法生成 PDF"
+            return PaperExportStatus.FAILED.value, None, prefix + f"{'html' if is_html else 'tex'} 源内容对象缺失，无法生成 PDF"
         with handle:
             source_bytes = handle.read()
 
         timeout = self._settings.paper_export_timeout_seconds
-        if is_html:
+        if contest:
+            guarded_html = guard_print_html(source_bytes.decode("utf-8"))
+            result = run_chromium(engine, "", timeout, prepare_html=lambda call: paper_contest.prepare_html(call, guarded_html))
+        elif is_html:
             result = run_chromium(engine, source_bytes.decode("utf-8", errors="replace"), timeout)
         else:
             result = run_tectonic(engine, source_bytes, timeout)
         if not result.ok:
             # detail 只留日志尾部（契约上限 500 字），完整日志进服务端日志
             logger.warning("paper export %s failed: %s", export_id, result.log_tail[-2000:])
-            return PaperExportStatus.FAILED.value, None, result.log_tail[-500:]
+            return PaperExportStatus.FAILED.value, None, prefix + result.log_tail[-(500 - len(prefix)):]
+
+        if contest:
+            try:
+                paper_contest.check_pdf(result.pdf)
+            except Exception as exc:
+                logger.warning("contest PDF %s failed physical checks: %s", export_id, exc)
+                return PaperExportStatus.FAILED.value, None, prefix + str(exc)
 
         sha256, size = self._blobs.put(result.pdf)
         pdf_name = f"{Path(source_name).stem}.pdf" if source_name else "论文导出.pdf"

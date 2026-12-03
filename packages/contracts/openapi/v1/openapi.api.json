@@ -2380,6 +2380,21 @@
           "format": {
             "$ref": "#/components/schemas/Format"
           },
+          "profile": {
+            "anyOf": [
+              {
+                "enum": [
+                  "generic",
+                  "cumcm-2026"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
           "project_id": {
             "title": "Project Id",
             "type": "string"
@@ -6411,6 +6426,18 @@
             "title": "Id",
             "type": "string"
           },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Profile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "generic",
+            "description": "受理时选用的电子版排版规格，随本次导出冻结。"
+          },
           "project_id": {
             "pattern": "^proj_[0-9a-f]{32}$",
             "title": "Project Id",
@@ -7320,6 +7347,15 @@
         ],
         "title": "ProblemFrame",
         "type": "object"
+      },
+      "Profile": {
+        "description": "受理时选用的电子版排版规格，随本次导出冻结。",
+        "enum": [
+          "generic",
+          "cumcm-2026"
+        ],
+        "title": "Profile",
+        "type": "string"
       },
       "ProfileRuntime": {
         "properties": {

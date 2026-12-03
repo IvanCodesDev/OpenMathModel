@@ -386,6 +386,10 @@ components:
         format:
           type: string
           enum: [pdf, tex]
+        profile:
+          type: [string, "null"]
+          enum: [generic, cumcm-2026, null]
+          description: cumcm-2026 仅支持 HTML → PDF，省略时沿用任务的 paper_export_profile，未配置则使用通用排版。
         title: { type: string, minLength: 1, maxLength: 300 }
         source_tex:
           type: string

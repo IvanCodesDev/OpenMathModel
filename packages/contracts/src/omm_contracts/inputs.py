@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -54,6 +54,7 @@ class CreatePaperExportInput(InputModel):
     project_id: str
     run_id: Optional[str] = None
     format: PaperExportFormat
+    profile: Optional[Literal["generic", "cumcm-2026"]] = None
     title: str = Field(min_length=1, max_length=300)
     source_tex: Optional[str] = Field(default=None, min_length=1, max_length=2 * 1024 * 1024)
     source_html: Optional[str] = Field(default=None, min_length=1, max_length=32 * 1024 * 1024)
@@ -64,6 +65,8 @@ class CreatePaperExportInput(InputModel):
             raise ValueError("source_tex 与 source_html 必须且只能提供一个")
         if self.source_html is not None and self.format is not PaperExportFormat.pdf:
             raise ValueError("source_html 只用于 format=pdf")
+        if self.profile == "cumcm-2026" and self.source_html is None:
+            raise ValueError("cumcm-2026 赛事电子版需要 source_html 和 format=pdf")
         return self
 
 

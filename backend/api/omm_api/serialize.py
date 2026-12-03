@@ -158,12 +158,13 @@ def artifact_to_contract(row: orm.ArtifactRow) -> Artifact:
     )
 
 
-def paper_export_to_contract(row: orm.PaperExportRow) -> PaperExport:
+def paper_export_to_contract(row: orm.PaperExportRow, profile: str = "generic") -> PaperExport:
     return PaperExport(
         id=row.id,
         project_id=row.project_id,
         run_id=row.run_id,
         format=row.format,
+        profile=profile,
         status=row.status,
         artifact_id=row.artifact_id,
         source_artifact_id=row.source_artifact_id,

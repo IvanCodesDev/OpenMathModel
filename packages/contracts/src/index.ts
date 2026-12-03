@@ -262,6 +262,7 @@ export interface PaperExport {
   project_id: string;
   run_id?: string | null;
   format: PaperExportFormat | (string & {});
+  profile?: "generic" | "cumcm-2026" | (string & {});
   /** UNSUPPORTED = 服务端未安装编译器，诚实降级。 */
   status: PaperExportStatus | (string & {});
   /** 交付产物：format=pdf 为编译出的 PDF，format=tex 为 tex 源产物。 */
@@ -313,6 +314,7 @@ export interface TaskRunActionInput {
 
 /** 源二选一：source_tex（Tectonic 编译，format=pdf | tex）或 source_html（服务端无头浏览器打印，仅 format=pdf）。 */
 export interface CreatePaperExportInput {
+  profile?: "generic" | "cumcm-2026" | null;
   project_id: string;
   /** 可选，关联工作台运行；须与 project_id 同属一个项目。 */
   run_id?: string | null;

@@ -17,6 +17,15 @@ class Format(Enum):
     tex = "tex"
 
 
+class Profile(Enum):
+    """
+    受理时选用的电子版排版规格，随本次导出冻结。
+    """
+
+    generic = "generic"
+    cumcm_2026 = "cumcm-2026"
+
+
 class Status(Enum):
     """
     UNSUPPORTED = 服务端未安装编译器，诚实降级不伪装成功。
@@ -53,6 +62,9 @@ class PaperExport(BaseModel):
     )
     format: Format = Field(
         ..., description="pdf = 排队编译；tex = 只落源产物并立即 READY。"
+    )
+    profile: Profile | None = Field(
+        "generic", description="受理时选用的电子版排版规格，随本次导出冻结。"
     )
     status: Status = Field(
         ..., description="UNSUPPORTED = 服务端未安装编译器，诚实降级不伪装成功。"
