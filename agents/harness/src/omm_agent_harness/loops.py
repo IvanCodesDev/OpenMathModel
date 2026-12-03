@@ -167,6 +167,41 @@ def _repair_message(problems: str, previous: str) -> Message:
     )
 
 
+def _remember_table_page(
+    messages: list[Message], prior: dict[tuple[str, bool], tuple[int, Message, int]],
+    call: ToolCall, result: ToolResult,
+) -> None:
+    """Keep recent samples in context, with a header and reread location for older sheets."""
+    page = result.output or {}
+    if call.name != "ws_read" or not result.ok or not page.get("table_preview"):
+        return
+    path, offset = page.get("path"), page.get("offset")
+    if not isinstance(path, str) or not isinstance(offset, int):
+        return
+    key = (path, offset == 0)
+    previous = prior.pop(key, None)
+    if previous:
+        index, old_locator, _ = previous
+        messages[index] = old_locator
+    sample = str(page.get("text") or "")
+    # Numeric workbook sheets can tokenize nearly one cell separator or digit per token.
+    # Even fully read, short sheets should not accumulate as full prompt history.
+    while prior and (
+        len(prior) >= 4 or sum(item[2] for item in prior.values()) + len(sample) > 8000
+    ):
+        index, old_locator, _ = prior.pop(next(iter(prior)))
+        messages[index] = old_locator
+    locator = {
+        "path": path, "offset": offset, "next_offset": page.get("next_offset"),
+        "note": "此前已读取此片段，可按路径与位置复查。整表计算请使用脚本。",
+    }
+    if offset == 0:
+        locator["first_line"] = sample.partition("\n")[0][:400]
+    prior[key] = len(messages), Message(
+        role="tool", tool_call_id=call.id, content=json.dumps(locator, ensure_ascii=False),
+    ), len(sample)
+
+
 class _NoProgressTracker:
     """E331: K consecutive identical signatures (tool turn or final answer)."""
 
@@ -227,6 +262,7 @@ def run_inner_loop(
     """
     budget = task.budget
     messages: list[Message] = list(task.messages)
+    table_pages: dict[tuple[str, bool], tuple[int, Message, int]] = {}
     tally = _UsageTally()
     no_progress = _NoProgressTracker(budget.no_progress_k)
     fail_streak = _ToolFailStreakTracker(budget.tool_fail_m)
@@ -282,6 +318,7 @@ def run_inner_loop(
                 else:
                     results = execute_tools(reply.tool_calls)
                 for call, result in zip(reply.tool_calls, results):
+                    _remember_table_page(messages, table_pages, call, result)
                     messages.append(
                         Message(
                             role="tool",

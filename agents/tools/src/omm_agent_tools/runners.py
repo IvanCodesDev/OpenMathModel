@@ -21,6 +21,7 @@ POSIX 回收同一进程组；脚本仍使用当前账号的文件与网络权�
 from __future__ import annotations
 
 import contextlib
+import difflib
 import glob
 import hashlib
 import json
@@ -793,6 +794,29 @@ def artifact_kind(name: str) -> str:
     return KIND_BY_SUFFIX.get(os.path.splitext(name)[1].lower(), "other")
 
 
+def _missing_input_hint(stderr: str, root: Path, files: Mapping[Path, tuple[int, int]]) -> str:
+    # Use the captured workspace inventory. A diagnostic never selects a replacement input.
+    match = re.search(
+        r"""^FileNotFoundError: \[Errno 2\] [^\n]*?: (['"])([^\r\n]{1,512})\1$""",
+        stderr.rstrip(), re.MULTILINE,
+    )
+    if not match:
+        return ""
+    requested = Path(match[2])
+    if (
+        not requested.parts or requested.parts[0] not in {"data", "cleaned"}
+        or ".." in requested.parts
+    ):
+        return ""
+    directory = root / requested.parent
+    names = [p.name for p, (size, _) in files.items() if size >= 0 and p.parent == directory]
+    nearby = difflib.get_close_matches(requested.name, names, n=2, cutoff=0.8)
+    if not nearby:
+        return ""
+    choices = "、".join((requested.parent / name).as_posix() for name in nearby)
+    return f"\n同目录中名称相近的输入文件：{choices}。请核对文件内容后使用实际路径。"
+
+
 def _written_paths(
     root: Path, before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
 ) -> dict[str, list[str]]:
@@ -916,6 +940,10 @@ class SubprocessRunner:
         self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
         *, check_figure_layout: bool | str = False, memoize: bool = False, warm: bool = False,
     ) -> ToolResult:
+        try:
+            self._workspace.restore_source_inputs()
+        except (OSError, WorkspaceViolation) as exc:
+            return ToolResult(status="failed", error=f"原始输入无法恢复：{exc}")
         if not memoize or (self._should_stop and self._should_stop()):
             return self._execute(
                 code, ctx, timeout_s, check_figure_layout=check_figure_layout, warm=warm
@@ -1012,6 +1040,16 @@ class SubprocessRunner:
                 elif receipt.is_file():
                     with contextlib.suppress(OSError, ValueError):
                         observations = json.loads(receipt.read_text(encoding="utf-8"))
+        try:
+            changed_inputs = self._workspace.restore_source_inputs()
+        except (OSError, WorkspaceViolation) as exc:
+            return ToolResult(status="failed", error=f"运行后原始输入无法核验：{exc}")
+        if changed_inputs:
+            return ToolResult(
+                status="failed",
+                error="脚本改写了原始输入，已恢复：" + "、".join(changed_inputs)
+                + "。本次结果未采用，请从原表重新计算，将清洗表和结果写入新路径。",
+            )
         after = self._workspace.file_states()
         written = _written_paths(scan_root, before, after)
         streams = {
@@ -1052,9 +1090,19 @@ class SubprocessRunner:
             output["figure_layout"] = layouts
 
         if completed.returncode != 0:
+            error = f"{self.spec.label} exited with code {completed.returncode}"
+            if self.language == "python":
+                # The last 1,500 characters of a library traceback often contain only
+                # library internals. Keep the innermost frame in the submitted source.
+                pattern = rf'^  File "{re.escape(str(script_path))}", line ([1-9][0-9]{{0,8}})\b'
+                frames = re.findall(pattern, completed.stderr, re.MULTILINE)
+                lines = code.splitlines()
+                if frames and 0 < (line := int(frames[-1])) <= len(lines):
+                    error += f"\n提交脚本第 {line} 行：{lines[line - 1].strip()[:240]}"
+                error += _missing_input_hint(completed.stderr, scan_root, after)
             return ToolResult(
                 status="failed",
-                error=f"{self.spec.label} exited with code {completed.returncode}",
+                error=error,
                 output=output,
                 artifacts=tuple(artifacts),
             )

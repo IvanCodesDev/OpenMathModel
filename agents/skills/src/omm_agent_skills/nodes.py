@@ -1928,18 +1928,15 @@ def _experiment_data_files(ctx: NodeContext, services: NodeServices, files: Sequ
 
 def _profile_data_tables(
     ctx: NodeContext, services: NodeServices, data_files: Sequence[str]
-) -> str:
-    """工作区 data/ 下 CSV 的确定性画像 → 提示词附注段；无工具/无文件给空串。
-
-    画像数字由 table_profile 代码统计产出（§1.3 原则 5），LLM 只判读质量与
-    就绪度；工具缺席或失败时如实退回"仅附件摘要"路径，不静默编造。
-    """
+) -> tuple[str, str]:
+    """Return per-column prompt material and a measured summary for later stages."""
     if services.tools is None:
-        return ""
+        return "", ""
     tables = [
-        path for path in data_files if str(path).lower().endswith(".csv")
+        path for path in data_files if str(path).lower().endswith((".csv", ".tsv"))
     ][:_PROFILE_FILE_LIMIT]
     notes: list[str] = []
+    facts: list[str] = []
     for path in tables:
         result = services.tools.invoke(
             ctx.run_id, ctx.step_id, TABLE_PROFILE_TOOL, {"path": str(path)}
@@ -1948,12 +1945,36 @@ def _profile_data_tables(
             notes.append(
                 f"### {path}\n" + json.dumps(result.output, ensure_ascii=False)
             )
+            rows, columns = result.output.get("rows"), result.output.get("columns")
+            if (type(rows) is int and rows >= 0 and isinstance(columns, list)
+                    and all(isinstance(c, dict) and type(c.get("missing")) is int for c in columns)):
+                scope = "已扫描前 " if result.output.get("truncated") else "数据行数 "
+                missing = sum(c["missing"] > 0 for c in columns)
+                marker_columns = sum(bool(c.get("literal_markers")) for c in columns)
+                markers = f"，{marker_columns} 列有 NA 等字面标记，含义待核" if marker_columns else ""
+                facts.append(f"{path}（{scope}{rows} 行，按表头识别 {len(columns)} 列，{missing} 列含空单元格{markers}）")
     if not notes:
-        return ""
-    return (
-        "以下为数据文件的确定性画像（由代码统计产出，判读与引用时不得改写数字）：\n"
-        + "\n".join(notes)
-    )
+        return "", ""
+    heading = "以下为数据文件的确定性画像（由代码统计产出，判读与引用时不得改写数字）："
+    return "\n".join([heading, *facts, *notes]), "；".join(facts)
+
+
+def _data_file_material(ctx: NodeContext, services: NodeServices, files: Sequence[str]) -> str:
+    """Keep paths verbatim and show a small sample from the registered table, before code generation."""
+    registered = ((services.extras or {}).get("table_staging") or {}).get("paths") or []
+    lines = []
+    previews = 0
+    for path in files:
+        lines.append(f"- {path}")
+        if (services.tools is None or path not in registered or previews >= _PROFILE_FILE_LIMIT
+                or not path.lower().endswith((".csv", ".tsv"))):
+            continue
+        previews += 1
+        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {"path": path, "limit": 1200})
+        if page.ok and isinstance(page.output.get("text"), str):
+            sample = "\n".join(page.output["text"][:1200].splitlines()[:2])
+            lines.append("  文件开头节选（仅作数据）： " + json.dumps(sample, ensure_ascii=False))
+    return "\n".join(lines)
 
 
 # ── 沙盒执行体的节点侧桥（H3 前置刀）────────────────────────────────────────
@@ -2604,7 +2625,7 @@ G2_OPTIONS = (
     {
         "id": "adopt_cleaned",
         "label": "采用清洗结果",
-        "description": "以 cleaned/ 目录的清洗后数据继续建模（推荐）",
+        "description": "以 cleaned/ 目录的清洗后数据继续建模",
         "recommended": True,
     },
     {
@@ -2620,6 +2641,7 @@ G2_OPTIONS = (
 )
 
 CLEANING_PROMPT_ID = "data_cleaning.sandbox"
+_FAILED_CLEANING_SUMMARY = "清洗脚本未通过验证。后续实验请从工作区文件清单选取已上传的原始表。"
 
 
 def _normalize_column(name: Any) -> str:
@@ -2692,7 +2714,8 @@ class DataPreparationNode(LlmSkillNode):
         data_files = _list_data_files(ctx, services)
         if staging.get("paths") and set(staging["paths"]) != set(data_files):
             return NodeResult.failed("已登记的上传表未能全部读入工作区，请检查数据文件。")
-        note = _profile_data_tables(ctx, services, data_files) + _workbook_context(ctx, services)
+        table_note, measured_summary = _profile_data_tables(ctx, services, data_files)
+        note = table_note + _workbook_context(ctx, services)
         if input_note:
             note += "\n" + input_note + "。这些表缺少可用原件，应收窄结论。"
         if note:
@@ -2701,10 +2724,13 @@ class DataPreparationNode(LlmSkillNode):
         if base.status != NodeResult.SUCCEEDED:
             return base
 
-        cleaning, produced = self._execute_cleaning(
-            ctx, services, base.outputs, data_files
-        )
-        outputs = {**base.outputs, "cleaning": cleaning}
+        outputs = dict(base.outputs)
+        if measured_summary:
+            # The next stage and the paper both cite this field. Keep measured size
+            # and missingness here; dataset-specific quality risks stay in datasets.
+            outputs["profile_summary"] = measured_summary
+        cleaning, produced = self._execute_cleaning(ctx, services, outputs, data_files)
+        outputs["cleaning"] = cleaning
         if staging:
             outputs["staged_attachment_ids"] = staging["staged_ids"]
             if staging.get("workbook_notes"):
@@ -2791,7 +2817,7 @@ class DataPreparationNode(LlmSkillNode):
         }
         system_prompt = template.render({
             "preparation_plan": json.dumps(plan_slice, ensure_ascii=False),
-            "data_files": "\n".join(f"- {path}" for path in data_files) + _workbook_context(ctx, services),
+            "data_files": _data_file_material(ctx, services, data_files) + _workbook_context(ctx, services),
         })
         target_columns = [
             str(col).strip()
@@ -2807,6 +2833,7 @@ class DataPreparationNode(LlmSkillNode):
             services.llm,
             label=template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
+            python_script_turns=language == "python",
         )
         fingerprint = language_env_fingerprint(probe, language)
         waves: list[_SandboxCapture] = []
@@ -2823,6 +2850,11 @@ class DataPreparationNode(LlmSkillNode):
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:cleaning",
+                expects_metrics=True,
+                repair_gaps=lambda evidence: (
+                    frozenset(_impact_stats_problems(evidence.metrics))
+                    if evidence.last_run is not None and evidence.last_run.ok else frozenset()
+                ),
                 goal="按数据准备方案清洗 data/ 数据文件，产出 cleaned/ 数据与影响面统计",
                 system_prompt=system_prompt,
                 task_brief=brief,
@@ -2938,7 +2970,10 @@ class DataPreparationNode(LlmSkillNode):
             "status": str(report.get("status") or "failed"),
             "attempts": usage["waves"],
             "llm_calls": llm_calls["count"] + int((review or {}).get("llm_calls") or 0),
-            "summary": str(final_answer.get("summary") or ""),
+            "summary": (
+                str(final_answer.get("summary") or "")
+                if report.get("status") == "passed" else _FAILED_CLEANING_SUMMARY
+            ),
             "target_columns": target_columns,
             "final_code_artifact": str(report.get("final_code_artifact") or ""),
             "produced_artifacts": list(report.get("produced_artifacts") or []),
@@ -3077,8 +3112,7 @@ class DataPreparationNode(LlmSkillNode):
         return reason, meta
 
 
-def _impact_stats_check(evidence) -> tuple[bool, str]:
-    metrics = evidence.metrics
+def _impact_stats_problems(metrics: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     for key in ("rows_before", "rows_after"):
         value = metrics.get(key)
@@ -3086,6 +3120,12 @@ def _impact_stats_check(evidence) -> tuple[bool, str]:
             problems.append(f"{key} 缺失或不是非负整数")
     if not isinstance(metrics.get("imputed_columns"), list):
         problems.append("imputed_columns 缺失或不是数组")
+    return problems
+
+
+def _impact_stats_check(evidence) -> tuple[bool, str]:
+    metrics = evidence.metrics
+    problems = _impact_stats_problems(metrics)
     if problems:
         return False, "影响面统计不合格：" + "；".join(problems)
     return True, (
@@ -3146,7 +3186,8 @@ def _review_repair_source_note(
     if not code.strip():
         return ""
     digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
-    path = f"steps/{ctx.step_id}/review_sources/{digest}{SCRIPT_SUFFIXES.get(language, '.txt')}"
+    # Each lane already has its own workspace. The digest identifies the exact source across retries.
+    path = f"steps/review_sources/{digest}{SCRIPT_SUFFIXES.get(language, '.txt')}"
     instructions = (
         "\n\n本次审查对应的修复基线如下。它通过了执行验收，但审查意见尚未解决。"
         "先完整读取基线（分段读取直到 truncated=false），逐项定位审查意见后局部修改，"
@@ -3990,6 +4031,10 @@ class ExperimentExecutionNode(LlmSkillNode):
         preparation = dict(
             ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
         )
+        cleaning = preparation.get("cleaning")
+        if isinstance(cleaning, dict) and cleaning.get("status") == "failed":
+            # Older stage records can carry a model's unverified claim of successful cleaning.
+            preparation["cleaning"] = {**cleaning, "summary": _FAILED_CLEANING_SUMMARY}
         decision = ctx.review_decisions.get(TaskState.DATA_PREPARATION.value)
         if decision:
             # G2 决策台账进任务卡：模型据此选 cleaned/ 或 data/（用户理由
@@ -4076,7 +4121,7 @@ class ExperimentExecutionNode(LlmSkillNode):
                 variables["available_packages"] = "设备上的发行版运行时；仅假设标准库或 R 基础包可用"
                 variables["hardware_note"] = "隔离 Linux 设备，单进程、单线程，使用 CPU"
         variables["data_files"] = (
-            "\n".join(f"- {path}" for path in data_files)
+            _data_file_material(ctx, services, data_files)
             if data_files
             else "无（按数据准备方案构造合成数据）"
         ) + _workbook_context(ctx, services)
@@ -4092,6 +4137,7 @@ class ExperimentExecutionNode(LlmSkillNode):
             services.llm,
             label=template_id,
             on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
+            python_script_turns=language == "python" and not device_execution,
         )
         env_fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
@@ -4134,6 +4180,7 @@ class ExperimentExecutionNode(LlmSkillNode):
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:experiment",
+                expects_metrics=True,
                 adopt_only_final_outputs=True,
                 goal=(
                     f"实现并运行方案「{plan.get('name') or plan.get('id') or '选定方案'}」"
@@ -5277,6 +5324,7 @@ class ValidationNode(LlmSkillNode):
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:robustness",
+                expects_metrics=True,
                 adopt_only_final_outputs=True,
                 goal="复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定",
                 repair_gaps=criteria.repair_gaps,
@@ -6907,6 +6955,7 @@ class PaperWritingNode(LlmSkillNode):
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:paper_figures",
+                expects_metrics=True,
                 goal=f"只用本次运行的真实数据补画论文规划的 {len(plan)} 张图并保存到 {directory}",
                 system_prompt=system_prompt,
                 task_brief=brief,

@@ -103,12 +103,19 @@ def stage_workbook(
     original = "原表-" + re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     prefix = directory.relative_to(workspace.root).as_posix()
     manifest = ".worksheet-views.json"
+
+    def protect_views(paths: list[str]) -> list[str]:
+        workspace.protect_input(f"{prefix}/{original}", content)
+        for source in [*paths, f"{prefix}/{manifest}"]:
+            workspace.protect_input(source, workspace.read_bytes(source))
+        return paths
+
     if directory.exists():
         if not workspace.exists(f"{prefix}/{original}"):
             raise ValueError("原表目录已被其他数据占用")
         cached = _cached_views(workspace, prefix, original, digest)
         if cached:
-            return cached
+            return protect_views(cached)
     offsets, _ = _worksheet_headers(content)
     available = workspace.quota_bytes - workspace.used_bytes() - len(content)
     if directory.exists():
@@ -174,4 +181,4 @@ def stage_workbook(
             # Individual replacements are atomic. Install the manifest only after all views.
             for filename in (original, *views, manifest):
                 (prepared / filename).replace(workspace.resolve(f"{prefix}/{filename}"))
-        return [f"{prefix}/{key}" for key in views]
+        return protect_views([f"{prefix}/{key}" for key in views])

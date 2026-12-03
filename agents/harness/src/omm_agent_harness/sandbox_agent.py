@@ -116,6 +116,11 @@ _TURNS_EXHAUSTED = "max_turns"
 #: 本波还没运行过代码、只剩这么多回合时，在观察里提醒模型直接去运行。
 _TURN_HINT_REMAINING = 2
 
+PYTHON_SOURCE_REQUEST = (
+    "上轮已提交总结，但沙盒尚未执行任何脚本。请用 python_run 提交可独立运行的完整源码，"
+    "从任务卡指定的数据读取输入。执行器会返回实际输出。"
+)
+
 _FENCE = re.compile(r"^```[a-zA-Z0-9]*\s*|\s*```$", re.MULTILINE)
 
 
@@ -172,6 +177,8 @@ class SandboxTask:
     repair_gaps: Callable[[SandboxEvidence], frozenset[str]] | None = None
     #: A complete experiment or validation program must emit its own publishable results.
     adopt_only_final_outputs: bool = False
+    #: Tell the model immediately when a successful diagnostic has produced no stage metrics.
+    expects_metrics: bool = False
 
     def __post_init__(self) -> None:
         if self.run_tool not in RUN_TOOL_NAMES:
@@ -389,10 +396,12 @@ class _RunTracker:
         normalize_language: Callable[[Any], str] | None = None,
         run_tool: str = PYTHON_TOOL_NAME,
         observation_chars: int | float = 4000,
+        expects_metrics: bool = False,
     ) -> None:
         self._inner = inner
         self._max = max_runs
         self._observation_chars = observation_chars
+        self._expects_metrics = expects_metrics
         self._normalize = normalize_language or _default_normalize_language
         self.language = self._normalize(language) or DEFAULT_LANGUAGE
         self.run_tool = run_tool
@@ -585,7 +594,22 @@ class _RunTracker:
     def _observed(self, outcome: ToolResult) -> ToolResult:
         note = _budget_note(self.runs, self._max)
         if outcome.ok:
-            return replace(outcome, output={"run_budget": note, **(outcome.output or {})})
+            output = outcome.output or {}
+            observation = {"run_budget": note}
+            if self._expects_metrics and not _extract_metrics(str(output.get("stdout") or "")):
+                observation["metrics_feedback"] = (
+                    "本次脚本已运行，stdout 中尚无有效指标记录。"
+                    "完成任务时请按任务卡的数据来源，在同一脚本中计算指标并打印一行 "
+                    "OMM_METRICS_JSON: {...}，用实际计算结果组成 JSON 对象。"
+                )
+                if self.language == "python":
+                    observation["metrics_feedback"] += (
+                        '将实测结果存入 metrics 字典，用 import json 和 '
+                        'print("OMM_METRICS_JSON:", json.dumps(metrics, '
+                        'ensure_ascii=False, allow_nan=False)) '
+                        '输出。直接拼接列表会产生带单引号的 Python 文本。'
+                    )
+            return replace(outcome, output={**observation, **output})
         return replace(
             outcome,
             error=f"{_failure_observation(outcome, self._observation_chars)}\n[运行预算] {note}",
@@ -875,6 +899,7 @@ def run_sandbox_task(
         normalize_language=normalize_language,
         run_tool=task.run_tool,
         observation_chars=task.max_observation_chars,
+        expects_metrics=task.expects_metrics,
     )
     total_usage = {"tokens": 0, "duration_ms": 0}
     assertion_results: list[dict[str, Any]] = []
@@ -972,13 +997,19 @@ def run_sandbox_task(
     passed = False
     adopted: int | None = None  # 收尾通过时采用的模型运行（history 下标）
     prior_gaps: list[frozenset[str]] = []
+    requested_missing_run = False
     while waves < task.max_waves:
         waves += 1
         tracker.begin_wave(task.max_turns_per_wave)
+        messages = _assemble_wave_prompt(task, feedback, task.max_runs - tracker.runs)
+        if requested_missing_run and tracker.runs == 0:
+            request = (PYTHON_SOURCE_REQUEST if task.run_tool == PYTHON_TOOL_NAME else
+                       f"上轮提交了总结，但沙盒尚未执行脚本。请通过 {task.run_tool} 提交完整源码。")
+            messages = (*messages, Message(role="user", content=request))
         outcome: LoopOutcome = run_inner_loop(
             LoopTask(
                 task_id=f"{task.task_id}:wave{waves}",
-                messages=_assemble_wave_prompt(task, feedback, task.max_runs - tracker.runs),
+                messages=messages,
                 validator=_final_answer_validator(task),
                 parser=_lenient_parse,
                 budget=LoopBudget(
@@ -1016,13 +1047,19 @@ def run_sandbox_task(
                     )
         if passed:
             break
-        if not outcome.ok and (outcome.exit_reason != _TURNS_EXHAUSTED or is_cancelled()):
-            # 内环未产出合法终答（结构违约/无进展/工具连败/取消）：不再开新波（修复梯子不跨级，
-            # §5.4），断言结果保留为最后事实（失败原因由各断言 detail 承载）。回合用完是每波的
-            # 配额用尽、不是任务的预算尽：断言没过就照常凭剩下的 R2 运行预算开下一波。
+        missing_execution = task.expects_metrics and tracker.runs == 0 and (
+            outcome.ok or outcome.exit_reason in {"schema_violation", "no_progress"}
+        )
+        if is_cancelled() or (
+            not outcome.ok and outcome.exit_reason != _TURNS_EXHAUSTED and not missing_execution
+        ):
             break
         if tracker.exhausted or tracker.runs >= task.max_runs:
             break  # R2 运行预算已尽（§5.4）：收束为 failed 报告
+        if missing_execution:
+            if requested_missing_run:
+                break  # A second narrative with no execution cannot yield measured results.
+            requested_missing_run = True
         if task.repair_gaps is not None and outcome.ok and tracker.wave_runs:
             gaps = task.repair_gaps(evidence())
             if gaps:

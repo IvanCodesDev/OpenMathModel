@@ -740,8 +740,8 @@ def _sandbox_limits_from_env() -> SandboxLimits:
     - ``OMM_SANDBOX_MAX_RUNS``：每个沙盒阶段（清洗 / 实验 / 检验 / 补图）的运行次数，给了就
       四个阶段同一个数（§4.7 的 6 / 6 / 4 / 3 只在不注入的 worker 与评测里生效）；
     - ``OMM_SANDBOX_MAX_WAVES`` / ``OMM_SANDBOX_TURNS_PER_WAVE``：断言修复波次与每波回合；
-    - ``OMM_SANDBOX_OBSERVATION_CHARS``：模型每次看到的工具结果长度。不限时 ws_read 一次读到
-      文件末尾、失败运行的 stderr / stdout 与修复反馈里的上一版代码给全文。
+    - ``OMM_SANDBOX_OBSERVATION_CHARS``：模型每次看到的工具结果长度。不限时 ws_read 默认
+      分页预览表格及逐行 JSON，其他文本、失败输出与修复反馈中的代码可读全文。
 
     单次运行时限（``OMM_EXPERIMENT_TIMEOUT_SECONDS``）与 stdout / stderr 采集长度
     （``OMM_SANDBOX_OUTPUT_CHARS``）在工具装配处（:func:`_build_tool_invoker`）。
@@ -2384,6 +2384,7 @@ def _stage_attachment_tables(
                 path = f"data/{name}" if name.casefold() not in csv_names else f"data/{artifact_id}/{name}"
                 if not workspace.exists(path) or workspace.read_bytes(path) != content:
                     workspace.write_bytes(path, content)
+                workspace.protect_input(path, content)
                 csv_names.add(name.casefold())
                 paths.append(path)
             staged.append(artifact_id)
@@ -2403,6 +2404,7 @@ def _build_tool_invoker(
     should_stop: Callable[[], bool] | None = None,
     extras: dict[str, Any] | None = None,
     workspace: TaskWorkspace | None = None,
+    stage_inputs: bool = True,
 ) -> RecordingInvoker:
     """真实节点的工具端口：沙箱 + 工作区五件套 + table_profile + 知识库两个只读
     工具，execute 最小授权。
@@ -2421,6 +2423,7 @@ def _build_tool_invoker(
     settings = runtime_settings()
     if workspace is None:
         workspace = TaskWorkspace(settings.workspaces_dir, run.id)
+    if stage_inputs:
         staged = _stage_attachment_tables(session, run, workspace)
         if extras is not None:
             extras["experiment_inputs"] = {"attachments": staged.pop("sources"), "dependencies": []}
@@ -2512,11 +2515,13 @@ def open_engine(
         services.extras["stage_evidence_reader"] = StageEvidenceReader(
             get_blobstore(), session.get_bind().engine, run.id, run.project_id
         )
+        shared = TaskWorkspace(runtime_settings().workspaces_dir, run.id)
         invoker = _build_tool_invoker(
             session,
             engine,
             snapshot,
             run,
+            workspace=shared,
             extras=services.extras,
             should_stop=services.extras.get("run_cancelled"),
         )
@@ -2524,7 +2529,6 @@ def open_engine(
         # 沙箱运行按次预付计费：越线的那次运行根本不会启动（§4.7）
         services.tools = _BudgetedInvoker(invoker, governor) if governor else invoker
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件）
-        shared = TaskWorkspace(runtime_settings().workspaces_dir, run.id)
         services.extras["discard_workspace_files"] = shared.discard
         def open_memo_artifact(ref):
             return get_blobstore().open(ref.sha256)
@@ -2560,7 +2564,7 @@ def open_engine(
                     if supervisor := extras.get("subagents"):
                         extras["subagents"] = supervisor.with_audit(lane_progress)
             scoped = _build_tool_invoker(session, engine, snapshot, run, extras=extras,
-                should_stop=extras.get("run_cancelled"), workspace=workspace)
+                should_stop=extras.get("run_cancelled"), workspace=workspace, stage_inputs=False)
             return replace(services, llm=llm, tools=_BudgetedInvoker(scoped, governor) if governor else scoped, extras=extras)
 
         services.extras["lane_services"] = lane_services

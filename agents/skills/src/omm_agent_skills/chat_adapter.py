@@ -31,6 +31,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from omm_agent_harness import Message, Reply, ToolCall, Usage
+from omm_agent_harness.sandbox_agent import PYTHON_SOURCE_REQUEST
 
 __all__ = [
     "ChatTextPort",
@@ -67,9 +68,9 @@ _TOOL_USAGE: dict[str, tuple[str, str]] = {
     ),
     # 段长由装配决定（缺省一段约 3000 字符；观察不限长的部署一次读到文件末尾），说明只讲续读规则
     "ws_read": (
-        "读工作区文本文件，文件长时可能分段返回；结果 truncated 为 true 时"
-        "带返回的 next_offset 作 offset 再读下一段。",
-        '{"path": "相对路径", "offset": 可选整数（从第几个字符起读，缺省 0）}',
+        "读工作区文本。表格首段用于核对表头，计算整表时请在脚本中读取该路径。"
+        "truncated 表示还有正文，只有需要查看下一段时才用 next_offset 续读。",
+        '{"path": "相对路径", "offset": 可选起始字符, "limit": 可选字符数}',
     ),
     "ws_list": ("列出工作区文件。", '{"prefix": "可选路径前缀"}'),
     "env_probe": ("探测运行环境（可用包清单）。", "{}"),
@@ -276,7 +277,9 @@ def to_wire_messages(messages: Sequence[Message]) -> list[dict[str, str]]:
     return wire
 
 
-def text_protocol_chat(llm: ChatTextPort, *, label: str, on_call=None):
+def text_protocol_chat(
+    llm: ChatTextPort, *, label: str, on_call=None, python_script_turns: bool = False
+):
     """把 ``chat_text`` 端口包成内环 ChatFn。
 
     ``on_call`` 是每次模型调用的计数回调（节点统计 llm_attempts 用）；
@@ -288,10 +291,19 @@ def text_protocol_chat(llm: ChatTextPort, *, label: str, on_call=None):
     # chat 会被多波沙盒复用（每波都是新会话），两段原文都对上才贴，新会话里同序号的消息不会误贴。
     hints: dict[int, tuple[str, str, str]] = {}
     state: dict[str, Any] = {"tool": "", "pending": []}
+    last_call_id = None
+    last_source_turn: Message | None = None
+    consecutive_reads = 0
 
     def chat(messages: Sequence[Message]) -> Reply:
+        nonlocal consecutive_reads, last_call_id, last_source_turn
         if on_call is not None:
             on_call()
+        same_wave = bool(
+            messages and messages[-1].role == "tool" and messages[-1].tool_call_id == last_call_id
+        )
+        if not same_wave:
+            consecutive_reads = 0
         if len(messages) > 1 and messages[-1].role == "tool":
             notes = list(state["pending"])
             if _MISSING_ARGUMENTS_MARK in messages[-1].content:
@@ -309,9 +321,57 @@ def text_protocol_chat(llm: ChatTextPort, *, label: str, on_call=None):
                 and messages[index - 1].content == reply_text
             ):
                 wire[index]["content"] += "\n\n" + note
+        repair_script = (
+            same_wave and state["tool"] == "python_run"
+            and messages[-1].content.startswith("工具执行失败")
+        )
+        missing_run = bool(messages and messages[-1].role == "user"
+                           and messages[-1].content == PYTHON_SOURCE_REQUEST)
+        # A format retry appends an assistant reply and user feedback to the same conversation.
+        # Keep the requested source format for that retry. A new wave has fresh messages.
+        retrying_source = (
+            last_source_turn is not None and len(messages) >= 3
+            and messages[-3] is last_source_turn
+            and messages[-2].role == "assistant" and messages[-1].role == "user"
+        )
+        request_script = python_script_turns and (
+            missing_run or retrying_source or consecutive_reads >= 2 or repair_script
+            or (same_wave and state.get("wrote_python"))
+        )
+        last_source_turn = messages[-1] if request_script else None
+        if request_script and (missing_run or repair_script or retrying_source):
+            instruction = (
+                "本回合只需编写源文件。用最终答复返回一个完整的 ```python 代码块，"
+                "交给执行器运行。输入路径、字段、阶段要求和验收条件见上文的任务卡。"
+                "等执行器返回结果后，再根据实测数据撰写总结。"
+            )
+            if retrying_source:
+                wire[-1]["content"] = "上轮未收到可执行的完整源码。" + instruction
+            elif repair_script:
+                wire.append({
+                    "role": "user", "content": "请根据上条执行器诊断修复完整脚本。" + instruction,
+                })
+            else:
+                wire[-1]["content"] += "\n" + instruction
+        elif request_script:
+            wire[-1]["content"] += "\n\n[执行提示]\n" + (
+                "请按本阶段任务卡编写完整 Python 脚本。"
+                "按工作区的真实相对路径读取完整数据，保存任务要求的文件，"
+                "用 OMM_METRICS_JSON 报告实测结果。"
+                "本回合可直接回复一个完整的 ```python 代码块，系统会将源码交给 python_run；"
+                "下一回合会收到真实执行结果。"
+            )
         raw = llm.chat_text(wire, label=label)
-        parsed = _parse_envelope(raw)
-        native = _native_envelopes(raw)
+        parsed = None
+        if raw.lstrip().startswith("```python"):
+            fenced = re.fullmatch(r"```python[^\S\r\n]*\r?\n(.+?)\r?\n```", raw.strip(), re.DOTALL)
+            if (request_script and fenced and fenced[1].strip()
+                    and not re.search(r"(?m)^\s*```", fenced[1])):
+                parsed = ({"tool": "python_run", "arguments": {"code": fenced[1]}}, False)
+            native = []
+        else:
+            parsed = _parse_envelope(raw)
+            native = _native_envelopes(raw)
         follow_ups: list[str] = []
         alongside: list[dict[str, Any]] = []
         if parsed is None and native:
@@ -337,8 +397,18 @@ def text_protocol_chat(llm: ChatTextPort, *, label: str, on_call=None):
         if more:
             follow_ups.append(_extra_envelopes_hint(name))
         state["tool"] = name
+        state["wrote_python"] = (
+            name == "ws_write" and str(arguments.get("path", "")).lower().endswith(".py")
+        )
         state["pending"] = follow_ups
         call = ToolCall(id=f"tp_{next(counter)}", name=name, arguments=arguments)
+        last_call_id = call.id
+        if name in ("ws_read", "ws_list"):
+            location = (name, arguments.get("path" if name == "ws_read" else "prefix"))
+            consecutive_reads = consecutive_reads + 1 if location == state.get("location") else 1
+            state["location"] = location
+        else:
+            consecutive_reads = 0
         return Reply(content=raw, tool_calls=(call,), usage=Usage(0, 0, 0), model="llm-port")
 
     return chat

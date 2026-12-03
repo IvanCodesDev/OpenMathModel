@@ -55,6 +55,7 @@ class TaskWorkspace:
         self.root = (Path(root) / (directory_name or run_id)).resolve()
         self._is_run_root = directory_name is None
         self.quota_bytes = quota_bytes
+        self._source_inputs: dict[Path, bytes] = {}
         self.root.mkdir(parents=True, exist_ok=True)
 
     # -- path safety --------------------------------------------------------
@@ -121,15 +122,22 @@ class TaskWorkspace:
         return data
 
     def write_bytes(self, relative: str, content: bytes) -> Path:
-        if self.used_bytes() + len(content) > self.quota_bytes:
+        target = self.resolve(relative)
+        replaced_bytes = target.stat().st_size if target.is_file() else 0
+        if self.used_bytes() - replaced_bytes + len(content) > self.quota_bytes:
             raise WorkspaceViolation(
                 f"workspace quota exceeded ({self.quota_bytes} bytes)"
             )
-        target = self.resolve(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.parent / f".{target.name}.{uuid.uuid4().hex[:8]}.tmp"
-        temp.write_bytes(content)
-        os.replace(temp, target)  # atomic on the same volume
+        # A temporary sibling must also fit when the destination name is a full digest.
+        temp = target.parent / f".{uuid.uuid4().hex}.tmp"
+        handle = temp.open("xb")
+        try:
+            with handle:
+                handle.write(content)
+            os.replace(temp, target)  # atomic on the same volume
+        finally:
+            temp.unlink(missing_ok=True)
         return target
 
     def write_text(self, relative: str, content: str, encoding: str = "utf-8") -> Path:
@@ -140,6 +148,29 @@ class TaskWorkspace:
 
     def read_text(self, relative: str, encoding: str = "utf-8") -> str:
         return self.resolve(relative).read_text(encoding=encoding)
+
+    def protect_input(self, relative: str, content: bytes) -> None:
+        """Keep verified input bytes outside the model's working directory."""
+        self._source_inputs[self.resolve(relative).relative_to(self.root)] = content
+
+    def is_source_input(self, relative: str) -> bool:
+        return bool(self._source_inputs) and (
+            self.resolve(relative).relative_to(self.root) in self._source_inputs
+        )
+
+    def restore_source_inputs(self) -> list[str]:
+        changed = []
+        for relative, source in self._source_inputs.items():
+            path = self.resolve(relative)
+            if path != self.root / relative:
+                raise WorkspaceViolation(f"输入路径已改变：{relative}")
+            if path.is_file() and path.stat().st_size == len(source):
+                with path.open("rb") as handle:
+                    if handle.read(len(source) + 1) == source:
+                        continue
+            self.write_bytes(relative.as_posix(), source)
+            changed.append(relative.as_posix())
+        return changed
 
     def exists(self, relative: str) -> bool:
         try:
@@ -163,6 +194,8 @@ class TaskWorkspace:
             try:
                 candidate = Path(relative)
                 if candidate.is_absolute() or ".." in candidate.parts or not candidate.name:
+                    continue
+                if self.is_source_input(relative):
                     continue
                 # Unlink a file link itself. Resolving the leaf could remove its input target.
                 target = self.resolve(candidate.parent) / candidate.name
@@ -197,7 +230,10 @@ class TaskWorkspace:
             path = base / digest(key)
             if not path.is_dir() or path.resolve() != path.absolute():
                 raise WorkspaceViolation("待恢复的分支工作区不存在或已被替换")
-            return TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
+            target = TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
+            target._source_inputs.update(self._source_inputs)
+            target.restore_source_inputs()
+            return target
         target = TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
         if any(target.root.iterdir()):
             raise WorkspaceViolation("分支工作区标识已使用")
@@ -246,6 +282,8 @@ class TaskWorkspace:
                 raise WorkspaceViolation(f"分支输入未通过哈希核验：{ref.artifact_id}")
             size += len(data)
             target.write_bytes(path, data)
+        target._source_inputs.update(self._source_inputs)
+        target.restore_source_inputs()
         return target
 
 

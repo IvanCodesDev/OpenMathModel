@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from typing import Any
 
 from omm_agent_core import ToolResult
@@ -30,6 +31,7 @@ PROFILE_MAX_ROWS = 50_000
 
 #: 单元格样例的截断长度（画像附带首行样例帮助判读列含义）。
 _SAMPLE_CHARS = 80
+_POSSIBLE_MISSING = frozenset({"na", "n/a", "nan", "null"})
 
 
 def _sniff_delimiter(sample: str) -> str:
@@ -44,7 +46,8 @@ def _parse_number(value: str) -> float | None:
     if not text:
         return None
     try:
-        return float(text)
+        number = float(text)
+        return number if math.isfinite(number) else None
     except ValueError:
         return None
 
@@ -61,6 +64,7 @@ def profile_csv_text(text: str, *, max_rows: int = PROFILE_MAX_ROWS) -> dict[str
     names = [name.strip() or f"col_{index + 1}" for index, name in enumerate(header)]
     width = len(names)
     missing = [0] * width
+    markers: list[dict[str, int]] = [{} for _ in names]
     numeric = [True] * width
     integer = [True] * width
     total = [0.0] * width
@@ -83,6 +87,8 @@ def profile_csv_text(text: str, *, max_rows: int = PROFILE_MAX_ROWS) -> dict[str
             if not cell:
                 missing[index] += 1
                 continue
+            if cell.casefold() in _POSSIBLE_MISSING:
+                markers[index][cell] = markers[index].get(cell, 0) + 1
             number = _parse_number(cell)
             if number is None:
                 numeric[index] = False
@@ -104,6 +110,8 @@ def profile_csv_text(text: str, *, max_rows: int = PROFILE_MAX_ROWS) -> dict[str
         }
         if index < len(sample):
             column["sample"] = sample[index]
+        if markers[index]:
+            column["literal_markers"] = markers[index]
         if is_numeric:
             column["min"] = minimum[index]
             column["max"] = maximum[index]

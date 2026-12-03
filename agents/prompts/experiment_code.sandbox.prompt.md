@@ -2,7 +2,7 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 14
+version: 15
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -32,6 +32,8 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 
 {{data_files}}
 
+脚本的当前目录是工作区根目录。读取时直接复制清单中的相对路径（包括 `data/` 或 `cleaned/`）。先核对原表字段。方案里的构造指标或潜变量要先用观测列计算，并说明定义；缺少真值时按题意验证可观测量。若清洗失败，从清单中的原始表开始。
+
 ## 可用第三方库
 
 {{available_packages}}
@@ -44,12 +46,12 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 
 工作区中的上传表及 Excel 工作表导出的 CSV 是题给数据。先实际读取、核对列名和工作表表头；有题给表时禁止用另造的样本替代。合成自检须单列，缺观测的结论收窄到能验证的范围。
 1. 数据来源按优先级取用：cleaned/ 目录存在且数据准备结论未标注「改用原始数据」时优先读 cleaned/；否则读 data/ 原始文件；两者都没有时按数据准备方案用**给定的随机种子**构造合成数据，规模适度（先用小规模跑通再放大）。
-2. 只允许 import Python 标准库与「可用第三方库」一节明确列出的包，未列出的第三方包一律禁止。列出了 numpy / pandas 时优先使用它们实现核心计算；使用 matplotlib 时必须在 import matplotlib.pyplot 之前调用 `matplotlib.use("Agg")`，只保存图片文件、不弹窗。
+2. 只允许 import Python 标准库与「可用第三方库」一节明确列出的包，未列出的第三方包一律禁止。列出了 numpy / pandas 时优先使用它们实现核心计算；沙盒已设置无界面绘图后端 Agg。绘图时用 `import matplotlib.pyplot as plt`，以 `fig.savefig(...)` 保存图片。
 3. 忠实实现方案的核心算法，并至少与一个朴素基线（如均值预测、随机策略）做同口径对比，不要只输出常量。
 4. 关键结果写入当前目录文件：至少一个 `results.csv`（结果表）；结果图 1-3 张保存到 `figures/` 目录（`os.makedirs("figures", exist_ok=True)`；matplotlib 可用时存 `.png`，否则用手写 SVG 字符串存 `.svg`）——这些图会作为论文的真实图件被引用，所以：文件名用能说明内容的英文短语（如 `figures/fit_vs_baseline.png`、`figures/convergence_curve.png`），每张图带标题与坐标轴标签（含单位），只画真实计算结果、不画示意图；同一文件名只写一次；样式按下方「出图规范」。
 5. 落盘顺序与图表隔离（硬性）：`results.csv` 的写入和 `OMM_METRICS_JSON` 的打印必须在任何图表代码之前完成；全部图表代码必须包在 try/except 中，画图失败只 `print` 一行警告后继续，绝不允许图表异常让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 6. 核心计算完成后必须原样打印一行核心指标（独占一行、不要拆行，数值为实际计算结果，须包含基线对比项）：
-   `OMM_METRICS_JSON: {"指标名": 数值, ...}`
+   Python 将计算结果存入字典 `metrics`，用 `import json` 和 `print("OMM_METRICS_JSON:", json.dumps(metrics, ensure_ascii=False, allow_nan=False))` 输出一行 `OMM_METRICS_JSON: {"指标名": 数值, ...}`。
 7. 不要交互输入、不要联网、不要读取工作区以外的路径、不要使用多进程。
 8. 「硬件环境」标明 GPU 可用且「可用第三方库」列出了 torch 时，计算密集的核心计算优先放到 GPU 上执行；设备选择必须自适应：`device = "cuda" if torch.cuda.is_available() else "cpu"`，禁止硬编码 cuda——同一份代码在无 GPU 环境必须原样可跑。GPU 不可用时用 CPU 实现并控制计算规模。
 9. 实现必须遵守「模型假设」里的每一条，不得在代码里悄悄替换成别的假设（如把泊松需求改成常数）。标注「重点验证」或「待检验」的假设所对应的参数（分布参数、系数、阈值等）要集中定义成模块顶部的可调常量并加注释标明对应的假设编号，检验阶段将据此做扰动；假设与数据事实冲突时按数据处理，并在 approach_summary 里写明偏离了哪条假设及原因。
@@ -72,7 +74,7 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 - 坐标轴标签和单位要完整落在最终导出的图内。若沙箱报告轴标签被裁切，按提示的方向调整边距、画布或保存范围，保留原标签和单位，再用交付时的尺寸和导出参数重绘。
 - 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 先定结论再画图：每张图只证明一件事（如「方案优于基线」「收敛」「参数敏感」），文件名与标题点明它；删掉不影响论证的图不要画。
-- 统一样式：`import matplotlib` 后先 `matplotlib.use("Agg")`（无头后端），再 `import matplotlib.pyplot as plt` 并立即
+- 统一样式：`import matplotlib.pyplot as plt` 后立即设置
   `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
   图幅按论文栏宽 `figsize=(6.5, 4)`（单栏图 `(3.5, 2.6)`），最终尺寸下所有文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；每张图画完 `plt.close(fig)`。
   多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。

@@ -10,4 +10,8 @@
 - `sandbox_tools.py`：`ws_list / ws_read / ws_write / env_probe`；`ws_read` 按字符分段读（`offset` 缺省 0、`limit` 缺省 3000 字符、至多 2 万），没读完时 `truncated=true` 并给 `next_offset` 续读——缺省一段装得进内环 4000 字符的观察上限；`env_probe` 顶层是 Python 指纹，`languages` 块逐语言报可用 / 版本 / 可执行文件 / 可用包 / deps_hash（ExecutorProfile 数据源）。
 - `run_memo.py`：运行记忆化原语（§7.5）——`(代码, 语言运行时, 输入数据哈希, 参数)` 指纹与内存 / 目录两种存取实现；命中后怎么用归节点侧。
 
+上传的 CSV、原始工作簿和工作表视图在实验工作区内用于只读输入。`ws_write` 会提示另存处理结果。执行器在脚本前后核对原始字节，发现原表被改写时恢复原表并拒收本次指标和产物。分支恢复时同样核对输入。表格预览按页读取，脚本按相同路径读取完整表。
+
+`table_profile` 统计数据行、表头列和空单元格，并逐列记录 NA、N/A、NaN、null 等字面标记的出现次数。数据准备摘要直接采用这些统计，超过扫描上限时标明实际扫描的行数。标记的含义由数据字典或清洗方案判定。
+
 本机没有 R 时，`agents/tools/tests` 里的真 R 用例按 `Rscript not installed on this executor` skip；CI 装 R 真跑。

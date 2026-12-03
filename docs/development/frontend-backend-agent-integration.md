@@ -1362,7 +1362,7 @@ CI 的 `api-postgres` 作业会在真实 PostgreSQL 上跑全量 API 测试，�
   - 节点的 `extras` 注入 `sandbox_limits` 和 `run_cancelled`。
   - `_RunCancelProbe` 另借一条连接查 `task_runs.status`。查到 CANCELLED 后一直返回真；1 秒内的重复询问复用上一次结论；查库出错或查不到这条运行，按没取消处理。
   - 同一个探针经 `open_engine` 交给 `_build_tool_invoker`，装进 `python_run` / `code_run`。
-  - 观察不设限时，`ws_read` 一次读到文件末尾；设了 `OMM_SANDBOX_OBSERVATION_CHARS` 就回到每段 3000 字符，续读位置才对得上模型实际看到的内容。
+  - `ws_read` 默认用 3,000 字符预览 CSV、TSV、JSONL 和 NDJSON，脚本直接处理完整原件。观察不设限时，其他文本可一次读到末尾，调用方也可用 `offset` 和 `limit` 指定片段。
   - 脚本被杀之后，工具事件会撞上取消时写下的序号，按既有的让位契约丢弃迟到结果（`runner._superseded_in_flight`）。
 - **不动**：产物采集上限（16 个 / 8 MB）、审稿轮次、R1 结构修复、卡死判定 E331 / E332、事件摘要截断、运行级四项预算（09-08 起已默认不设限）、worker 与评测（仍按设计数，单次 60 秒）、契约、OpenAPI 基线、前端。提示词里「单次运行控制在 60 秒内」的软性说明没改，等用户决定。
 - **文档**：`backend/api/README.md` 环境变量表新增 6 行，附一段说明；`backend/api/.env.example` 新增「沙盒上限」一节；`agents/tools/README.md` 同步。

@@ -254,7 +254,12 @@ def run_static_checks(
     try:
         tree = ast.parse(code or "")
     except SyntaxError as exc:
-        return [_finding("syntax_error", exc.lineno, f"{exc.msg}")]
+        detail = exc.msg
+        if exc.text and exc.offset:
+            column = max(0, exc.offset - 1)
+            snippet = exc.text[max(0, column - 60):column + 61].strip()
+            detail += f"，第 {exc.offset} 列附近：{snippet}"
+        return [_finding("syntax_error", exc.lineno, detail)]
 
     findings: list[dict[str, Any]] = []
     imported: dict[str, int] = {}
@@ -545,5 +550,11 @@ def major_static_feedback(findings: Sequence[Mapping[str, Any]]) -> str | None:
     for item in majors:
         where = f"{item['location']}：" if item.get("location") else ""
         lines.append(f"- {where}{item['rule']}（{item['detail']}）")
-    lines.append("修法：删除或替换被禁止的调用；随机性显式 seed（任务卡给的 random_seed）；文件只用工作区内的相对路径。其余逻辑不变。")
+    if all(item.get("id") == "syntax_error" for item in majors):
+        lines.append("请按报错行列检查源码的 Python 语法，并重新提交完整脚本。")
+    else:
+        lines.append(
+            "修法：删除或替换被禁止的调用；随机性显式 seed（任务卡给的 random_seed）；"
+            "文件只用工作区内的相对路径。其余逻辑不变。"
+        )
     return "\n".join(lines)
