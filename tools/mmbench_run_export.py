@@ -90,6 +90,10 @@ def run_progress(session, blobs, run_id: str, case: Case) -> dict:
             for node in _REQUIRED_STAGES if node in stages
         },
         "missing_stages": [node for node in _REQUIRED_STAGES if node not in stages],
+        "lane_execution": {
+            stage: row["lane_execution"] for stage, row in metrics["stages"].items()
+            if row.get("lane_execution")
+        },
         "sandbox": metrics["tools"]["sandbox"],
         "llm": {
             key: metrics["llm"][key]

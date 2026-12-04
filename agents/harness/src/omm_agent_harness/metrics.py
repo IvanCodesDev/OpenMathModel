@@ -312,7 +312,9 @@ def _run_section(events: Sequence[_Ev]) -> dict[str, Any]:
     }
 
 
-def _lane_sample(events: list[_Ev], step: _Step, order: list[str]) -> dict[str, Any]:
+def _lane_sample(
+    events: list[_Ev], step: _Step, order: list[str], failed_lane: str | None
+) -> dict[str, Any]:
     """Coverage and observed occupancy of one mapped step, measured from persisted events."""
     starts: dict[str, list[_Ev]] = {}
     finishes: dict[str, list[_Ev]] = {}
@@ -321,12 +323,26 @@ def _lane_sample(events: list[_Ev], step: _Step, order: list[str]) -> dict[str, 
         if isinstance(lane, str):
             bucket = starts if event.type == EventType.LANE_STARTED.value else finishes
             bucket.setdefault(lane, []).append(event)
+    completed = [key for key in dict.fromkeys(order) if key in finishes]
+    review_path = dict(_REVIEW_PATHS).get(step.state)
+    reviews = {key: _dig(finishes[key][-1].payload, ("result", *review_path))
+               for key in completed if review_path}
+    recorded = {key: review for key, review in reviews.items() if isinstance(review, Mapping)}
     sample = {
         "step_id": step.step_id,
         "attempt": step.attempt,
         "status": step.status,
         "lanes": len(order),
-        "completed_lanes": len(finishes),
+        "completed_lanes": len(completed),
+        "completed_lane_ids": completed,
+        "unreviewed_lane_ids": [key for key, review in recorded.items() if review.get("executed") is False],
+        "reviewed_and_reproduced_lane_ids": [
+            key for key, review in recorded.items()
+            if review.get("executed") is True and review.get("verdict") == "accept"
+            and not review.get("stalemate") and not review.get("blockers")
+            and _dig(review, ("rerun", "executed")) is True and _dig(review, ("rerun", "consistent")) is True
+        ],
+        "failed_lane_id": failed_lane if step.status == "FAILED" and failed_lane in order else None,
         "restarts": sum(len(items) - 1 for items in starts.values()),
         "stage_wall_ms": None,
         "lane_work_ms": None,
@@ -377,6 +393,7 @@ def _lane_sample(events: list[_Ev], step: _Step, order: list[str]) -> dict[str, 
 
 def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str, list[dict]]:
     orders = {}
+    failures = {}
     activity: dict[str, list[_Ev]] = {}
     for event in events:
         key = event.payload.get("step_id")
@@ -388,10 +405,14 @@ def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str
                 orders[key] = order
         elif event.type in (EventType.LANE_STARTED.value, EventType.LANE_SUCCEEDED.value):
             activity.setdefault(key, []).append(event)
+        elif event.type == EventType.STEP_FAILED.value:
+            failures[key] = event.payload.get("lane_id")
     result: dict[str, list[dict]] = {}
     for key, order in orders.items():
         step = steps[key]
-        result.setdefault(step.state, []).append(_lane_sample(activity.get(key, []), step, order))
+        result.setdefault(step.state, []).append(
+            _lane_sample(activity.get(key, []), step, order, failures.get(key))
+        )
     return result
 
 
