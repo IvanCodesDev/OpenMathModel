@@ -392,6 +392,16 @@ def review_feedback(
     return "\n\n".join(parts)
 
 
+def _unresolved_review_text(review: Mapping[str, Any], count: int, subject: str = "") -> str:
+    if prior := review.get("findings_round"):
+        return f"{subject}修复稿未经独立审稿，第 {prior} 轮的意见仍待核实，当前记录 {count} 条阻断性意见"
+    source = "独立审稿" if review.get("executed") else "静态检查"
+    if not review.get("executed") and any(item.get("id") == "device_rerun" for item in blocking_findings(review)):
+        source = "设备复算"
+    prefix = subject + "经" if subject else ""
+    return f"{prefix}{source} {int(review.get('rounds') or 0)} 轮后仍有 {count} 条阻断性意见未解决"
+
+
 def review_material(review: Any, subject: str) -> str:
     """论文材料里的一段独立审稿结论；``subject`` 是被审对象（「实验代码」/「稳健性检验脚本」/「清洗脚本」）。
 
@@ -402,7 +412,8 @@ def review_material(review: Any, subject: str) -> str:
     if not isinstance(review, Mapping):
         return ""
     blockers = blocking_findings(review)
-    if not review.get("executed") and not blockers and not review.get("stalemate"):
+    pending = "、".join(str(key) for key in review.get("pending_lanes") or [])
+    if not review.get("executed") and not blockers and not review.get("stalemate") and not pending:
         return ""
     rounds = int(review.get("rounds") or 0)
     findings = [entry for entry in review.get("findings") or [] if isinstance(entry, Mapping)]
@@ -413,14 +424,19 @@ def review_material(review: Any, subject: str) -> str:
         rerun_text = "确定性复跑核对一致"
     else:
         rerun_text = "确定性复跑核对不一致（可复现性存疑）"
-    if review.get("stalemate") or blockers:
-        source = "独立审稿" if review.get("executed") else "静态检查"
+    if review.get("stalemate") or blockers or review.get("verdict") == "reject":
         head = (
-            f"{subject}经{source} {rounds} 轮后仍有 {len(blockers)} 条阻断性意见未解决"
+            f"{_unresolved_review_text(review, len(blockers), subject)}"
             f"（{review.get('reason') or '僵持'}；{rerun_text}），须在模型检验与局限性部分如实说明："
         )
-        return head + "\n" + findings_material(blockers)
-    text = f"{subject}经独立审稿通过（{rounds} 轮，{len(findings)} 条意见；{rerun_text}）。"
+        text = head + "\n" + findings_material(blockers)
+        return text + f"\n尚缺独立审稿结论的子问题：{pending}。" if pending else text
+    if pending or review.get("verdict") != "accept":
+        text = f"{subject}缺少完整的独立审稿结论（{rerun_text}）。"
+        if pending:
+            text += f"待核实的子问题：{pending}。"
+    else:
+        text = f"{subject}经独立审稿通过（{rounds} 轮，{len(findings)} 条意见；{rerun_text}）。"
     if findings:
         text += "\n保留意见（相关叙述须遵守，不得把审稿通过写成没有局限）：\n" + findings_material(findings)
     return text
@@ -434,9 +450,8 @@ def verdict_summary_text(review: Mapping[str, Any]) -> str:
     rounds = int(review.get("rounds") or 0)
     blockers = max(len(unresolved), int(review.get("blockers") or 0))
     if review.get("stalemate") or unresolved:
-        source = "独立审稿" if review.get("executed") else "静态检查"
         return (
-            f"{source} {rounds} 轮后仍有 {blockers} 条阻断性意见未解决"
+            f"{_unresolved_review_text(review, blockers)}"
             f"（{review.get('reason') or '僵持'}），交结果采用闸门裁定"
         )
     if review.get("verdict") == "accept":

@@ -1962,16 +1962,31 @@ def _profile_data_tables(
 
 
 def _data_file_material(ctx: NodeContext, services: NodeServices, files: Sequence[str]) -> str:
-    """Keep paths verbatim and show a small sample from the registered table, before code generation."""
+    """Preview the tables the task will read, within the existing shared read budget."""
     registered = ((services.extras or {}).get("table_staging") or {}).get("paths") or []
+    preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    use_cleaned = (
+        ctx.state == TaskState.EXPERIMENTING
+        and (preparation.get("cleaning") or {}).get("status") == "passed"
+        and ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) != "use_raw"
+    )
+    tables = [p for p in files if p.lower().endswith((".csv", ".tsv"))]
+    dependencies = []
+    if ctx.state == TaskState.EXPERIMENTING and services.extras.get("lane_id"):
+        manifest = services.extras.get("experiment_inputs") or {}
+        dependencies = [item["path"] for item in manifest.get("dependencies", ())
+                        if isinstance(item, Mapping) and item.get("path") in tables]
+    preferred = [p for p in tables if use_cleaned and p.startswith("cleaned/")]
+    raw = [p for p in tables if p in registered]
+    sample_paths = set(list(dict.fromkeys(dependencies + preferred + raw))[:_PROFILE_FILE_LIMIT])
     lines = []
-    previews = 0
+    if raw and any(p.startswith("cleaned/") for p in tables):
+        lines.append("核对实测值和缺测数时按观测键回查标为「上传原表」的文件。cleaned/ 中可能有补值或删行；单独记录这些差异。")
     for path in files:
-        lines.append(f"- {path}")
-        if (services.tools is None or path not in registered or previews >= _PROFILE_FILE_LIMIT
-                or not path.lower().endswith((".csv", ".tsv"))):
+        lines.append(f"- {path}" + ("（上传原表）" if path in raw else ""))
+        if services.tools is None or path not in sample_paths:
             continue
-        previews += 1
+        sample_paths.remove(path)
         page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {"path": path, "limit": 1200})
         if page.ok and isinstance(page.output.get("text"), str):
             sample = "\n".join(page.output["text"][:1200].splitlines()[:2])
@@ -3353,6 +3368,38 @@ def _rerun_check(
     return rerun
 
 
+def _lane_review_issues(ctx: NodeContext, services: NodeServices) -> str:
+    """Quote upstream evidence in the user message for a dependent lane."""
+    if not services.extras.get("lane_id") or ctx.state not in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+        return ""
+    analysis = ctx.prior_outputs.get(TaskState.PROBLEM_ANALYSIS.value) or {}
+    issues = {dep: result["review_issues"] for dep, result in (analysis.get("dependency_results") or {}).items()
+              if result.get("review_issues")}
+    if not issues:
+        return ""
+    return "\n\n待复核的上游审稿摘录（按子问题列出）：\n" + json.dumps(issues, ensure_ascii=False)
+
+
+def _lane_brief(ctx: NodeContext, services: NodeServices) -> str:
+    """Keep the assigned question visible when the generator or reviewer gets a fresh context."""
+    key = services.extras.get("lane_id")
+    if not key or ctx.state not in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
+        return ""
+    analysis = ctx.prior_outputs.get(TaskState.PROBLEM_ANALYSIS.value) or {}
+    for question in analysis.get("subquestions") or ():
+        if isinstance(question, Mapping) and question.get("id") == key and question.get("text"):
+            lines = [f"本轮子问题 {key}：{question['text']}", "以这个问题核对实现、输入观测范围和结果。"]
+            dependencies = analysis.get("dependency_results") or {}
+            folders = analysis.get("dependency_files") or {}
+            for dep in question.get("depends_on") or ():
+                status = (dependencies.get(dep) or {}).get("review_evidence") or "缺少上游核验记录"
+                lines.append(f"上游 {dep}（{folders.get(dep) or '未提供目录'}）：{status}。")
+            if question.get("depends_on"):
+                lines.append("使用上游表的指标时按实际观测键与原表核对，仅引用能核实的结果。")
+            return "\n".join(lines) + "\n\n"
+    return ""
+
+
 def _spawn_reviewer(
     ctx: NodeContext,
     services: NodeServices,
@@ -3393,6 +3440,7 @@ def _spawn_reviewer(
         variables["workspace_files"] += (
             "\n本次从上传原件读取的数据表：" + "、".join(originals)
             + "。同一工作簿和它的 CSV 是同一份数据，其他轮次生成的数据不能充当独立观测。"
+            "按观测键核实清洗时填补或删去的值，将补值与实测值分别计数。"
         )
     if "workspace_files" in variables:
         variables["workspace_files"] += _workbook_context(ctx, services)
@@ -3412,11 +3460,18 @@ def _spawn_reviewer(
         return None, 0, "审稿任务卡输入无效：" + "; ".join(problems)
     toolset = spec.toolset
     system_prompt = template.render(variables)
+    lane_brief = _lane_brief(ctx, services)
+    if lane_brief:
+        system_prompt += ("\n\n## 本轮审稿范围\n\n" + lane_brief
+                          + "按本子问题要求的交付物逐项判定。整体方案中分给其他子问题的工作在对应轮次审查。"
+                          "请用脚本、原始输入和产物指出本项缺失的内容，并核实输出的覆盖范围。")
     llm_calls = {"count": 0}
     trace = {"error": ""}
     limits = _sandbox_limits(services)
     turns = limits.max_turns_per_wave
-    tool_rounds = REVIEWER_MAX_TOOL_ROUNDS if turns is None else max(0, turns - 1)
+    # If the reviewer requests one more read, it must see the rejection before
+    # its final turn. A two-turn review still gets one read and one verdict.
+    tool_rounds = REVIEWER_MAX_TOOL_ROUNDS if turns is None else max(0, turns - (2 if turns > 2 else 1))
     loop_budget = replace(
         REVIEWER_LOOP_BUDGET,
         max_turns=REVIEWER_LOOP_BUDGET.max_turns if turns is None else turns,
@@ -3430,7 +3485,9 @@ def _spawn_reviewer(
                 task_id=f"{ctx.step_id}:{spec.task_label}:{round_no}",
                 messages=(
                     Message(role="system", content=system_prompt),
-                    Message(role="user", content=reviewer_tool_brief(toolset, spec.focus, max_tool_rounds=tool_rounds)),
+                    Message(role="user", content=reviewer_tool_brief(
+                        toolset, spec.focus, max_tool_rounds=tool_rounds
+                    ) + _lane_review_issues(ctx, services)),
                 ),
                 validator=lambda value: validate(value, template.output_schema),
                 parser=extract_json,
@@ -3579,6 +3636,7 @@ def _run_review_loop(
             verdict, calls, error = _spawn_reviewer(
                 ctx, services, supervisor, registry, spec, capture, final_answer, rerun, rounds, artifact_note
             )
+        reviewer_completed = verdict is not None
         device_check = bool(capture.device_execution) and spec.progress_kind == "experiment_review"
         if ((device_check or (verdict is not None and spec.progress_kind == "paper_figure_review"))
                 and rerun.get("executed") and not rerun.get("consistent")):
@@ -3609,8 +3667,9 @@ def _run_review_loop(
                     "reason": f"修复后复审未完成（{error}），阻断性意见未经证实解决",
                 })
             break
+        review.pop("findings_round", None)
         review.update({
-            "executed": True,
+            "executed": reviewer_completed,
             "rounds": rounds,
             "verdict": verdict["verdict"],
             "findings": verdict["findings"],
@@ -3671,6 +3730,11 @@ def _run_review_loop(
                 "reason": "按审稿意见的修复波未通过验收，保留已验收结果",
             })
             break
+        # Keep unresolved findings, but do not attach the old verdict or replay
+        # to the adopted script while its own independent review is pending.
+        review.update(executed=False, findings_round=rounds)
+        for field in ("verdict", "summary", "rerun", "reportable_checks"):
+            review.pop(field, None)
         report, capture, final_answer = repair_report, repair_capture, repair_final
     return review, (report, capture, final_answer)
 
@@ -4067,6 +4131,12 @@ class ExperimentExecutionNode(LlmSkillNode):
                 }.get(decision, decision),
             }
         plan = chosen_plan(planning, ctx.review_decisions)
+        # Review excerpts are quoted once in the task brief, outside the system template.
+        if dependencies := analysis.get("dependency_results"):
+            analysis = {**analysis, "dependency_results": {
+                dep: {key: value for key, value in result.items() if key != "review_issues"}
+                for dep, result in dependencies.items()
+            }}
         return {
             "problem_analysis": json.dumps(dict(analysis), ensure_ascii=False),
             "chosen_plan": json.dumps(plan, ensure_ascii=False),
@@ -4187,7 +4257,9 @@ class ExperimentExecutionNode(LlmSkillNode):
             capture = _SandboxCapture()
             waves.append(capture)
             final_answer: dict[str, Any] = {}
-            brief = tool_protocol_note(tool_names) + criteria.repair_instructions() + historical_sources
+            experiment_scope = _lane_brief(ctx, services) or f"按方案「{plan.get('name') or plan.get('id') or '选定方案'}」"
+            brief = tool_protocol_note(tool_names)
+            brief += criteria.repair_instructions() + historical_sources
             if device_execution:
                 brief += (
                     "\n实验在配对设备上运行。调用执行工具时，在 arguments.inputs 列出本次要读的任务卡表格路径，"
@@ -4202,12 +4274,9 @@ class ExperimentExecutionNode(LlmSkillNode):
                 task_id=f"{ctx.step_id}:experiment",
                 expects_metrics=True,
                 adopt_only_final_outputs=True,
-                goal=(
-                    f"实现并运行方案「{plan.get('name') or plan.get('id') or '选定方案'}」"
-                    "的实验代码，产出真实指标与结果表"
-                ),
+                goal=experiment_scope + "实现并运行实验代码，产出真实指标与结果表",
                 system_prompt=system_prompt,
-                task_brief=brief,
+                task_brief=brief + _lane_review_issues(ctx, services),
                 assertions=(
                     SandboxAssertion(
                         id="run_ok",
@@ -5337,7 +5406,8 @@ class ValidationNode(LlmSkillNode):
             """一次经监督者派发的检验沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
             final_answer: dict[str, Any] = {}
-            brief = tool_protocol_note(tool_names) + criteria.repair_instructions() + historical_sources
+            brief = tool_protocol_note(tool_names)
+            brief += criteria.repair_instructions() + historical_sources
             if paper_feedback:
                 brief += "\n\n" + paper_feedback
             if brief_suffix:
@@ -5346,10 +5416,10 @@ class ValidationNode(LlmSkillNode):
                 task_id=f"{ctx.step_id}:robustness",
                 expects_metrics=True,
                 adopt_only_final_outputs=True,
-                goal="复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定",
+                goal=_lane_brief(ctx, services) + "复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定",
                 repair_gaps=criteria.repair_gaps,
                 system_prompt=system_prompt,
-                task_brief=brief,
+                task_brief=brief + _lane_review_issues(ctx, services),
                 assertions=(
                     SandboxAssertion(
                         id="run_ok",
@@ -6195,7 +6265,10 @@ def _experiment_material(experiment: Mapping[str, Any], evidence: str | None = N
     """
     summary = _experiment_evidence(experiment) if evidence is None else evidence
     review = experiment.get("review")
-    if isinstance(review, Mapping) and (review.get("stalemate") or review.get("findings") or _unresolved_blockers(review)):
+    if isinstance(review, Mapping) and (
+        review.get("stalemate") or review.get("findings") or _unresolved_blockers(review)
+        or review.get("pending_lanes") or (review.get("executed") and not review.get("verdict"))
+    ):
         text = review_material(review, "实验代码")
         if text:
             summary += f"\n独立审稿意见（保留其中的限制；涉及的数值须按对应处理条件核对原始指标）：\n{text}"

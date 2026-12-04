@@ -13,6 +13,39 @@ from .states import TaskState
 LANE_TABLE_SUFFIXES = (".csv", ".tsv", ".json", ".xlsx")
 
 
+def _review_evidence(review: dict[str, Any]) -> str:
+    rerun = review.get("rerun") or {}
+    if review.get("stalemate") or review.get("blockers") or review.get("verdict") == "reject":
+        decision = "仍有审查问题待处理"
+    elif review.get("executed") is True and review.get("verdict") == "accept":
+        decision = "独立审稿通过"
+    else:
+        decision = "缺少独立审稿结论"
+    if rerun.get("executed") is True and isinstance(rerun.get("consistent"), bool):
+        return decision + ("，复跑一致" if rerun["consistent"] else "，复跑未通过一致性核对")
+    return decision + "，缺少复跑一致性结论"
+
+
+def _dependency_result(out: dict[str, Any], state: TaskState) -> dict[str, Any]:
+    report = out if state is TaskState.EXPERIMENTING else out.get("robustness") or {}
+    review = report.get("review") or {}
+    material = {k: out[k] for k in ("metrics", "experiment_summary", "validation_summary") if k in out}
+    material["review_evidence"] = _review_evidence(review)
+    if review.get("verdict") == "accept" and not (review.get("stalemate") or review.get("blockers")):
+        return material
+    issues = []
+    for group, field in (("findings", "issue"), ("static_findings", "detail")):
+        for item in review.get(group) or []:
+            if isinstance(item, dict) and item.get("severity") in ("major", "blocker") and item.get(field):
+                issues.append({"location": str(item.get("location") or "")[:80], "issue": str(item[field])[:200]})
+                if len(issues) == 3:
+                    material["review_issues"] = issues
+                    return material
+    if issues:
+        material["review_issues"] = issues
+    return material
+
+
 def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, Any]) -> NodeContext:
     key = question["id"]
     ctx = NodeContext.for_step(snapshot, step.state, step.step_id, step.attempt, key)
@@ -24,16 +57,9 @@ def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, A
         objectives=[question["text"]],
         subquestions=[question],
         lane_id=key,
-        lane_instruction="仅执行本子问题。依赖项提供已完成结果。原题和已选方案提供共同约束。",
+        lane_instruction="仅执行本子问题。引用上游结果时按观测键核对原始输入。原题和已选方案提供共同约束。",
         dependency_files={dep: f"data/{folder}/{i}/" for i, dep in enumerate(dependencies, 1)},
-        dependency_results={
-            dep: {
-                k: out[k]
-                for k in ("metrics", "experiment_summary", "validation_summary")
-                if k in out
-            }
-            for dep, out in dependencies.items()
-        },
+        dependency_results={dep: _dependency_result(out, step.state) for dep, out in dependencies.items()},
     )
     prior["PROBLEM_ANALYSIS"] = analysis
     if step.state is TaskState.VALIDATING:
@@ -41,6 +67,7 @@ def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, A
         material = [
             f"子问题 {key} {question['text']}",
             str(experiment.get("experiment_summary") or experiment.get("stdout_tail") or ""),
+            _review_evidence(experiment.get("review") or {}),
         ]
         baseline = prior["EXPERIMENTING"].get("device_baseline")
         if baseline:
@@ -135,7 +162,10 @@ def _review(reports: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "consistent": bool(reruns) and all(r.get("consistent") for r in reruns),
         },
         "findings": _rows(reports, "findings", "issue"),
-        "rounds": max((r.get("rounds", 0) or 0 for r in executed), default=0),
+        "static_findings": _rows(reports, "static_findings", "detail"),
+        "pending_lanes": [key for key, r in reports.items()
+                          if not r.get("executed") or r.get("verdict") not in ("accept", "reject")],
+        "rounds": max((r.get("rounds", 0) or 0 for r in reports.values()), default=0),
         "reason": _labelled(reports, "reason"),
         "summary": _labelled(reports, "summary"),
     }
