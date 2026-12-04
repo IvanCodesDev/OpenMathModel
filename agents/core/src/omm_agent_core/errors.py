@@ -19,6 +19,10 @@ from enum import Enum
 from typing import Any
 
 
+class ContextWindowExceeded(Exception):
+    """Provider rejected the input size before starting generation."""
+
+
 class DeviceExecutionPending(Exception):
     """A device job for this node was durably queued; resume this same attempt."""
 
@@ -37,6 +41,7 @@ class ErrorCode(str, Enum):
     LLM_SCHEMA_VIOLATION = "E120"  # structure invalid after R1 repair
     LLM_CONTENT_REFUSAL = "E130"  # provider refused the content
     LLM_PROVIDER_QUOTA = "E140"  # provider-side quota/billing
+    LLM_CONTEXT_LENGTH = "E150"  # submitted messages exceed the model context
 
     # E2xx — tools (thrown by tool bus)
     TOOL_BAD_ARGS = "E210"
@@ -100,6 +105,8 @@ CATALOG: dict[ErrorCode, ErrorInfo] = {
                   "LLM 内容拒绝"),
         ErrorInfo(ErrorCode.LLM_PROVIDER_QUOTA, "gateway", Disposition.FAIL_STEP,
                   "供应商配额受限（附冷却提示）"),
+        ErrorInfo(ErrorCode.LLM_CONTEXT_LENGTH, "gateway", Disposition.FAIL_STEP,
+                  "请求超过模型上下文容量"),
         ErrorInfo(ErrorCode.TOOL_BAD_ARGS, "toolbus", Disposition.OBSERVATION,
                   "工具参数校验失败"),
         ErrorInfo(ErrorCode.TOOL_TIMEOUT, "toolbus", Disposition.OBSERVATION,

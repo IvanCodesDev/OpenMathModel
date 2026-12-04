@@ -106,7 +106,7 @@ def tool_protocol_note(tools: Sequence[str], final_hint: str | None = None) -> s
         "（这句话会原样展示给用户，不要使用花括号），紧接着输出一个 JSON 对象，除此之外不要其它文字："
         '{"tool": "<工具名>", "arguments": {...}}。可用工具：\n'
         + "\n".join(lines)
-        + "\n工具结果会以下一条消息回给你。全部动作完成并自查达标后，"
+        + "\n提交调用后结束本回合，等待执行器在下一条消息中提供结果。全部动作完成并自查达标后，"
         + (final_hint or _DEFAULT_FINAL_HINT)
         + "。"
     )
@@ -287,16 +287,17 @@ def text_protocol_chat(
     纪律，内环的 tally 不是计费出处）。
     """
     counter = itertools.count(1)
-    # 追加在工具结果末尾的协议提示：消息序号 → (上一条回复原文, 工具结果原文, 提示)。同一个
-    # chat 会被多波沙盒复用（每波都是新会话），两段原文都对上才贴，新会话里同序号的消息不会误贴。
-    hints: dict[int, tuple[str, str, str]] = {}
+    # Calls in fresh waves may have identical canonical JSON and observations.
+    # Attach the hint to this pair of messages, not to matching text.
+    hints: dict[int, tuple[Message, Message, str]] = {}
     state: dict[str, Any] = {"tool": "", "pending": []}
     last_call_id = None
     last_source_turn: Message | None = None
     consecutive_reads = 0
+    repairing_python = False
 
     def chat(messages: Sequence[Message]) -> Reply:
-        nonlocal consecutive_reads, last_call_id, last_source_turn
+        nonlocal consecutive_reads, last_call_id, last_source_turn, repairing_python
         if on_call is not None:
             on_call()
         same_wave = bool(
@@ -310,23 +311,27 @@ def text_protocol_chat(
                 notes.append(_missing_arguments_hint(state["tool"]))
             if notes:
                 hints[len(messages) - 1] = (
-                    messages[-2].content, messages[-1].content, "\n".join(notes)
+                    messages[-2], messages[-1], "\n".join(notes)
                 )
         state["pending"] = []
         wire = to_wire_messages(messages)
-        for index, (reply_text, result_text, note) in hints.items():
+        for index, (reply_message, result_message, note) in hints.items():
             if (
                 0 < index < len(messages)
-                and messages[index].content == result_text
-                and messages[index - 1].content == reply_text
+                and messages[index].role == "tool"
+                and (messages[index] is result_message or (
+                    result_message.tool_call_id is not None
+                    and messages[index].tool_call_id == result_message.tool_call_id
+                ))
+                and messages[index - 1] is reply_message
             ):
                 wire[index]["content"] += "\n\n" + note
-        repair_script = (
-            same_wave and state["tool"] == "python_run"
-            and messages[-1].content.startswith("工具执行失败")
-        )
         missing_run = bool(messages and messages[-1].role == "user"
                            and messages[-1].content == PYTHON_SOURCE_REQUEST)
+        # The tracker puts its turn reminder first, even if the file listing is truncated.
+        budget_requests_source = same_wave and messages[-1].content.startswith(
+            '{"turn_budget": "[回合提醒]'
+        )
         # A format retry appends an assistant reply and user feedback to the same conversation.
         # Keep the requested source format for that retry. A new wave has fresh messages.
         retrying_source = (
@@ -334,12 +339,30 @@ def text_protocol_chat(
             and messages[-3] is last_source_turn
             and messages[-2].role == "assistant" and messages[-1].role == "user"
         )
+        if not retrying_source:
+            # Keep both repair formats available during read-only diagnostics.
+            repairing_python = same_wave and (
+                (state["tool"] == "python_run" and messages[-1].content.startswith("工具执行失败"))
+                or (repairing_python and state["tool"] in {"ws_list", "ws_read"})
+            )
         request_script = python_script_turns and (
-            missing_run or retrying_source or consecutive_reads >= 2 or repair_script
+            missing_run or retrying_source or budget_requests_source
+            or consecutive_reads >= 2 or repairing_python
             or (same_wave and state.get("wrote_python"))
         )
         last_source_turn = messages[-1] if request_script else None
-        if request_script and (missing_run or repair_script or retrying_source):
+        if request_script and repairing_python:
+            instruction = (
+                "根据执行器诊断修复失败的源码。"
+                "拿到回执中的 base_sha256 后可用 python_run 的 replace 信封。"
+                "old 只需能唯一定位错误的最短原文。"
+                "也可以将修正后的完整脚本放在一个 ```python 代码块中返回。"
+            )
+            if retrying_source:
+                wire[-1]["content"] = instruction
+            else:
+                wire.append({"role": "user", "content": instruction})
+        elif request_script and (missing_run or retrying_source):
             instruction = (
                 "本回合只需编写源文件。用最终答复返回一个完整的 ```python 代码块，"
                 "交给执行器运行。输入路径、字段、阶段要求和验收条件见上文的任务卡。"
@@ -347,10 +370,6 @@ def text_protocol_chat(
             )
             if retrying_source:
                 wire[-1]["content"] = "上轮未收到可执行的完整源码。" + instruction
-            elif repair_script:
-                wire.append({
-                    "role": "user", "content": "请根据上条执行器诊断修复完整脚本。" + instruction,
-                })
             else:
                 wire[-1]["content"] += "\n" + instruction
         elif request_script:
@@ -370,6 +389,14 @@ def text_protocol_chat(
                 parsed = ({"tool": "python_run", "arguments": {"code": fenced[1]}}, False)
             native = []
         else:
+            # Only the executor can supply an observation. A model may echo the
+            # role marker and continue with invented rows or further tool calls.
+            if "[工具执行结果]" in raw:
+                native_spans = [match.span() for match in _DSML_INVOKE.finditer(raw)]
+                for marker in re.finditer(r"(?m)^[ \t]*\[工具执行结果\][ \t]*\r?$", raw):
+                    if not any(start <= marker.start() < end for start, end in native_spans):
+                        raw = raw[:marker.start()].rstrip()
+                        break
             parsed = _parse_envelope(raw)
             native = _native_envelopes(raw)
         follow_ups: list[str] = []
@@ -409,6 +436,11 @@ def text_protocol_chat(
             state["location"] = location
         else:
             consecutive_reads = 0
-        return Reply(content=raw, tool_calls=(call,), usage=Usage(0, 0, 0), model="llm-port")
+        # A model may append a full script after a read request. Only the first
+        # call went to the executor. Keep the skipped source out of future turns.
+        history = raw
+        if more or alongside or raw.lstrip().startswith("[本轮实际提交的调用]"):
+            history = json.dumps({"tool": name, "arguments": arguments}, ensure_ascii=False)
+        return Reply(content=history, tool_calls=(call,), usage=Usage(0, 0, 0), model="llm-port")
 
     return chat

@@ -911,6 +911,7 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
 #: 内嵌其中，所以按稳定前缀/关键词归类；没命中的一律 CODE_DEFECT——宁可
 #: 保守，也不把真代码缺陷标成「重试就能过」的瞬态。
 _FAILURE_CLASS_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("TOOL_ENV", ("拒绝超出上下文容量的请求", "tokens) exceeds the available context size (")),
     # 传输层/进程层瞬态（§8.6 TRANSIENT）：重试大概率能过
     ("TRANSIENT", (
         "模型接口调用失败",  # _CleanFailureNode 包装的 ApiError（断连/超时/限流/网关）
@@ -928,6 +929,7 @@ _FAILURE_CLASS_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 #: 载荷里带独立 ``error_code`` 的失败直接按码归类（先于文案规则）。
 _FAILURE_CLASS_BY_CODE: dict[str, str] = {
+    ErrorCode.LLM_CONTEXT_LENGTH.value: "TOOL_ENV",
     # A billing failure requires a change to the external account or endpoint.
     ErrorCode.LLM_PROVIDER_QUOTA.value: "TOOL_ENV",
     # 读题准入门：题面不全是输入缺陷，不是代码缺陷
@@ -997,6 +999,7 @@ def _budget_stop_message(error: AgentError) -> str:
 #: 错误统一追加「检查余额…充值」，网络断流也被引导去查余额——真实误导案例：
 #: GLM 中转站流式断连，用户余额充足却按指引反复检查充值页。
 _API_ERROR_GUIDANCE: dict[str, str] = {
+    "LLM_CONTEXT_LENGTH": "请缩短输入材料或使用支持更长上下文的模型后重试。",
     "LLM_UNREACHABLE": (
         "这是网络或接口服务不稳定（与余额无关）：请直接重试；"
         "反复出现时在设置中心更换更稳定的接口或追加备用接口。"
@@ -1046,6 +1049,8 @@ _UPSTREAM_STATUS = re.compile(r"返回 HTTP (\d{3})")
 
 
 def _api_error_code(error: ApiError) -> str | None:
+    if error.code == "LLM_CONTEXT_LENGTH":
+        return ErrorCode.LLM_CONTEXT_LENGTH.value
     if error.code == "LLM_NO_BALANCE":
         return ErrorCode.LLM_PROVIDER_QUOTA.value
     upstream = error.code == "LLM_UPSTREAM_ERROR"

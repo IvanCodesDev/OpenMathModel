@@ -26,7 +26,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from omm_agent_core.errors import ErrorCode
+from omm_agent_core.errors import ContextWindowExceeded, ErrorCode
 from omm_agent_core.models import ToolResult
 
 from .budget import LoopBudget
@@ -60,6 +60,8 @@ Validator = Callable[[Any], list[str]]
 #: Repair feedback caps, mirroring the fixed format discipline of D4
 #: (``__repair_error`` + truncated ``__previous_output``).
 _REPAIR_PREVIOUS_LIMIT = 2000
+# A short diagnostic script does not replace the last full failure in context.
+_LONG_SOURCE_CHARS = 2000
 
 
 def _default_parser(raw: str) -> Any:
@@ -167,8 +169,16 @@ def _repair_message(problems: str, previous: str) -> Message:
     )
 
 
+@dataclass(frozen=True)
+class _TablePage:
+    index: int
+    locator: Message
+    preview: Message
+    size: int
+
+
 def _remember_table_page(
-    messages: list[Message], prior: dict[tuple[str, bool], tuple[int, Message, int]],
+    messages: list[Message], prior: dict[tuple[str, bool], _TablePage],
     call: ToolCall, result: ToolResult,
 ) -> None:
     """Keep recent samples in context, with a header and reread location for older sheets."""
@@ -181,25 +191,72 @@ def _remember_table_page(
     key = (path, offset == 0)
     previous = prior.pop(key, None)
     if previous:
-        index, old_locator, _ = previous
-        messages[index] = old_locator
+        messages[previous.index] = previous.locator
     sample = str(page.get("text") or "")
     # Numeric workbook sheets can tokenize nearly one cell separator or digit per token.
     # Even fully read, short sheets should not accumulate as full prompt history.
     while prior and (
-        len(prior) >= 4 or sum(item[2] for item in prior.values()) + len(sample) > 8000
+        len(prior) >= 4 or sum(item.size for item in prior.values()) + len(sample) > 8000
     ):
-        index, old_locator, _ = prior.pop(next(iter(prior)))
-        messages[index] = old_locator
+        oldest = prior.pop(next(iter(prior)))
+        messages[oldest.index] = oldest.locator
     locator = {
         "path": path, "offset": offset, "next_offset": page.get("next_offset"),
         "note": "此前已读取此片段，可按路径与位置复查。整表计算请使用脚本。",
     }
     if offset == 0:
         locator["first_line"] = sample.partition("\n")[0][:400]
-    prior[key] = len(messages), Message(
-        role="tool", tool_call_id=call.id, content=json.dumps(locator, ensure_ascii=False),
-    ), len(sample)
+    location = Message(role="tool", tool_call_id=call.id, content=json.dumps(locator, ensure_ascii=False))
+    preview = dict(page)
+    if len(sample) > 384:
+        preview.update(text=sample[:384], next_offset=offset + 384, truncated=True)
+    prior[key] = _TablePage(len(messages), location, Message(
+        role="tool", tool_call_id=call.id, content=json.dumps(preview, ensure_ascii=False)), len(sample))
+
+
+def _reduce_table_history(messages: list[Message], pages: dict[tuple[str, bool], _TablePage]) -> bool:
+    last_assistant = next((i for i in range(len(messages) - 1, -1, -1)
+                           if messages[i].role == "assistant"), -1)
+    shortened = False
+    for key, page in list(pages.items()):
+        recent = page.index > last_assistant
+        if recent and page.size <= 1024:
+            continue
+        replacement = page.preview if recent else page.locator
+        if len(replacement.content) < len(messages[page.index].content):
+            messages[page.index] = replacement
+            del pages[key]
+            shortened = True
+    return shortened
+
+
+def _superseded_source(content: str, source: str) -> Message | None:
+    """Shorten a prior script without removing the surrounding model explanation."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    marker = f"[旧版源码已由后续完整脚本替代，SHA-256 {digest}]"
+    for body in (source, json.dumps(source, ensure_ascii=False)[1:-1], json.dumps(source)[1:-1]):
+        if body in content:
+            return Message(role="assistant", content=content.replace(body, marker, 1))
+    return None
+
+
+def _unfinished_python_source(content: str) -> bool:
+    source = content.lstrip()
+    if source.startswith("```python"):
+        return (source.partition("\n")[0].rstrip() == "```python"
+                and not any(line.strip() == "```" for line in source.splitlines()))
+    if source.startswith("{"):
+        try:
+            json.loads(source)
+        except json.JSONDecodeError as exc:
+            if exc.msg.startswith("Unterminated string"):
+                try:
+                    stub = json.loads(source[:exc.pos] + 'null}}')
+                except ValueError:
+                    return False
+                args = stub.get("arguments")
+                return stub.get("tool") == "python_run" and isinstance(args, dict) and "code" in args and args["code"] is None
+    return False
 
 
 class _NoProgressTracker:
@@ -262,7 +319,10 @@ def run_inner_loop(
     """
     budget = task.budget
     messages: list[Message] = list(task.messages)
-    table_pages: dict[tuple[str, bool], tuple[int, Message, int]] = {}
+    table_pages: dict[tuple[str, bool], _TablePage] = {}
+    # Keep distinct successful implementations available for comparison. A failed
+    # submission or an exact duplicate can be shortened once its successor is visible.
+    prior_sources: dict[str, tuple[int, Message, str | None]] = {}
     tally = _UsageTally()
     no_progress = _NoProgressTracker(budget.no_progress_k)
     fail_streak = _ToolFailStreakTracker(budget.tool_fail_m)
@@ -299,7 +359,14 @@ def run_inner_loop(
             if cancelled is not None and cancelled():
                 return outcome("cancelled", "cancelled")
 
-            reply = chat(messages)
+            try:
+                reply = chat(messages)
+            except ContextWindowExceeded:
+                # Retry only after a concrete reduction in rereadable table text.
+                if not _reduce_table_history(messages, table_pages):
+                    raise
+                llm_calls += 1
+                continue
             llm_calls += 1
             tally.add(reply.usage)
 
@@ -317,6 +384,20 @@ def run_inner_loop(
                     )
                 else:
                     results = execute_tools(reply.tool_calls)
+                if len(reply.tool_calls) == len(results) == 1:
+                    submitted = reply.tool_calls[0]
+                    source = submitted.arguments.get("code")
+                    if (submitted.name in {"python_run", "code_run"}
+                            and isinstance(source, str) and len(source) >= _LONG_SOURCE_CHARS):
+                        language = str(submitted.arguments.get("language") or "python")
+                        summary = _superseded_source(reply.content or "", source)
+                        if summary is not None:
+                            previous = prior_sources.get(language)
+                            if previous is not None:
+                                index, old_summary, successful_source = previous
+                                if successful_source is None or (results[0].ok and successful_source == source):
+                                    messages[index] = old_summary
+                            prior_sources[language] = len(messages) - 1, summary, source if results[0].ok else None
                 for call, result in zip(reply.tool_calls, results):
                     _remember_table_page(messages, table_pages, call, result)
                     messages.append(
@@ -368,6 +449,13 @@ def run_inner_loop(
                 )
             if repairs_used < budget.repairs:
                 repairs_used += 1
+                if len(content) > 2 * _REPAIR_PREVIOUS_LIMIT and _unfinished_python_source(content):
+                    # An unfinished fenced file was never submitted to a runner.
+                    # Retain both ends for diagnosis without filling the next request.
+                    edge = _REPAIR_PREVIOUS_LIMIT // 2
+                    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                    content = (f"[未执行的未闭合 Python 源码，{len(content)} 字符，SHA-256 {digest}]\n"
+                               + content[:edge] + "\n[…]\n" + content[-edge:])
                 messages.append(Message(role="assistant", content=content))
                 messages.append(_repair_message(problems, content))
                 continue  # same turn, repair retry

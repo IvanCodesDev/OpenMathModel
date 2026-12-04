@@ -20,12 +20,15 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import json
 import logging
 import re
 import threading
 import time
+import tokenize
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from copy import copy
@@ -34,6 +37,8 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
+
+from omm_agent_core.errors import ContextWindowExceeded
 
 from .errors import ApiError
 
@@ -916,17 +921,30 @@ def upstream_failure_is_transient(status_code: int, message: str) -> bool:
     return any(hint in lowered for hint in _UPSTREAM_TRANSIENT_HINTS)
 
 
+class _ContextWindowError(ApiError, ContextWindowExceeded):
+    code = "LLM_CONTEXT_LENGTH"
+    http_status = 400
+
+
 def _upstream_error(endpoint: LlmEndpoint, response: httpx.Response) -> ApiError:
     snippet = response.text[:300]
+    provider_code = ""
     try:
         payload = response.json()
         detail = payload.get("error", {})
+        if isinstance(detail, dict):
+            provider_code = detail.get("code") or ""
         if isinstance(detail, dict) and detail.get("message"):
             snippet = str(detail["message"])[:300]
         elif isinstance(payload.get("message"), str):
             snippet = payload["message"][:300]
     except Exception:  # noqa: BLE001 - 上游错误体可以是任何东西
         pass
+    if response.status_code == 400 and (
+        provider_code == "context_length_exceeded"
+        or re.search(r"request \(\d+ tokens\) exceeds the available context size \(\d+ tokens\)", snippet, re.I)
+    ):
+        return _ContextWindowError(f"接口「{endpoint.name}」拒绝超出上下文容量的请求：{snippet}")
     if response.status_code == 402:
         # 余额不足单独归码：换一个有余额的接口就能继续（进 _FALLBACK_CODES），
         # 失败指引也按「充值」方向给（engine_glue 按 code 分型），不与其它
@@ -1038,6 +1056,7 @@ class ChatOutcome:
     usage: dict[str, int] = field(default_factory=dict)
     elapsed_ms: int = 0
     fallback_used: bool = False
+    incomplete_script: bool = False
 
 
 def _log_call(endpoint: LlmEndpoint, model: str, status: str, elapsed_ms: int, usage: dict[str, int]) -> None:
@@ -1122,6 +1141,78 @@ def complete_with_fallback(
     raise last_error if last_error else AssertionError("unreachable")
 
 
+def _request_before_simulated_receipt(text: str) -> str | None:
+    """Recognize a complete text-protocol request followed by a fabricated observation."""
+    for marker in re.finditer(r"(?m)^\[工具执行结果\]\r?\n", text):
+        prefix = text[:marker.start()].rstrip()
+        start = prefix.find("{")
+        if start < 0 or "```" in prefix[:start] or "<" in prefix[:start]:
+            continue
+        try:
+            call = json.loads(prefix[start:])
+        except ValueError:
+            continue
+        if isinstance(call, dict) and isinstance(call.get("tool"), str) and call["tool"].strip():
+            return prefix
+    return None
+
+
+_PYTHON_TOOL_CODE = re.compile(r'^\s*\{\s*"tool"\s*:\s*"python_run"\s*,\s*"arguments"\s*:\s*\{\s*"code"\s*:\s*"')
+
+
+def _repeated_comment_count(lines: list[str]) -> int:
+    for width in range(3, min(12, len(lines) // 6) + 1):
+        block = lines[-width:]
+        if len(set(block)) >= 3 and all(line.startswith("#") for line in block) and lines[-width * 6:] == block * 6:
+            return width * 6
+    # Some generators alternate short and long versions of the same comment block.
+    window = lines[-48:]
+    if len(window) == 48 and all(line.startswith("#") for line in window):
+        counts = Counter(window)
+        if len(counts) <= 10 and min(counts.values()) >= 3 and any(
+            sum(char.isalnum() for char in line) >= 3 for line in counts
+        ):
+            return len(window)
+    return 0
+
+
+def _repeating_script_comments(parts: list[str], tail: str, *, encoded: bool = False) -> bool:
+    """Confirm that the repetitive lines are comments in an unfinished Python submission."""
+    if encoded:
+        tail = tail.replace("\\n", "\n")
+    lines = [line.strip() for line in tail.split("\n")[1:-1] if line.strip()][-72:]
+    count = _repeated_comment_count(lines)
+    if not count:
+        return False
+    source = "".join(parts).lstrip()
+    if encoded:
+        match = _PYTHON_TOOL_CODE.match(source)
+        if not match or source.rstrip().endswith("}"):
+            return False
+        # Decode complete lines of the JSON string. Quoted or escaped
+        # text that is not source must not be mistaken for Python comments.
+        literal, sep, _ = source[match.end():].rpartition("\\n")
+        if not sep:
+            return False
+        try:
+            body = json.loads('"' + literal + '"') + "\n"
+        except ValueError:
+            return False
+    else:
+        opening, _, body = source.partition("\n")
+        if opening.strip() != "```python" or "\n```" in body:
+            return False
+    # A repeated excerpt inside a data string is not a comment loop.
+    complete = body.rpartition("\n")[0] + "\n"
+    try:
+        comments = [token.string.strip() for token in tokenize.generate_tokens(io.StringIO(complete).readline)
+                    if token.type == tokenize.COMMENT]
+    except (tokenize.TokenError, SyntaxError):
+        return False
+    actual_lines = [line.strip() for line in complete.splitlines() if line.strip()][-count:]
+    return len(actual_lines) == count and comments[-count:] == actual_lines
+
+
 def stream_complete_with_fallback(
     config: LlmConfig,
     messages: list[dict[str, str]],
@@ -1129,6 +1220,7 @@ def stream_complete_with_fallback(
     max_tokens: Optional[int] = None,
     chain: Optional[list[LlmEndpoint]] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
+    text_tool_protocol: bool = False,
 ) -> ChatOutcome:
     """流式补全并聚合成 ChatOutcome（任务引擎的 LLM 节点用）。
 
@@ -1149,6 +1241,11 @@ def stream_complete_with_fallback(
         started = time.monotonic()
         emitted = False
         text_parts: list[str] = []
+        receipt_tail = ""
+        comment_tail = ""
+        response_opening = ""
+        unchecked_chars = 0
+        incomplete_script = False
         reasoning_parts: list[str] = []
         usage: dict[str, int] = {}
         plain_lines: list[str] = []
@@ -1179,9 +1276,31 @@ def stream_complete_with_fallback(
                             on_delta("reasoning", reasoning)
                     if delta:
                         emitted = True
+                        if text_tool_protocol:
+                            recent = receipt_tail + delta
+                            receipt_tail = recent[-len("[工具执行结果]\r\n"):]
+                            if "[工具执行结果]\n" in recent or "[工具执行结果]\r\n" in recent:
+                                previous = "".join(text_parts)
+                                request = _request_before_simulated_receipt(previous + delta)
+                                if request is not None:
+                                    if on_delta is not None and len(request) > len(previous):
+                                        on_delta("text", request[len(previous):])
+                                    text_parts = [request]
+                                    break
                         text_parts.append(delta)
                         if on_delta is not None:
                             on_delta("text", delta)
+                        if text_tool_protocol and len(response_opening) < 160:
+                            response_opening = (response_opening + delta)[:160]
+                        encoded = bool(_PYTHON_TOOL_CODE.match(response_opening))
+                        if encoded or response_opening.lstrip().startswith("```python"):
+                            comment_tail = (comment_tail + delta)[-8192:]
+                            unchecked_chars += len(delta)
+                            if unchecked_chars >= 512:
+                                unchecked_chars = 0
+                                if _repeating_script_comments(text_parts, comment_tail, encoded=encoded):
+                                    incomplete_script = True
+                                    break
                     if done:
                         break
             if not emitted and plain_lines:
@@ -1203,6 +1322,7 @@ def stream_complete_with_fallback(
             elapsed_ms = int((time.monotonic() - started) * 1000)
             outcome = ChatOutcome(
                 text="".join(text_parts),
+                incomplete_script=incomplete_script,
                 model=actual_model or (model or endpoint.model),
                 endpoint=endpoint,
                 reasoning="".join(reasoning_parts),
@@ -1701,6 +1821,7 @@ class EngineLlmPort:
         node_id: Optional[str],
         messages: list[dict[str, str]],
         repair: bool,
+        text_tool_protocol: bool = False,
     ) -> ChatOutcome:
         """整次调用粒度的瞬态故障自愈：断连 / 超时 / 限流时重来一次调用。
 
@@ -1735,7 +1856,8 @@ class EngineLlmPort:
                     # 增量缓冲，截断预算随尝试重置。
                     deltas = _DeltaEventBuffer(self._emit, prompt_id)
                     outcome = stream_complete_with_fallback(
-                        self._config, messages, chain=chain, on_delta=deltas.push
+                        self._config, messages, chain=chain, on_delta=deltas.push,
+                        text_tool_protocol=text_tool_protocol,
                     )
                     deltas.flush()
                     return outcome
@@ -1831,8 +1953,12 @@ class EngineLlmPort:
             ensure_ascii=False,
         )
         with self._lane_admission(node_id):
-            outcome = self._complete_with_transport_retry(label, node_id, wire, repair=False)
+            outcome = self._complete_with_transport_retry(label, node_id, wire, repair=False, text_tool_protocol=True)
             text = self._account_and_emit(label, node_id, outcome, prompt_text=canonical)
+        if outcome.incomplete_script:
+            note = "源码生成时反复输出同一段注释，已停止接收。脚本未执行。请简化说明并重新提交完整实现。"
+            self._emit({"kind": "agent_note", "prompt_id": label, "text": note})
+            return note
         note = lead_in_note(text)
         if note:
             self._emit({"kind": "agent_note", "prompt_id": label, "text": note})

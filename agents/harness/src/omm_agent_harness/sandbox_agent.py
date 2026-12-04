@@ -45,6 +45,7 @@ harness 不 import skills（prompt 文本由调用方给）、不 import tools�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import re
@@ -286,11 +287,14 @@ def _budget_note(used: int, total: int | float) -> str:
 
 
 def _failure_observation(
-    result: ToolResult, observation_chars: int | float = _OBSERVED_STDERR_CHARS
+    result: ToolResult, observation_chars: int | float = _OBSERVED_STDERR_CHARS,
+    *, repair_note: str = "",
 ) -> str:
     """失败运行的观察正文：报错 + stderr / stdout。观察不限长时给全文，否则给尾部。"""
     output = result.output or {}
     parts = [str(result.error or result.status)]
+    if repair_note:
+        parts.append(repair_note)
     unlimited = is_unlimited(observation_chars)
     stderr = str(output.get("stderr") or "").strip()
     if stderr:
@@ -461,6 +465,37 @@ class _RunTracker:
         self.wave_runs = 0
         self.wave_tools = {}
 
+    def _expand_replacement(self, call: ToolCall) -> ToolCall | ToolResult:
+        """Resolve before dispatch so checks, history and replay see the same source."""
+        patch = call.arguments["replace"]
+        if (self.language != "python" or self.last_result is None
+                or self.last_result.ok or not self.last_code):
+            return ToolResult(status="failed", error="当前没有失败的 Python 源码可供替换。")
+        if ("code" in call.arguments or not isinstance(patch, Mapping)
+                or set(patch) != {"base_sha256", "old", "new"}):
+            return ToolResult(
+                status="failed", error="请在 replace 对象里提供 base_sha256、old、new 并省略 code。"
+            )
+        digest = hashlib.sha256(self.last_code.encode("utf-8")).hexdigest()
+        if patch["base_sha256"] != digest:
+            return ToolResult(
+                status="failed", error=f"源码版本不匹配。当前 base_sha256 为 {digest}。"
+            )
+        old, new = patch["old"], patch["new"]
+        if not isinstance(old, str) or not old or not isinstance(new, str) or old == new:
+            return ToolResult(
+                status="failed", error="old 必须是非空源码片段。new 必须是与原文不同的字符串。"
+            )
+        start = self.last_code.find(old)
+        if start < 0 or self.last_code.find(old, start + 1) >= 0:
+            return ToolResult(
+                status="failed", error="old 必须逐字匹配失败源码中唯一的一处。请附上相邻代码。"
+            )
+        args = dict(call.arguments)
+        del args["replace"]
+        args["code"] = self.last_code.replace(old, new, 1)
+        return replace(call, arguments=args)
+
     def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolResult]:
         self.wave_turns += 1
         results: list[ToolResult] = []
@@ -490,6 +525,11 @@ class _RunTracker:
                     )
                 )
                 continue
+            if "replace" in routed.arguments:
+                routed = self._expand_replacement(routed)
+                if isinstance(routed, ToolResult):
+                    results.append(routed)
+                    continue
             self.runs += 1
             self.wave_runs += 1
             outcome = self._execute(routed)
@@ -610,10 +650,16 @@ class _RunTracker:
                         '输出。直接拼接列表会产生带单引号的 Python 文本。'
                     )
             return replace(outcome, output={**observation, **output})
-        return replace(
-            outcome,
-            error=f"{_failure_observation(outcome, self._observation_chars)}\n[运行预算] {note}",
-        )
+        repair_note = ""
+        if self.language == "python" and self.last_code and self.runs < self._max:
+            digest = hashlib.sha256(self.last_code.encode("utf-8")).hexdigest()
+            repair_note = (
+                f'只改一处时可调用 {self.run_tool} 并传入 arguments '
+                f'{{"replace":{{"base_sha256":"{digest}","old":"要替换的唯一原文","new":"修正后的源码"}}}}。'
+                "系统会检查并运行完整脚本。"
+            )
+        detail = _failure_observation(outcome, self._observation_chars, repair_note=repair_note)
+        return replace(outcome, error=f"{detail}\n[运行预算] {note}")
 
 
 def _assemble_wave_prompt(
