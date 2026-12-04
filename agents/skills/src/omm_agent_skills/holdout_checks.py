@@ -10,6 +10,8 @@ from __future__ import annotations
 import ast
 import re
 
+from .baseline_checks import baseline_leaks
+
 _SPLIT_COLUMNS = {"split", "partition", "subset", "set"}
 _TRAIN = {"train", "training"}
 _TEST = {"test", "testing", "holdout"}
@@ -19,7 +21,7 @@ _FITTERS = {"fit", "fit_transform", "fit_predict", "partial_fit", "lstsq", "OLS"
 
 def holdout_leaks(tree: ast.Module) -> list[tuple[int, str]]:
     """Return concrete call sites whose training inputs include fixed test rows."""
-    return _Flow(tree).run()
+    return sorted(set(_Flow(tree).run()) | set(baseline_leaks(tree.body)))
 
 
 class _Flow:
@@ -31,6 +33,7 @@ class _Flow:
         self.active: set[str] = set()
         self.masks: dict[str, tuple[set[str], str]] = {}
         self.defaults: dict[str, dict[str, set[str]]] = {}
+        self.baselines_in_helpers: dict[ast.FunctionDef, dict[int, str]] = {}
 
     def run(self) -> list[tuple[int, str]]:
         # First discover fixed partitions, then inspect all training calls,
@@ -51,8 +54,9 @@ class _Flow:
             return self.masks.get(node.id)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitAnd):
             # Additional row restrictions cannot introduce heldout rows.
-            left, right = self.partition(node.left, env), self.partition(node.right, env)
-            return left or right
+            left_partition = self.partition(node.left, env)
+            right_partition = self.partition(node.right, env)
+            return left_partition or right_partition
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "eq" and len(node.args) == 1):
             node = ast.Compare(left=node.func.value, ops=[ast.Eq()], comparators=node.args)
@@ -60,8 +64,12 @@ class _Flow:
             left, right = node.left, node.comparators[0]
             if isinstance(left, ast.Constant):
                 left, right = right, left
-            column = (left.slice.value if isinstance(left, ast.Subscript) and isinstance(left.slice, ast.Constant)
-                      else left.attr if isinstance(left, ast.Attribute) else None)
+            if isinstance(left, ast.Subscript) and isinstance(left.slice, ast.Constant):
+                column = left.slice.value
+            elif isinstance(left, ast.Attribute):
+                column = left.attr
+            else:
+                return None
             if (column in _SPLIT_COLUMNS and isinstance(right, ast.Constant)
                     and isinstance(right.value, str) and right.value.lower() in _TRAIN | _TEST):
                 source = self.expr(left.value, env)
@@ -108,6 +116,9 @@ class _Flow:
                 return set()
             if name in self.functions and name not in self.active:
                 function = self.functions[name]
+                if function not in self.baselines_in_helpers:
+                    self.baselines_in_helpers[function] = dict(baseline_leaks(function.body))
+                self.leaks.update(self.baselines_in_helpers[function])
                 local = dict(env)
                 params = function.args.posonlyargs + function.args.args
                 defaults = self.defaults.get(name, {})
@@ -184,8 +195,8 @@ class _Flow:
                     env[key] = env.get(key, set()) | value
             elif isinstance(stmt, (ast.Try, ast.With)):
                 if isinstance(stmt, ast.With):
-                    for item in stmt.items:
-                        self.expr(item.context_expr, env)
+                    for resource in stmt.items:
+                        self.expr(resource.context_expr, env)
                 returned |= self.block(stmt.body, env)
                 if isinstance(stmt, ast.Try):
                     for handler in stmt.handlers:

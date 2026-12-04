@@ -2,7 +2,7 @@
 id: validating.sandbox
 stage: VALIDATING
 variant: sandbox
-version: 15
+version: 17
 input_schema: {"type": "object", "required": ["chosen_plan", "experiment_summary", "metrics", "experiment_code", "risk_points", "model_assumptions"], "properties": {"chosen_plan": {"type": "string"}, "experiment_summary": {"type": "string"}, "metrics": {"type": "string"}, "experiment_code": {"type": "string"}, "risk_points": {"type": "string"}, "model_assumptions": {"type": "string"}, "data_files": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 ---
@@ -74,6 +74,8 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 ## 固定测试集隔离（硬性）
 
+复核时间留出基线时，从原始观测独立重算训练期参数和指定验证期误差。核对两组的时间边界和观测数；对于常数基线，更改留出目标后，训练期拟合出的常数应保持一致。
+
 - 数据或任务已有固定 train / test（或 holdout）划分时，必须保留原划分。拟合、标准化参数估计、调参、模型选择、替代基线、bootstrap、噪声扰动与重新切分均只在原训练集内部完成；需要验证分数时从原训练集再划验证折。
 - 禁止合并 train 与 test 后重新划分或拟合，禁止用测试标签或反复扰动后的测试表现选择参数、阈值与方案。原测试集只用于锁定方案后的最终评估；同一锁定脚本的确定性复跑可核对一致性，但不得借机选择模型或参数。
 - 检验报告须区分“训练集内部验证”与“最终测试”。无法遵守隔离或已有泄漏时，如实报告失败与局限，不能只改文字、仍沿用污染后的指标，也不能声称测试只使用一次。
@@ -106,3 +108,5 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 **旧运行兼容**：已登记为固定数字的旧检查不能原地改成指标绑定。原 id 和阈值照旧保留，名称与 detail 明确它是历史固定门槛；另用新 id 增加上述本轮实测基线比较。旧门槛不是本轮基线的实测证据，新增项不得覆盖原失败结果。确实无法复检的旧项在 not_rechecked 给出原因，不能改为通过。
 
 模型与基线必须采用同一数据、同一指标和同一评估划分。将切分种子、折分配索引或其哈希写入 metrics.json/标记行的 evaluation_protocol；回退重做优先沿用已有划分。需要改变协议时明确记录原因及与上一轮的区别，不能仅换随机种子取得通过。独立审稿会核对实际代码与协议。
+
+独立核对评估期的观测键、应评数和实评数。按共同有效样本重算模型与基线的误差，检查是否把单条观测的误差写成了整期结果。 使用新版 sklearn 计算 RMSE 时调用 `sklearn.metrics.root_mean_squared_error`。

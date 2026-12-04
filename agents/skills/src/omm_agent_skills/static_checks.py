@@ -27,6 +27,7 @@ __all__ = [
     "EXPERIMENT_STATIC_PROFILE",
     "NOT_RUN_RULE",
     "PAPER_FIGURE_STATIC_PROFILE",
+    "SCORE_BLOCKERS",
     "STATIC_CHECK_LANGUAGES",
     "STATIC_RULES",
     "VALIDATION_STATIC_PROFILE",
@@ -44,13 +45,19 @@ STATIC_CHECK_LANGUAGES: frozenset[str] = frozenset({"python"})
 
 #: 「未执行」信息项的规则 id：进材料与节点输出，不进阻断、不算发现。
 NOT_RUN_RULE = "not_run"
+SCORE_BLOCKERS = frozenset({"holdout_leakage", "empty_sample_score", "literal_cv_scores"})
 
 #: 规则表：id → (严重度, 一句话说明)。major = 阻断（回沙盒修复），minor = 提示（进审稿材料），
 #: info = 说明（既不阻断也不是问题）。
 STATIC_RULES: dict[str, tuple[str, str]] = {
     NOT_RUN_RULE: ("info", "静态检查未执行"),
     "syntax_error": ("major", "脚本无法解析"),
-    "holdout_leakage": ("major", "固定测试集进入训练、重采样或重新切分"),
+    "holdout_leakage": ("major", "评分样本进入拟合、基线估计或重采样，或实测值直接充当预测"),
+    "empty_sample_score": ("major", "没有有效观测时将误差写成零"),
+    "literal_cv_scores": ("major", "输出的交叉验证误差和基线误差均为字面常数"),
+    "single_sample_score": ("minor", "误差调用只接收一对观测"),
+    "unused_input_table": ("minor", "已读取的输入表变量在脚本中没有被引用"),
+    "observation_fallback": ("minor", "读取实测值时使用替代值"),
     "banned_call": ("major", "调用了沙盒禁止的能力（子进程 / 动态执行 / 交互输入 / 删文件）"),
     "network": ("major", "导入或调用了联网库（沙盒不联网，结果不可复现也不可审）"),
     "no_seed": ("major", "使用了随机性却没有固定种子（任务卡要求 random_seed）"),
@@ -240,6 +247,186 @@ def static_checks_not_run(findings: Sequence[Mapping[str, Any]] | None) -> str |
     return None
 
 
+def _boolean_selector(value: ast.expr, roots: dict[str, str]) -> bool:
+    if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.BitAnd, ast.BitOr)):
+        return _boolean_selector(value.left, roots) and _boolean_selector(value.right, roots)
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Invert):
+        return _boolean_selector(value.operand, roots)
+    if isinstance(value, ast.Call):
+        module, _, name = _dotted(value.func).partition(".")
+        return roots.get(module) == "numpy" and name in {"isnan", "isfinite", "isinf"}
+    return isinstance(value, ast.Compare)
+
+
+def _empty_sample_scores(tree: ast.Module, aliases: set[str], roots: dict[str, str]) -> list[dict[str, Any]]:
+    """Match a scored sample count guard and the same score's literal zero fallback."""
+    findings = []
+    previous_statement = {}
+    for node in ast.walk(tree):
+        for _, block in ast.iter_fields(node):
+            if isinstance(block, list):
+                previous_statement.update((b, a) for a, b in zip(block, block[1:]) if isinstance(b, ast.If))
+    for branch in ast.walk(tree):
+        if not isinstance(branch, ast.If) or not branch.orelse:
+            continue
+        fallback = [stmt for stmt in branch.orelse if not (
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and _dotted(stmt.value.func) == "print"
+        )]
+        if len(fallback) != 1 or not isinstance(fallback[0], ast.Assign):
+            continue
+        default = fallback[0]
+        if not (isinstance(default.value, ast.Constant) and type(default.value.value) in (float, int)
+                and default.value.value == 0):
+            continue
+        test = branch.test
+        if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Gt)
+                and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value == 0):
+            continue
+        count = test.left
+        if not isinstance(count, ast.Call) or len(count.args) != 1 or not isinstance(count.args[0], ast.Name):
+            continue
+        name = _dotted(count.func)
+        sample = count.args[0].id
+        module, _, func = name.partition(".")
+        previous = previous_statement.get(branch)
+        if name == "len":
+            scored_inputs = {sample}
+        elif (func == "sum" and roots.get(module) == "numpy"
+              and not count.keywords and isinstance(previous, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == sample for t in previous.targets)
+              and _boolean_selector(previous.value, roots)):
+            # Only a boolean selector counts observations. Integer indices can sum to zero.
+            scored_inputs = set()
+        else:
+            continue
+        scores = set()
+        for stmt in branch.body:
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
+                continue
+            target, value = stmt.targets[0].id, stmt.value
+            scores.discard(target)
+            if isinstance(value, ast.Call):
+                function = _dotted(value.func)
+                if function in aliases or (roots.get(function.split(".")[0]) == "sklearn"
+                        and function.rsplit(".", 1)[-1] in {"mean_squared_error", "root_mean_squared_error"}):
+                    args = [*value.args[:2], *(k.value for k in value.keywords if k.arg in {"y_true", "y_pred"})]
+                    if any(isinstance(arg, ast.Name) and arg.id in scored_inputs for arg in args):
+                        scores.add(target)
+            scored_inputs.discard(target)
+            if (name != "len" and isinstance(value, ast.Subscript)
+                    and isinstance(value.slice, ast.Name) and value.slice.id == sample):
+                scored_inputs.add(target)
+        for target in default.targets:
+            if isinstance(target, ast.Name) and target.id in scores:
+                findings.append(_finding("empty_sample_score", default.lineno,
+                    f"{target.id} 在缺少评分观测时直接赋零。请核对实际列和样本对数，缺测时报告无法评分。"))
+    return findings
+
+
+def _printed_metrics_dict(stmt: ast.Expr, previous: ast.AST | None, roots: dict[str, str]) -> ast.Dict | None:
+    """Recognize the metrics print, optionally preceded by a literal dictionary assignment."""
+    call = stmt.value
+    if not isinstance(call, ast.Call) or _dotted(call.func) != "print":
+        return None
+    args = call.args
+    if len(args) == 1 and isinstance(args[0], ast.BinOp) and isinstance(args[0].op, ast.Add):
+        args = [args[0].left, args[0].right]
+    if len(args) != 2 or (_string_constant(args[0]) or "").rstrip() != "OMM_METRICS_JSON:":
+        return None
+    dump = args[1]
+    if not (isinstance(dump, ast.Call) and isinstance(dump.func, ast.Attribute)
+            and dump.func.attr == "dumps" and roots.get(_dotted(dump.func.value)) == "json" and dump.args):
+        return None
+    payload = dump.args[0]
+    if (isinstance(payload, ast.Name) and isinstance(previous, ast.Assign) and len(previous.targets) == 1
+            and _dotted(previous.targets[0]) == payload.id):
+        payload = previous.value
+    return payload if isinstance(payload, ast.Dict) else None
+
+
+def _reported_cv_constants(tree: ast.Module, roots: dict[str, str]) -> list[dict[str, Any]]:
+    findings = []
+    for parent in ast.walk(tree):
+        for _, block in ast.iter_fields(parent):
+            if not isinstance(block, list):
+                continue
+            for index, stmt in enumerate(block):
+                if not isinstance(stmt, ast.Expr):
+                    continue
+                payload = _printed_metrics_dict(stmt, block[index - 1] if index else None, roots)
+                if payload is None or not all(isinstance(key, ast.Constant) for key in payload.keys):
+                    continue
+                values = {key.value: value for key, value in zip(payload.keys, payload.values)}
+                constants = {key for key, value in values.items() if isinstance(value, ast.Constant)
+                             and type(value.value) in (int, float)}
+                for metric in ("rmse", "mae", "mse"):
+                    model, baseline = f"cv_{metric}", f"cv_baseline_{metric}"
+                    if {model, baseline} <= constants:
+                        findings.append(_finding("literal_cv_scores", payload.lineno,
+                            f"输出中的 {model} 与 {baseline} 都是写死的数值。请在相同验证样本上分别计算"
+                            "模型和基线的误差，再写入指标；没有验证观测时报告无法评分。"))
+    return findings
+
+
+def _unused_input_tables(tree: ast.Module, used_names: set[str], roots: dict[str, str]) -> list[dict[str, Any]]:
+    if used_names.intersection({"globals", "locals", "vars", "eval", "exec"}):
+        return []
+    paths = []
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            continue
+        target, call = stmt.targets[0], stmt.value
+        if not isinstance(target, ast.Name) or target.id in used_names or target.id == "_":
+            continue
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        if not isinstance(call.func.value, ast.Name) or roots.get(call.func.value.id) != "pandas":
+            continue
+        if call.func.attr in {"read_csv", "read_table", "read_excel", "read_parquet"}:
+            if literal := _literal_arg(call):
+                paths.append((stmt.lineno, literal[0]))
+    if not paths:
+        return []
+    names = "、".join(path[:100] for _, path in paths[:8])
+    return [_finding("unused_input_table", paths[0][0],
+                     f"{len(paths)} 项读取赋值未见变量引用，包括 {names}。核对结果表实际使用的来源及覆盖范围。")]
+
+
+def _position_defaults_to_zero(value: ast.expr) -> bool:
+    match value:
+        case ast.IfExp(test=guard, body=ast.Subscript(value=ast.Attribute(value=table, attr="iloc")),
+                       orelse=ast.Constant(value=default)) if type(default) in (int, float) and default == 0:
+            for node in ast.walk(guard):
+                match node:
+                    case ast.Call(func=ast.Name(id="len"), args=[other]) if ast.dump(other) == ast.dump(table):
+                        return True
+    return False
+
+
+def _observation_fallbacks(tree: ast.Module) -> list[dict[str, Any]]:
+    findings = []
+    for stmt in ast.walk(tree):
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+            continue
+        name, value = stmt.targets[0].id, stmt.value
+        if not (set(name.lower().split("_")) & {"actual", "observed"} or name.lower() == "y_true"):
+            continue
+        if _position_defaults_to_zero(value):
+            findings.append(_finding("observation_fallback", stmt.lineno,
+                f"{name} 按位置取观测，长度条件不满足时写入 0。核对样本键和行位置，"
+                "分别记录实测零值与缺测，按真实观测计算误差。"))
+            continue
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                and value.func.attr == "get" and len(value.args) == 2 and isinstance(value.args[1], ast.Name)):
+            continue
+        fallback = value.args[1].id
+        if set(fallback.lower().split("_")) & {"target", "pred", "prediction", "predicted", "forecast"}:
+            findings.append(_finding("observation_fallback", stmt.lineno,
+                f"{name} 在找不到观测键时取 {fallback}。请核对键的命中数；缺测须单列，"
+                "不要把代入的目标或预测当作实测值计算偏差。"))
+    return findings
+
+
 def run_static_checks(
     code: str, profile: StaticCheckProfile, language: str = "python"
 ) -> list[dict[str, Any]]:
@@ -263,6 +450,8 @@ def run_static_checks(
 
     findings: list[dict[str, Any]] = []
     imported: dict[str, int] = {}
+    squared_metrics = {"mean_squared_error", "root_mean_squared_error"}
+    metric_aliases: set[str] = set()
     import_roots: dict[str, str] = {}
     used_names: set[str] = set()
     uses_random = False
@@ -279,6 +468,8 @@ def run_static_checks(
             root = (node.module or "").split(".", 1)[0]
             for alias in node.names:
                 local = alias.asname or alias.name
+                if node.module == "sklearn.metrics" and alias.name in squared_metrics:
+                    metric_aliases.add(local)
                 imported[local] = node.lineno
                 import_roots[local] = root
                 if root in _RANDOM_MODULES or (root in _RANDOM_ATTRIBUTE_ROOTS and alias.name in _RANDOM_ATTRIBUTES):
@@ -309,6 +500,18 @@ def run_static_checks(
         name = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
         parts = dotted.split(".") if dotted else []
         root = import_roots.get(parts[0], parts[0]) if parts else ""
+        if profile.holdout_rules and root == "sklearn" and (
+            dotted in metric_aliases or (len(parts) >= 2 and name in squared_metrics)
+        ):
+            kwargs = {kw.arg: kw.value for kw in node.keywords}
+            truth = node.args[0] if node.args else kwargs.get("y_true")
+            pred = node.args[1] if len(node.args) > 1 else kwargs.get("y_pred")
+            if all(isinstance(arg, (ast.List, ast.Tuple)) and len(arg.elts) == 1
+                   and not isinstance(arg.elts[0], ast.Starred) for arg in (truth, pred)):
+                findings.append(_finding(
+                    "single_sample_score", node.lineno,
+                    f"{dotted} 本次只评一个样本。报告整期误差时请核对有效观测数及汇总方式。",
+                ))
         # 危险调用与联网
         if isinstance(node.func, ast.Name) and node.func.id in _BANNED_BUILTINS:
             findings.append(_finding("banned_call", node.lineno, f"{node.func.id}(…)"))
@@ -366,6 +569,10 @@ def run_static_checks(
 
     if profile.holdout_rules:
         findings.extend(_finding("holdout_leakage", line, detail) for line, detail in holdout_leaks(tree))
+        findings.extend(_empty_sample_scores(tree, metric_aliases, import_roots))
+        findings.extend(_reported_cv_constants(tree, import_roots))
+        findings.extend(_unused_input_tables(tree, used_names, import_roots))
+        findings.extend(_observation_fallbacks(tree))
 
     for local, lineno in imported.items():
         if local not in used_names and local != "*":
@@ -552,6 +759,12 @@ def major_static_feedback(findings: Sequence[Mapping[str, Any]]) -> str | None:
         lines.append(f"- {where}{item['rule']}（{item['detail']}）")
     if all(item.get("id") == "syntax_error" for item in majors):
         lines.append("请按报错行列检查源码的 Python 语法，并重新提交完整脚本。")
+    elif all(item.get("id") in SCORE_BLOCKERS for item in majors):
+        if any(item.get("id") == "holdout_leakage" for item in majors):
+            lines.append(
+                "先按任务卡划分训练集和留出集。用训练集拟合模型和估计基线。"
+                "把两者应用到同一批留出样本后再用留出真值计算误差。"
+            )
     else:
         lines.append(
             "修法：删除或替换被禁止的调用；随机性显式 seed（任务卡给的 random_seed）；"

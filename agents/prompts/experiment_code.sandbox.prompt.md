@@ -2,7 +2,7 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 15
+version: 22
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -34,6 +34,10 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 
 脚本的当前目录是工作区根目录。读取时直接复制清单中的相对路径（包括 `data/` 或 `cleaned/`）。先核对原表字段。方案里的构造指标或潜变量要先用观测列计算，并说明定义；缺少真值时按题意验证可观测量。若清洗失败，从清单中的原始表开始。
 
+取表子集时沿用清单中的原编号。多张宽表共用时段列时，保留来源，将时段转为观测键，再按键对齐。筛选测量列后先核对列名和数量；结果为空时回到原表字段核对。
+
+按月取滞后量或下一月目标时，用月度 Period 或连续月序（年 × 12 + 月 − 1）对齐；跨年、缺月均按日历核对。先生成目标时点，再按目标时点切分训练与验证。
+
 ## 可用第三方库
 
 {{available_packages}}
@@ -47,7 +51,7 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 工作区中的上传表及 Excel 工作表导出的 CSV 是题给数据。先实际读取、核对列名和工作表表头；有题给表时禁止用另造的样本替代。合成自检须单列，缺观测的结论收窄到能验证的范围。
 1. 数据来源按优先级取用：cleaned/ 目录存在且数据准备结论未标注「改用原始数据」时优先读 cleaned/；否则读 data/ 原始文件；两者都没有时按数据准备方案用**给定的随机种子**构造合成数据，规模适度（先用小规模跑通再放大）。
 2. 只允许 import Python 标准库与「可用第三方库」一节明确列出的包，未列出的第三方包一律禁止。列出了 numpy / pandas 时优先使用它们实现核心计算；沙盒已设置无界面绘图后端 Agg。绘图时用 `import matplotlib.pyplot as plt`，以 `fig.savefig(...)` 保存图片。
-3. 忠实实现方案的核心算法，并至少与一个朴素基线（如均值预测、随机策略）做同口径对比，不要只输出常量。
+3. 实现当前任务对应的算法，与朴素基线同口径对比。构建网络时核对节点和连接，有流量约束时核对平衡，求解不可行时报告求解状态。预测输入只能包括估计时可获得的特征，排除同一样本的目标观测。按实体、时间或样本键对齐预测与真值，在结果表中保留这些键，报告留出集误差和有效观测对数。配对为空时核对表头和时间键；确无观测时只报告有效对数为 0 和缺测原因。
 4. 关键结果写入当前目录文件：至少一个 `results.csv`（结果表）；结果图 1-3 张保存到 `figures/` 目录（`os.makedirs("figures", exist_ok=True)`；matplotlib 可用时存 `.png`，否则用手写 SVG 字符串存 `.svg`）——这些图会作为论文的真实图件被引用，所以：文件名用能说明内容的英文短语（如 `figures/fit_vs_baseline.png`、`figures/convergence_curve.png`），每张图带标题与坐标轴标签（含单位），只画真实计算结果、不画示意图；同一文件名只写一次；样式按下方「出图规范」。
 5. 落盘顺序与图表隔离（硬性）：`results.csv` 的写入和 `OMM_METRICS_JSON` 的打印必须在任何图表代码之前完成；全部图表代码必须包在 try/except 中，画图失败只 `print` 一行警告后继续，绝不允许图表异常让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 6. 核心计算完成后必须原样打印一行核心指标（独占一行、不要拆行，数值为实际计算结果，须包含基线对比项）：
@@ -64,6 +68,10 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 metric、direction 和候选名按真实任务填写；最大化指标用 max。各候选必须同指标、同切分比较。仅有一个固定方法且没有择优过程时，不得声称已经模型选择。检验阶段必须独立重算评分并核对选中模型；不得仅核对模型名称或复制存量分数。
 
 ## 固定测试集隔离（硬性）
+
+时间留出实验要写明观测单位、训练和验证的起止范围及有效观测数。常数基线只用训练观测拟合一个值，验证期各条观测共享该预测。题目指定单个验证年份时，仅对该年评分。
+
+使用 pandas 时，前向填充写作 `.ffill()`，后向填充写作 `.bfill()`。按预测时点选择合法方向，缺失的验证目标不能靠填充生成评分真值。
 
 - 数据或任务已有固定 train / test（或 holdout）划分时，必须保留原划分。拟合、标准化参数估计、调参、模型选择、替代基线、bootstrap、噪声扰动与重新切分均只在原训练集内部完成；需要验证分数时从原训练集再划验证折。
 - 禁止合并 train 与 test 后重新划分或拟合，禁止用测试标签或反复扰动后的测试表现选择参数、阈值与方案。原测试集只用于锁定方案后的最终评估；同一锁定脚本的确定性复跑可核对一致性，但不得借机选择模型或参数。
@@ -97,3 +105,5 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 **旧运行兼容**：已登记为固定数字的旧检查不能原地改成指标绑定。原 id 和阈值照旧保留，名称与 detail 明确它是历史固定门槛；另用新 id 增加上述本轮实测基线比较。旧门槛不是本轮基线的实测证据，新增项不得覆盖原失败结果。确实无法复检的旧项在 not_rechecked 给出原因，不能改为通过。
 
 模型与基线必须采用同一数据、同一指标和同一评估划分。将切分种子、折分配索引或其哈希写入 metrics.json/标记行的 evaluation_protocol；回退重做优先沿用已有划分。需要改变协议时明确记录原因及与上一轮的区别，不能仅换随机种子取得通过。独立审稿会核对实际代码与协议。
+
+选定留出期后，按观测键对齐真值和两组预测。记录应评数、实评数和缺测原因。整期误差要用全部有效观测计算。 使用新版 sklearn 计算 RMSE 时调用 `sklearn.metrics.root_mean_squared_error`。

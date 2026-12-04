@@ -27,6 +27,7 @@ import math
 import re
 from collections import Counter
 from .model_selection import selection_problem
+from .prediction_tables import composite_merge_keys, prediction_key_problem
 from .paper_pages import page_policy, policy_text, measure_pages, page_finding, plan_page_budgets
 from .paper_revision import existing_draft
 from .criteria import CriterionLedger, check_criteria, python_criteria
@@ -160,6 +161,7 @@ from .static_checks import (
     CLEANING_STATIC_PROFILE,
     EXPERIMENT_STATIC_PROFILE,
     PAPER_FIGURE_STATIC_PROFILE,
+    SCORE_BLOCKERS,
     VALIDATION_STATIC_PROFILE,
     StaticCheckProfile,
     major_static_feedback,
@@ -2329,8 +2331,9 @@ def _sandbox_tool_executor(
                     TaskState.VALIDATING: VALIDATION_STATIC_PROFILE,
                     TaskState.PAPER_WRITING: PAPER_FIGURE_STATIC_PROFILE,
                 }.get(ctx.state, EXPERIMENT_STATIC_PROFILE)
+                findings = run_static_checks(str(arguments.get("code") or ""), profile, language)
                 prohibited = [
-                    item for item in run_static_checks(str(arguments.get("code") or ""), profile, language)
+                    item for item in findings
                     if item["id"] in {"banned_call", "network", "abs_path", "syntax_error"}
                     and item["severity"] == "major"
                 ]
@@ -2345,7 +2348,6 @@ def _sandbox_tool_executor(
                     continue
             if is_run and ctx.state in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
                 # 在执行前挡住已能确定的泄漏，避免先把测试集用于训练再靠审稿补救。
-                profile = EXPERIMENT_STATIC_PROFILE if ctx.state == TaskState.EXPERIMENTING else VALIDATION_STATIC_PROFILE
                 criterion_problem = (
                     criteria.problem(python_criteria(str(call.arguments.get("code") or "")))
                     if criteria is not None and language == "python" else ""
@@ -2353,10 +2355,9 @@ def _sandbox_tool_executor(
                 if criterion_problem:
                     results.append(ToolResult(status="failed", error="脚本未执行：" + criterion_problem))
                     continue
-                leaks = [item for item in run_static_checks(str(call.arguments.get("code") or ""), profile, language)
-                         if item["id"] == "holdout_leakage"]
-                if leaks:
-                    feedback = "执行前检查未通过，脚本未执行：\n" + str(major_static_feedback(leaks))
+                score_problems = [item for item in findings if item["id"] in SCORE_BLOCKERS]
+                if score_problems:
+                    feedback = "执行前检查未通过，脚本未执行：\n" + str(major_static_feedback(score_problems))
                     _emit_progress(services, {"kind": "agent_note", "text": feedback})
                     results.append(ToolResult(status="failed", error=feedback))
                     continue
@@ -2387,9 +2388,28 @@ def _sandbox_tool_executor(
                     _emit_progress(services, {"kind": "agent_note", "text": output["figure_layout_warning"]})
                 if arguments.get("check_figure_layout") is True:
                     result = layout_repairs.observe(result)
+                if (result.ok and ctx.state == TaskState.EXPERIMENTING and services.extras.get("lane_id")
+                        and language == "python" and "results.csv" in result.artifact_paths.values()):
+                    keys = composite_merge_keys(str(arguments.get("code") or ""))
+                    if keys:
+                        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {"path": "results.csv", "limit": 20000})
+                        if page.ok:
+                            issue = prediction_key_problem(str(page.output.get("text") or ""), keys,
+                                                           truncated=bool(page.output.get("truncated")))
+                            if issue:
+                                result = replace(result, status="failed", error=issue)
+                if result.ok:
+                    notes = [item["detail"] for item in findings if item["id"] in {"unused_input_table", "observation_fallback"}]
+                    if notes:
+                        result = replace(result, output={"input_coverage": "\n".join(notes[:4]), **(result.output or {})})
                 capture.observe(result)
                 if criteria is not None and result.ok and (result.output or {}).get("exit_code", 0) == 0:
                     criteria.observe(str(arguments.get("code") or ""), capture.metrics, language)
+                if trial and result.ok:
+                    locations = [item["location"] for item in findings if item["id"] == "single_sample_score"]
+                    if locations:
+                        note = "、".join(locations[:5]) + " 的误差调用只接收一对观测。请核对报告所覆盖的样本数。"
+                        result = replace(result, output={"score_coverage": note, **(result.output or {})})
             results.append(result)
         return results
 
