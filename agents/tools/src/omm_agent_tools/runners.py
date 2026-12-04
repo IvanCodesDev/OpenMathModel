@@ -20,6 +20,7 @@ POSIX 回收同一进程组；脚本仍使用当前账号的文件与网络权�
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import difflib
 import glob
@@ -697,8 +698,11 @@ def capped_timeout(requested: Any, ceiling: float | None) -> float | None:
 
 
 class _CapturedStream:
-    def __init__(self, limit: int | None):
+    def __init__(self, limit: int | None, *, keep_error_tail: bool = False):
         self.limit = limit
+        # Tracebacks end with the exception. Reserve room after warnings and library logs.
+        self.tail_limit = min(4096, (limit + 1) // 2) if limit and keep_error_tail else 0
+        self.tail = ""
         self.chunks: list[str] = []
         self.length = 0
 
@@ -708,14 +712,20 @@ class _CapturedStream:
             while chunk := stream.read(8192):
                 if self.limit is None:
                     self.chunks.append(chunk)
-                elif self.length < self.limit:
-                    self.chunks.append(chunk[: self.limit - self.length])
+                else:
+                    if self.length < self.limit:
+                        self.chunks.append(chunk[: self.limit - self.length])
+                    if self.tail_limit:
+                        self.tail = (self.tail + chunk)[-self.tail_limit:]
                 self.length += len(chunk)
 
-    def text(self) -> str:
+    def text(self, *, failed: bool = False) -> str:
         value = "".join(self.chunks)
         if self.limit is not None and self.length > self.limit:
-            value += f"\n...(+{self.length - self.limit} chars truncated)"
+            marker = f"\n...(+{self.length - self.limit} chars truncated)"
+            if failed and self.tail_limit:
+                return value[: self.limit - self.tail_limit] + marker + "\n" + self.tail
+            return value + marker
         return value
 
 
@@ -740,7 +750,8 @@ def run_process_tree(
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="replace", start_new_session=job is None,
         )
-        stdout, stderr = _CapturedStream(output_limit), _CapturedStream(output_limit)
+        stdout = _CapturedStream(output_limit)
+        stderr = _CapturedStream(output_limit, keep_error_tail=True)
         readers = [
             threading.Thread(target=capture.drain, args=(stream,), daemon=True)
             for capture, stream in ((stdout, proc.stdout), (stderr, proc.stderr))
@@ -783,7 +794,7 @@ def run_process_tree(
         reader.join(max(0.0, deadline - time.monotonic()))
     return CompletedRun(
         returncode=None if timed_out or stopped else proc.returncode,
-        stdout=stdout.text(), stderr=stderr.text(), timed_out=timed_out,
+        stdout=stdout.text(), stderr=stderr.text(failed=proc.returncode != 0), timed_out=timed_out,
         stopped=stopped, resources=resources,
     )
 
@@ -792,6 +803,206 @@ def artifact_kind(name: str) -> str:
     if name.startswith("cleaned/") and name.lower().endswith((".xlsx", ".json")):
         return "table"
     return KIND_BY_SUFFIX.get(os.path.splitext(name)[1].lower(), "other")
+
+
+def _fillna_repair_line(source_line: str) -> str:
+    """Offer a line edit only for a simple chain of literal fill directions."""
+    if not source_line or len(source_line) > 400:
+        return ""
+    line = source_line.strip()
+    try:
+        statements = ast.parse(line).body
+    except (SyntaxError, ValueError):
+        return ""
+    if len(statements) != 1 or not isinstance(statements[0], (ast.Assign, ast.AnnAssign, ast.Expr)):
+        return ""
+    node = statements[0].value
+    source = line.encode()
+    # AST columns are UTF-8 byte offsets. Edit the outer call first (right to left).
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr != "fillna":
+            break
+        options = {kw.arg: kw.value for kw in node.keywords}
+        method = options.get("method")
+        if (node.args or not isinstance(method, ast.Constant)
+                or method.value not in ("ffill", "bfill")
+                or options.keys() - {"method", "limit", "axis"}):
+            return ""
+        if any(not isinstance(value, ast.Constant) for value in options.values()):
+            return ""
+        if node.func.end_col_offset is None or node.end_col_offset is None:
+            return ""
+        end = node.func.end_col_offset
+        start = end - len("fillna")
+        if source[start:end] != b"fillna" or not source[end:].lstrip().startswith(b"("):
+            return ""
+        args = ", ".join(
+            source[kw.col_offset:kw.end_col_offset].decode()
+            for kw in node.keywords if kw.arg != "method"
+        )
+        source = source[:start] + f"{method.value}({args})".encode() + source[node.end_col_offset:]
+        node = node.func.value
+    changed = source.decode()
+    return changed if changed != line else ""
+
+
+def _pandas_error_hint(stderr: str, source_line: str = "") -> str:
+    # Inspect the terminal exception, since an earlier error may have been handled.
+    terminal = stderr.rstrip().rsplit("\n", 1)[-1]
+    missing = re.fullmatch(r"KeyError: '([^'\r\n]{1,80})'", terminal)
+    trace = stderr.rsplit("Traceback (most recent call last):", 1)[-1].replace("\\", "/")
+    if (terminal == "IndexError: single positional indexer is out-of-bounds"
+            and '/pandas/core/indexing.py"' in trace and "in _validate_integer" in trace
+            and ".iloc[" in source_line):
+        if not re.search(r"\.iloc\[\s*0\s*\]", source_line):
+            return ("\niloc 按从零开始的行位置取值。核对所给位置和表长；若变量是年份、年月或样本键，"
+                    "先检查它是否在 index 中，再用 loc 按标签取值。")
+        note = "\n按位置取首项的结果为空。核对筛选前后的行数、实际键、类型和范围。"
+        if re.search(r"month|period|年月|月份", source_line, re.I):
+            note += "逐月取前后期时，用月度 Period 或连续月序对齐，核对跨年与缺月。"
+        return note + "若原件确实缺观测，保留缺测并报告有效样本数。"
+    if (terminal.startswith("KeyError:") and " not in index" in terminal
+            and '/pandas/core/frame.py"' in trace and "self.columns._get_indexer_strict(" in trace):
+        return (
+            "\n批量选列时缺少部分字段。核对报错列名、原表表头和每步合表后的 columns。"
+            "pandas merge 的 suffixes 仅用于当次重名列；多来源同结构表可先为各表的测量列按来源命名，再按观测键合并。"
+            "保留任务要求的来源，逐一核对输出字段。直接过滤掉报错列会缩小数据覆盖范围。"
+        )
+    merge_key = re.fullmatch(
+        r"ValueError: You are trying to merge on ([\w\[\], .-]+) and ([\w\[\], .-]+) columns for key '([^'\r\n]{1,80})'\..*",
+        terminal,
+    )
+    if merge_key and "/pandas/core/reshape/merge.py" in trace:
+        left, right, key = merge_key.groups()
+        return (
+            f"\n连接键 {key} 左右两侧的类型分别为 {left} 和 {right}。"
+            "先查看两侧实际取值，再按其含义统一编码；月份缩写和月份数字需要同一份映射。"
+            "核对转换后的唯一键、缺失键及匹配数，再进行连接。按行号拼接无法保证配对。"
+        )
+    if (terminal == "ValueError: cannot reindex on an axis with duplicate labels"
+            and '/pandas/core/frame.py"' in trace and "return self.where(key)" in trace):
+        return (
+            "\n筛选条件是一张 DataFrame。检查用于筛选的列名是否重复、条件的维度以及行列索引是否唯一。"
+            "同结构来源表按列 concat 后，按名称取一个键可能得到多列。回到原表按来源命名测量列，"
+            "再按唯一观测键连接。直接删除同名列可能丢失整张来源表的数据。"
+        )
+    duplicate = re.fullmatch(r"ValueError: The column label '([^'\r\n]{1,80})' is not unique\.", terminal)
+    if duplicate and "/pandas/core/reshape/merge.py" in trace and "_get_label_or_level_values" in trace:
+        key = duplicate[1]
+        return (
+            f"\n连接表里有多列名为 {key}。先分别检查左右表的 columns 和每个键的来源。"
+            "若是多张表横向 concat 造成的，请回到拼接前，按实际观测键逐表 merge。"
+            f"若多张表的列是相同时段，可先逐表 melt(id_vars=[{key!r}], var_name='时段', value_name=来源名)，"
+            f"再按 [{key!r}, '时段'] 连接，核对键的唯一性。按任务需要保留未匹配记录。"
+            "仅保留第一份同名列会沿用原行序，可能配错观测。"
+        )
+    if (missing and '/pandas/core/frame.py"' in trace and "in __getitem__" in trace
+            and "get_loc(" in trace):
+        return (
+            f"\n数据表找不到列 {missing[1]}。读取实际的 columns；若报错来自合表后的选列，"
+            "先将两侧同名的测量列分别命名（如 source_actual 和 reported_actual），"
+            "再按观测键连接、比较两列。"
+        )
+    if re.fullmatch(
+        r"TypeError: (?:NDFrame|Series|DataFrame)\.fillna\(\) got an unexpected keyword argument 'method'",
+        terminal,
+    ):
+        revised = _fillna_repair_line(source_line)
+        hint = (
+            "\n当前 pandas 的 fillna 不接受 method。保留原填充方向："
+            "前向填充用 .ffill()，后向填充用 .bfill()；有 axis 或 limit 时保留原参数。"
+            "按时间预测时另行核对填充值在预测时点是否可得。"
+        )
+        return hint + (f"\n报错行的等价 API 写法：{revised}" if revised else "")
+    if terminal.startswith("pandas.errors.MergeError: Passing 'suffixes' which cause duplicate columns"):
+        return (
+            "\n多表连接生成了同名列。先核对每张表一行代表什么，区分连接键和测量列。"
+            "若相同列名表示不同时段，删除原先直接合并宽表的循环，在原位置保留时段列名，用 "
+            "df.melt(id_vars=标识列, var_name=时段列, value_name=来源名)，"
+            "再按标识列和时段列连接长表，核对键的唯一性和观测数。"
+            "若重名列是独立指标，则在连接前按来源命名。在报错行之后追加处理或只改 validate 都无法修复。"
+        )
+    return ""
+
+
+def _sklearn_metric_hint(stderr: str, code: str, line: int) -> str:
+    trace = stderr.rstrip().rsplit("Traceback (most recent call last):", 1)[-1]
+    terminal = trace.rsplit("\n", 1)[-1]
+    normalized = trace.replace("\\", "/")
+    if (terminal == "ValueError: at least one array or dtype is required"
+            and '/sklearn/metrics/_regression.py"' in normalized
+            and "np.result_type(*dtypes_orig)" in trace):
+        return (
+            "\n回归指标在读取输入表的列类型时得到了空列表。请查看真值表和预测表的 "
+            "shape、columns，以及选列条件实际匹配的列名。先从原表字段构造目标列，"
+            "再按观测键对齐两张表。若多张表用同一组列记录不同时段，"
+            "可先把时段列转成长表，再按来源区分测量值。"
+        )
+    mismatch = re.fullmatch(
+        r"ValueError: Found input variables with inconsistent numbers of samples: \[([\d, ]+)\]",
+        terminal,
+    )
+    if mismatch and '/sklearn/metrics/_regression.py"' in normalized:
+        return (
+            f"\n回归指标收到的样本数为 [{mismatch[1]}]。按相同观测键对齐真值与预测。"
+            "用完整留出表构造 X_val（每条观测一行）再调用 model.predict(X_val)。"
+            "若基线按定义是训练集估计的单个常数，可用 np.full(len(y_true), 常数) 生成预测。"
+            "逐样本计算的模型预测应重新生成；截短真值会改变评估范围。"
+        )
+    if (not trace.endswith("TypeError: got an unexpected keyword argument 'squared'")
+            or '/sklearn/utils/_param_validation.py"' not in normalized):
+        return ""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    names: set[str] = set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "sklearn.metrics":
+            names.update(a.asname or a.name for a in node.names if a.name == "mean_squared_error")
+        elif isinstance(node, ast.ImportFrom) and node.module == "sklearn":
+            modules.update(a.asname or a.name for a in node.names if a.name == "metrics")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sklearn.metrics":
+                    modules.add(alias.asname or alias.name)
+                elif alias.name == "sklearn":
+                    modules.add((alias.asname or alias.name) + ".metrics")
+    calls = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
+        if not ((isinstance(func, ast.Name) and func.id in names)
+                or (isinstance(func, ast.Attribute) and func.attr == "mean_squared_error"
+                    and isinstance(func.value, (ast.Attribute, ast.Name))
+                    and ast.unparse(func.value) in modules)):
+            continue
+        flag = next((kw for kw in call.keywords if kw.arg == "squared"), None)
+        if flag is not None:
+            calls.append((call, flag))
+    for call, flag in calls:
+        if not call.lineno <= line <= (call.end_lineno or call.lineno):
+            continue
+        hint = (
+            "\n当前 sklearn 的 mean_squared_error 不接受 squared。计算 RMSE 时导入 "
+            "from sklearn.metrics import root_mean_squared_error 并用它替换旧调用。"
+            "计算 MSE 时保留 mean_squared_error 并移除 squared。"
+            "两种写法都保留原来的样本、权重和 multioutput 参数。请核对脚本里的其他同类调用。"
+        )
+        if isinstance(flag.value, ast.Constant) and type(flag.value.value) is bool:
+            if not flag.value.value:
+                call.func = ast.Name(id="root_mean_squared_error", ctx=ast.Load())
+            call.keywords.remove(flag)
+            example = ast.unparse(call)
+            if len(example) <= 240:
+                hint += f"\n本次调用可写为 {example}"
+        other_lines = sorted({other.lineno for other, _ in calls if other is not call})
+        if other_lines:
+            hint += "\n其他传入 squared 的指标调用行号：" + "、".join(map(str, other_lines[:8]))
+        return hint
+    return ""
 
 
 def _missing_input_hint(stderr: str, root: Path, files: Mapping[Path, tuple[int, int]]) -> str:
@@ -810,6 +1021,21 @@ def _missing_input_hint(stderr: str, root: Path, files: Mapping[Path, tuple[int,
         return ""
     directory = root / requested.parent
     names = [p.name for p, (size, _) in files.items() if size >= 0 and p.parent == directory]
+    if requested.name in names:
+        return ""
+    if requested.suffix.lower() == ".csv":
+        numbered_sheet = re.compile(r"[0-9]+-(.+\.csv)", re.IGNORECASE)
+        numbered = numbered_sheet.fullmatch(requested.name)
+        sheet = numbered[1] if numbered else requested.name
+        normalized = sheet.replace("_", " ").casefold()
+        matches = [name for name in names if (match := numbered_sheet.fullmatch(name))
+                   and match[1].replace("_", " ").casefold() == normalized]
+        if len(matches) == 1:
+            actual = (requested.parent / matches[0]).as_posix()
+            return (
+                f"\n同目录中名称相近的输入文件：{actual}。请用 ws_list 核对所需表的完整路径，"
+                "保留原文件名的编号和空格。按目录中已有的路径读取，不要用 enumerate 或替换空格拼文件名。"
+            )
     nearby = difflib.get_close_matches(requested.name, names, n=2, cutoff=0.8)
     if not nearby:
         return ""
@@ -1097,8 +1323,12 @@ class SubprocessRunner:
                 pattern = rf'^  File "{re.escape(str(script_path))}", line ([1-9][0-9]{{0,8}})\b'
                 frames = re.findall(pattern, completed.stderr, re.MULTILINE)
                 lines = code.splitlines()
+                source_line = ""
                 if frames and 0 < (line := int(frames[-1])) <= len(lines):
-                    error += f"\n提交脚本第 {line} 行：{lines[line - 1].strip()[:240]}"
+                    source_line = lines[line - 1]
+                    error += f"\n提交脚本第 {line} 行：{source_line.strip()[:240]}"
+                    error += _sklearn_metric_hint(completed.stderr, code, line)
+                error += _pandas_error_hint(completed.stderr, source_line)
                 error += _missing_input_hint(completed.stderr, scan_root, after)
             return ToolResult(
                 status="failed",

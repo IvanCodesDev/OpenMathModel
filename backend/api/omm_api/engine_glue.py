@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import logging
 import os
@@ -484,31 +483,15 @@ class _ParamsDataPreparationNode(DataPreparationNode):
         return super().build_variables(ctx)
 
 
-#: 实验代码允许使用的第三方库候选：沙箱与 API 同一解释器（sys.executable），
-#: 在 API 进程探测一次即等于沙箱事实；结果注入实验提示词的 import 白名单，
-#: 代码质量随环境升级（有 numpy/pandas 就不必被钉死在纯标准库）。
-_SANDBOX_PACKAGE_CANDIDATES = (
-    "numpy",
-    "pandas",
-    "scipy",
-    "sklearn",
-    "statsmodels",
-    "matplotlib",
-    "networkx",
-    "sympy",
-    # torch 上榜才允许实验代码 import 它——GPU 加速（_sandbox_hardware）依赖此项。
-    "torch",
-)
-
-
-@lru_cache(maxsize=1)
 def _sandbox_packages() -> str:
-    available = [
-        name
-        for name in _SANDBOX_PACKAGE_CANDIDATES
-        if importlib.util.find_spec(name) is not None
-    ]
-    return "、".join(available) if available else "无（仅 Python 标准库）"
+    """Use the runner's cached isolated-interpreter probe for Python task cards."""
+    probe = probe_language(LANGUAGE_SPECS["python"])
+    if not probe.available or not probe.packages:
+        return "无（仅 Python 标准库）"
+    versions = dict(probe.package_versions or ())
+    return "、".join(
+        f"{name} {versions[name]}" if name in versions else name for name in probe.packages
+    )
 
 
 #: 沙箱的两个执行工具名：预算账本（每次运行预付一次）与用量重建对两者同计（ADR-0021 §1：
