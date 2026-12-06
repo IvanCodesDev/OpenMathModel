@@ -2,7 +2,7 @@
 id: experiment_review.default
 stage: EXPERIMENTING
 variant: default
-version: 8
+version: 9
 input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "model_symbols", "experiment_code", "metrics", "rerun_report", "approach_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "rerun_report": {"type": "string"}, "approach_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}, "registered_criteria": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -49,6 +49,8 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 {{stdout_tail}}
 
 ## 工作区文件
+
+方案、假设和符号的正文都在上方任务卡中。需要核查数据或产物时，用 ws_read 读取清单中的实际路径；路径不清楚时先用 ws_list。如果要求交付的产物缺失，在审稿意见中说明缺了哪项证据。
 
 {{workspace_files}}
 

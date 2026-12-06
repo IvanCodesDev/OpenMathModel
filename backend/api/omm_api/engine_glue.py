@@ -2526,10 +2526,11 @@ def open_engine(
         services.tools = _BudgetedInvoker(invoker, governor) if governor else invoker
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件）
         services.extras["discard_workspace_files"] = shared.discard
-        def open_memo_artifact(ref):
+        def open_run_artifact(ref):
             return get_blobstore().open(ref.sha256)
 
-        services.extras["experiment_report_memo"] = ExperimentReportMemo(shared, open_memo_artifact)
+        services.extras["open_lane_repair_source"] = open_run_artifact
+        services.extras["experiment_report_memo"] = ExperimentReportMemo(shared, open_run_artifact)
 
         def lane_services(
             key: str, experiment: str | None, deps: dict[str, list[ArtifactRef]], *,
@@ -2538,7 +2539,7 @@ def open_engine(
             workspace = shared.for_lane(key, experiment, deps, lambda ref: get_blobstore().open(ref.sha256),
                                         paper=paper, resume=resume)
             extras = {**services.extras, "discard_workspace_files": workspace.discard,
-                      "experiment_report_memo": ExperimentReportMemo(workspace, open_memo_artifact)}
+                      "experiment_report_memo": ExperimentReportMemo(workspace, open_run_artifact)}
             llm = services.llm
             if lane_id is not None:
                 if experiment is None:
@@ -2717,7 +2718,7 @@ def retry_run(session: Session, run: TaskRunRow) -> None:
     plan = snapshot.inputs.get("device_baseline")
     if plan and snapshot.failure and snapshot.failure.state is TaskState.EXPERIMENTING:
         retry_baseline(session, run, plan, get_blobstore())
-    engine.retry(snapshot)
+    engine.retry(snapshot, resume_completed_lanes=not (run.params or {}).get("device_first_run"))
 
 
 def _redo_target(option_id: str) -> TaskState | None:

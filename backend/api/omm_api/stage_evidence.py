@@ -80,6 +80,12 @@ def _selected_stage(stage, key, output, problems, lane_id=None):
         else:
             problems.append((stage, "missing_stage_result", "缺少阶段结果，无法核验原始证据版本", ""))
         return
+    if (stage == "VALIDATING" and report.get("executed") is False
+            and isinstance(report.get("reason"), str) and report["reason"].strip()
+            and report.keys() <= {"executed", "reason"}):
+        scope = f"子问题 {lane_id}：" if lane_id else ""
+        problems.append((stage, "validation_not_executed", f"{scope}未取得检验结果：{report['reason']}", ""))
+        return
     code_id = report.get("final_code_artifact")
     ids = report.get("adopted_artifacts", report.get("produced_artifacts"))
     if not isinstance(code_id, str) or not code_id:

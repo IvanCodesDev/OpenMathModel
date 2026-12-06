@@ -27,7 +27,7 @@ import math
 import re
 from collections import Counter
 from .model_selection import selection_problem
-from .prediction_tables import composite_merge_keys, prediction_key_problem
+from .prediction_tables import composite_merge_keys, coverage_summary_note, monthly_coverage_note, prediction_key_problem
 from .paper_pages import page_policy, policy_text, measure_pages, page_finding, plan_page_budgets
 from .paper_revision import existing_draft
 from .criteria import CriterionLedger, check_criteria, python_criteria
@@ -2169,6 +2169,7 @@ class _SandboxCapture:
         self.device_execution: dict[str, Any] = {}
         self.history: dict[str, Any] = {}
         self.artifact_paths: dict[str, str] = {}
+        self.coverage_by_artifact: dict[str, str] = {}
         self.code = ""
         self._slots: dict[tuple[str, str], int] = {}
 
@@ -2403,21 +2404,48 @@ def _sandbox_tool_executor(
                     _emit_progress(services, {"kind": "agent_note", "text": output["figure_layout_warning"]})
                 if arguments.get("check_figure_layout") is True:
                     result = layout_repairs.observe(result)
+                capture.observe(result)
                 if (result.ok and ctx.state == TaskState.EXPERIMENTING and services.extras.get("lane_id")
                         and language == "python" and "results.csv" in result.artifact_paths.values()):
+                    result_ids = [ident for ident, path in result.artifact_paths.items() if path == "results.csv"]
+                    for ident in result_ids:
+                        capture.coverage_by_artifact.pop(ident, None)
                     keys = composite_merge_keys(str(arguments.get("code") or ""))
-                    if keys:
-                        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {"path": "results.csv", "limit": 20000})
+                    months = capture.metrics.get("n_months")
+                    # A byte size over the preview limit can also be a short
+                    # multibyte CSV. The streaming profile is exact in either case.
+                    large_table = any(ref.size > _WORKSPACE_READ_PAGE_CHARS for ref in result.artifacts
+                                      if ref.artifact_id in result_ids)
+                    needs_profile = bool(months and large_table)
+                    coverage = ""
+                    if keys or (months and not large_table):
+                        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {
+                            "path": "results.csv", "limit": _WORKSPACE_READ_PAGE_CHARS,
+                        })
                         if page.ok:
-                            issue = prediction_key_problem(str(page.output.get("text") or ""), keys,
-                                                           truncated=bool(page.output.get("truncated")))
+                            text = str(page.output.get("text") or "")
+                            truncated = bool(page.output.get("truncated"))
+                            issue = prediction_key_problem(text, keys, truncated=truncated) if keys else ""
                             if issue:
                                 result = replace(result, status="failed", error=issue)
+                            needs_profile = bool(months and truncated)
+                            if months and not truncated:
+                                coverage = monthly_coverage_note(text, months)
+                    if needs_profile and result.ok:
+                        profile = services.tools.invoke(ctx.run_id, ctx.step_id, "table_profile", {
+                            "path": "results.csv", "summary": "monthly_coverage",
+                        })
+                        summary = profile.output.get("coverage") if profile.ok else None
+                        coverage = (coverage_summary_note(summary, months) if summary else
+                                    "本次未能核实 results.csv 全表的月份覆盖。")
+                    if result.ok and coverage:
+                        result = replace(result, output={"monthly_coverage": coverage, **result.output})
+                        for ident in result_ids:
+                            capture.coverage_by_artifact[ident] = coverage
                 if result.ok:
                     notes = [item["detail"] for item in findings if item["id"] in {"unused_input_table", "observation_fallback"}]
                     if notes:
                         result = replace(result, output={"input_coverage": "\n".join(notes[:4]), **(result.output or {})})
-                capture.observe(result)
                 if criteria is not None and result.ok and (result.output or {}).get("exit_code", 0) == 0:
                     criteria.observe(str(arguments.get("code") or ""), capture.metrics, language)
                 if trial and result.ok:
@@ -3249,6 +3277,7 @@ def _review_artifact_note(report: Mapping[str, Any], capture: _SandboxCapture) -
         f"- {_artifact_key(capture.history[ident])[1]} ({ident})" if ident in capture.history else f"- {ident}"
         for ident in adopted
     ]
+    rows.extend(capture.coverage_by_artifact[ident] for ident in adopted if ident in capture.coverage_by_artifact)
     return "\n\n本版脚本登记采用的输出文件：\n" + "\n".join(rows or ["无"]) + (
         "\n核对本版结论时，以这份清单和本版复跑为据。工作区也含输入及早先运行的文件。"
         "修复时须重新产出仍支撑结论的结果表或图；替换或撤回应说明依据。"
@@ -3366,6 +3395,48 @@ def _rerun_check(
         # 不参与比对的耗时类差异：单列进复跑材料，审稿人看得到忽略了什么
         rerun["ignored"] = ignored
     return rerun
+
+
+def _failed_2d_binning(error: str) -> bool:
+    return "pd.cut(" in error and (
+        "ValueError: Input array must be 1 dimensional" in error
+        or "ValueError: Data must be 1-dimensional, got ndarray of shape" in error
+    )
+
+
+def _lane_retry_note(ctx: NodeContext) -> str:
+    if not ctx.previous_lane_error:
+        return ""
+    summary, _, trace = ctx.previous_lane_error.partition("stderr（尾部）：")
+    excerpt = summary[:900].strip()
+    if trace.strip():
+        excerpt += "\n" + trace.strip().splitlines()[-1][:450]
+    if _failed_2d_binning(ctx.previous_lane_error):
+        excerpt += ("\n从输入文件重新实现本题。先选定一张含必需指标的表，若需另一张表，先核验观测范围，"
+                    "按唯一观测键 merge(validate=...) 并注明同名指标来源。若缺键，从原始观测重算指标。"
+                    "不要按行号横拼或展平。用本题目标选择指标，实际运行后再报告。")
+    return "\n\n同一子问题上次执行的错误摘录，请在本轮核对：\n" + json.dumps(excerpt, ensure_ascii=False)
+
+
+def _lane_retry_source(ctx: NodeContext, services: NodeServices) -> str:
+    # Wrapping the final column selection in another Series cannot repair the join.
+    # Leave the failed source in the artifact ledger and rebuild from the input tables.
+    if _failed_2d_binning(ctx.previous_lane_error or ""):
+        return ""
+    ref = ctx.previous_lane_source
+    reader = services.extras.get("open_lane_repair_source")
+    if not ref or not reader or ref.size <= 0 or ref.size > 1024 * 1024:
+        return ""
+    try:
+        stream = reader(ref)
+        if stream is not None:
+            with stream:
+                data = stream.read(ref.size + 1)
+            if len(data) == ref.size and hashlib.sha256(data).hexdigest() == ref.sha256:
+                return data.decode("utf-8")
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def _lane_review_issues(ctx: NodeContext, services: NodeServices) -> str:
@@ -4272,11 +4343,13 @@ class ExperimentExecutionNode(LlmSkillNode):
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:experiment",
+                retry_source=_lane_retry_source(ctx, services) if language == "python" and brief_suffix is None else "",
+                retry_source_reviewed=ctx.previous_lane_source is not None and ctx.previous_lane_error is None,
                 expects_metrics=True,
                 adopt_only_final_outputs=True,
                 goal=experiment_scope + "实现并运行实验代码，产出真实指标与结果表",
                 system_prompt=system_prompt,
-                task_brief=brief + _lane_review_issues(ctx, services),
+                task_brief=brief + _lane_review_issues(ctx, services) + _lane_retry_note(ctx),
                 assertions=(
                     SandboxAssertion(
                         id="run_ok",
@@ -4392,6 +4465,7 @@ class ExperimentExecutionNode(LlmSkillNode):
             return NodeResult.failed(
                 f"experiment sandbox failed after {report['attempts']} wave(s), "
                 f"{report['usage']['runs']} run(s): {detail}",
+                repair_source=capture.history.get(report.get("final_code_artifact")) if language == "python" else None,
                 metrics={
                     "llm_attempts": llm_calls["count"],
                     "code_rounds": usage["runs"],
@@ -5419,7 +5493,7 @@ class ValidationNode(LlmSkillNode):
                 goal=_lane_brief(ctx, services) + "复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定",
                 repair_gaps=criteria.repair_gaps,
                 system_prompt=system_prompt,
-                task_brief=brief + _lane_review_issues(ctx, services),
+                task_brief=brief + _lane_review_issues(ctx, services) + _lane_retry_note(ctx),
                 assertions=(
                     SandboxAssertion(
                         id="run_ok",
@@ -6102,6 +6176,32 @@ def _paper_frozen_numbers(prior, materials):
     return build_frozen_numbers(prior, evidence=evidence)
 
 
+def _writer_evidence(evidence_text: str) -> str:
+    """Give the writer source-scoped excerpts; the verifier retains the full evidence."""
+    if len(evidence_text) <= 16000:
+        return evidence_text
+    evidence = json.loads(evidence_text)
+    sources = evidence.get("sources", [])
+    share = min(1800, 12000 // max(1, len(sources)))
+    excerpts = []
+    for row in sources:
+        text = row["text"]
+        excerpt = text[:share]
+        if len(excerpt) < len(text):
+            # Do not turn a partial CSV row or decimal literal into a citable fact.
+            excerpt = excerpt.rpartition("\n")[0]
+        excerpts.append({"id": row["id"], "role": row["role"], "text": excerpt,
+                         "excerpt_only": len(excerpt) < len(text)})
+    manifest = [{k: entry[k] for k in ("artifact_id", "name", "stage", "lane_id", "sha256",
+                                        "execution_status", "hash_verified", "included", "truncated", "reason")
+                 if k in entry}
+                for entry in evidence.get("manifest", [])]
+    return json.dumps({"status": evidence.get("status"), "manifest": manifest,
+                       "sources": excerpts, "issues": evidence.get("issues", []),
+                       "note": "长产物仅列完整行节选。正文依据已给出的实测指标与检验明细；"
+                               "未展示的记录不能当作缺测或用于外推。"}, ensure_ascii=False)
+
+
 def _settle_reference_chapters(
     items: Sequence[Mapping[str, Any]],
     references: Sequence[Mapping[str, Any]],
@@ -6582,13 +6682,14 @@ class PaperWritingNode(LlmSkillNode):
         if resume is not None:
             outline = resume["outline"]
         else:
-            outline, attempts, error = complete_validated(services, outline_template, variables)
+            outline_variables = {**variables, "accepted_artifacts": _writer_evidence(variables["accepted_artifacts"])}
+            outline, attempts, error = complete_validated(services, outline_template, outline_variables)
             attempts_total += attempts
             if outline is not None and (structural := self._outline_problems(outline)):
                 outline, error = None, structural
             if outline is None:
                 return self._run_single_call(
-                    ctx, services, variables, attempts_total, str(error), frozen, allowed, figures, references
+                    ctx, services, outline_variables, attempts_total, str(error), frozen, allowed, figures, references
                 )
 
         if callable((services.extras or {}).get("paper_paginator")) and resume is None:
@@ -7424,6 +7525,7 @@ class PaperWritingNode(LlmSkillNode):
         for key in _ALWAYS_MATERIAL_KEYS:
             if key not in keys:
                 keys.append(key)
+        variables = {**variables, "accepted_artifacts": _writer_evidence(variables.get("accepted_artifacts", "无"))}
         return "\n\n".join(
             f"### {_MATERIAL_LABELS[key]}\n{variables.get(key, '无')}" for key in keys
         )
@@ -7797,7 +7899,7 @@ class PaperWritingNode(LlmSkillNode):
             "validation_summary": materials["validation_summary"],
             "frozen_numbers": materials["frozen_numbers"],
             "previous_round": materials["previous_round"],
-            "accepted_artifacts": materials.get("accepted_artifacts", "无"),
+            "accepted_artifacts": _writer_evidence(materials.get("accepted_artifacts", "无")),
             "evidence_requests": json.dumps(list(requests), ensure_ascii=False),
         }
 

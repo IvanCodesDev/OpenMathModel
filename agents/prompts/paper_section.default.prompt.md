@@ -2,7 +2,7 @@
 id: paper_section.default
 stage: PAPER_WRITING
 variant: section
-version: 13
+version: 14
 input_schema: {"type": "object", "required": ["title", "notation", "chapter_heading", "chapter_brief", "target_chars", "materials", "previous_digests"], "properties": {"title": {"type": "string"}, "notation": {"type": "string"}, "chapter_heading": {"type": "string"}, "chapter_brief": {"type": "string"}, "target_chars": {"type": "string"}, "materials": {"type": "string"}, "previous_digests": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["content", "digest"], "properties": {"content": {"type": "string"}, "digest": {"type": "string"}, "evidence_gap": {"type": "string"}, "evidence_requests": {"type": "array", "items": {"type": "object", "required": ["kind", "detail"], "properties": {"kind": {"type": "string", "enum": ["experiment", "validation", "data", "reference", "unspecified"]}, "detail": {"type": "string"}}, "additionalProperties": false}}}}
 ---
@@ -33,7 +33,7 @@ output_schema: {"type": "object", "required": ["content", "digest"], "properties
   - 目标字数 {{target_chars}} 字（允许 ±30%）。按 `content` 的 Markdown 源文逐字符计数，小节标题、空格、换行、LaTeX 命令和图表都计入，`digest` 单独计算。围绕本章指令成段行文。超长时先删前章已给的推导、重复列出的指标和铺垫，过短时用本章材料补充关键推理；
   - 数学公式用 LaTeX，行内 `$...$`，独立公式 `$$...$$`。本章承担模型建立或求解时，将实际模型的目标函数与约束写清。假设章写明假设、适用边界和检验状态，结果章解释证据，评价章交代局限。各章按本章指令选用必要公式，前文已有的推导只需引用结论；
   - 符号只准使用上方符号约定中的记号；确需新符号时必须在正文中先行定义；
-  - 数据表用 Markdown 表格，表格前一行单独写表题「表 N 标题」（N 为全文连续编号），正文引用时写「表 N」且编号必须与表题一致；不要引用本章与前文都没有的表；
+  - 数据表用 Markdown 表格，表格前一行单独写表题「表 N 标题」（N 为全文连续编号），正文引用时写「表 N」且编号必须与表题一致。同一组观测只列表一次，后文引用其表号。完成本章结论和局限后结束正文并给出摘要，避免把已有的表换号重列；
   - 图件：只准插入材料「可用图件清单」里、且本章写作指令分配给本章的图；插图独立成段写 `![图 N 标题](文件名)`——`图 N` 的编号与文件名逐字照抄清单（不得改编号、不得换文件名或加路径），标题按清单说明拟一句（不超过 20 字）；正文解读时写「图 N」（编号必须与插图 alt 一致）。清单为「无」或本章未分配到图时，不得插入图片、不得写「如图 N 所示」之类的图引用——终稿会逐条核对，引用不存在的图或未插入的编号都会被记为审计发现；
   - 图注：每张插图的下一段是正式图注，以「图 N 标题。」起头，接着写清单「说明」列里给出的事实——该图展示了什么（横纵轴 / 系列）、样本量或种子数、不确定性定义（如「均值 ± 1 SD，5 个种子」；说明写「确定性结果」就照写）、数据来源文件；说明里没有的要素不得补造，宁缺毋编；图注之后再写正文解读；
   - 引用与参考文献：正文引用只准写材料「可引用文献表」里的编号 `[n]`（借鉴该条先例的方法或结论时紧跟句末，如「……采用整数规划建模[1]」），不得写 `\cite{}`、不得引用表外文献、不得自造编号；本章是「参考文献」章时，正文 = 按表逐行写 `[n] 条目`，编号与条目正文逐字照抄、不得增删改、不加评述，也不写小节标题；表为「无」或本章写作指令未要求引用时，不得使用任何引用标记，也不得编写参考文献列表——终稿会逐条核对编号与条目正文，虚构的一律记为审计发现；

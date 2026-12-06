@@ -160,7 +160,9 @@ def reviewer_tool_brief(
         "\n\n审稿策略："
         + (focus or EXPERIMENT_REVIEW_FOCUS)
         + "复跑核对结果已由系统给出，不要凭想象推断运行结果。需要看产物表或数据文件时"
-        "用 ws_read / ws_list，每次一个信封。长脚本按 offset 和 next_offset 续读，核实涉及的实现再判断。"
+        "用 ws_read / ws_list，每次一个信封。先核对任务卡已经展示的正文。"
+        "查阅省略部分时，ws_read 可省略 limit 使用默认页长，按回执的 next_offset 续读。"
+        "对图件用 ws_list 核对文件名，并用绘图脚本和来源表核对数据；视觉效果需看图才能确认。"
     )
     if math.isfinite(max_tool_rounds):
         strategy += f"本次审稿工具调用至多 {max_tool_rounds} 次。"

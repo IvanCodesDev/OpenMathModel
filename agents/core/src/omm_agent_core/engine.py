@@ -252,6 +252,8 @@ class TaskRunEngine:
                 "step_id": self._ids.new_id("step"), "state": target.value,
                 "attempt": snapshot.attempts_for(target) + 1,
                 **({"node_id": target.value.lower(), "lane_order": order} if order else {}),
+                **({"resume_lanes_from": active.step_id} if active and active.state is target
+                   and active.step_id == snapshot.retry_lane_step_id and active.lane_order == order else {}),
             }, events)
             step = snapshot.steps[-1]
         step_id, attempt = step.step_id, step.attempt
@@ -566,14 +568,20 @@ class TaskRunEngine:
             "assignment_version": plan.get("assignment_version", 1) + 1,
         }, [])
 
-    def retry(self, snapshot: TaskRunSnapshot) -> list[AgentEvent]:
+    def retry(self, snapshot: TaskRunSnapshot, *, resume_completed_lanes: bool = False) -> list[AgentEvent]:
         if snapshot.state is not TaskState.FAILED or snapshot.failure is None:
             raise ValueError("retry is only valid for a failed run")
         events: list[AgentEvent] = []
+        last = snapshot.steps[-1] if snapshot.steps else None
+        payload = {"target_state": snapshot.failure.state.value}
+        if (resume_completed_lanes and last and last.state is snapshot.failure.state
+                and last.status is StepStatus.FAILED and last.failed_lane_id and last.lanes
+                and not snapshot.inputs.get("device_baseline")):
+            payload["resume_lanes_from"] = last.step_id
         self._record(
             snapshot,
             EventType.RUN_RETRIED,
-            {"target_state": snapshot.failure.state.value},
+            payload,
             events,
         )
         return events
@@ -761,6 +769,7 @@ class TaskRunEngine:
                     self._record(snapshot, EventType.STEP_FAILED, {
                         "step_id": step.step_id, "lane_id": key, "error": failure.error,
                         "error_code": failure.error_code,
+                        **({"repair_source": result.repair_source.to_dict()} if result.repair_source else {}),
                     }, events)
                     return failure
                 record = {

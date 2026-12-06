@@ -102,6 +102,8 @@ class NodeContext:
     iteration_feedback: Mapping[str, Any] | None = None
     initial_check_criteria: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     criterion_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    previous_lane_error: str | None = None
+    previous_lane_source: ArtifactRef | None = None
 
     @staticmethod
     def for_step(
@@ -140,6 +142,7 @@ class NodeResult:
     #: D2.1 code of a FAILED result; the engine copies it into
     #: ``STEP_FAILED.payload.error_code`` only when set (same byte-identical rule).
     error_code: str | None = None
+    repair_source: ArtifactRef | None = None
 
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -164,9 +167,10 @@ class NodeResult:
         metrics: dict[str, Any] | None = None,
         *,
         error_code: str | None = None,
+        repair_source: ArtifactRef | None = None,
     ) -> "NodeResult":
         return NodeResult(
-            status=NodeResult.FAILED, error=error, metrics=metrics or {}, error_code=error_code
+            status=NodeResult.FAILED, error=error, metrics=metrics or {}, error_code=error_code, repair_source=repair_source
         )
 
     @staticmethod

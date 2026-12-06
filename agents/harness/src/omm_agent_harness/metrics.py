@@ -394,6 +394,7 @@ def _lane_sample(
 def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str, list[dict]]:
     orders = {}
     failures = {}
+    carried = {}
     activity: dict[str, list[_Ev]] = {}
     for event in events:
         key = event.payload.get("step_id")
@@ -403,6 +404,10 @@ def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str
             order = event.payload.get("lane_order")
             if isinstance(order, list) and order and all(isinstance(name, str) for name in order):
                 orders[key] = order
+                previous = event.payload.get("resume_lanes_from")
+                if isinstance(previous, str) and orders.get(previous) == order:
+                    activity[key] = [e for e in activity.get(previous, []) if e.type == EventType.LANE_SUCCEEDED.value]
+                    carried[key] = [e.payload["lane_id"] for e in activity[key]]
         elif event.type in (EventType.LANE_STARTED.value, EventType.LANE_SUCCEEDED.value):
             activity.setdefault(key, []).append(event)
         elif event.type == EventType.STEP_FAILED.value:
@@ -410,9 +415,10 @@ def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str
     result: dict[str, list[dict]] = {}
     for key, order in orders.items():
         step = steps[key]
-        result.setdefault(step.state, []).append(
-            _lane_sample(activity.get(key, []), step, order, failures.get(key))
-        )
+        sample = _lane_sample(activity.get(key, []), step, order, failures.get(key))
+        if key in carried:
+            sample["resumed_lane_ids"] = carried[key]
+        result.setdefault(step.state, []).append(sample)
     return result
 
 

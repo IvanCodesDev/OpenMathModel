@@ -2,7 +2,7 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 22
+version: 23
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -55,7 +55,7 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 4. 关键结果写入当前目录文件：至少一个 `results.csv`（结果表）；结果图 1-3 张保存到 `figures/` 目录（`os.makedirs("figures", exist_ok=True)`；matplotlib 可用时存 `.png`，否则用手写 SVG 字符串存 `.svg`）——这些图会作为论文的真实图件被引用，所以：文件名用能说明内容的英文短语（如 `figures/fit_vs_baseline.png`、`figures/convergence_curve.png`），每张图带标题与坐标轴标签（含单位），只画真实计算结果、不画示意图；同一文件名只写一次；样式按下方「出图规范」。
 5. 落盘顺序与图表隔离（硬性）：`results.csv` 的写入和 `OMM_METRICS_JSON` 的打印必须在任何图表代码之前完成；全部图表代码必须包在 try/except 中，画图失败只 `print` 一行警告后继续，绝不允许图表异常让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 6. 核心计算完成后必须原样打印一行核心指标（独占一行、不要拆行，数值为实际计算结果，须包含基线对比项）：
-   Python 将计算结果存入字典 `metrics`，用 `import json` 和 `print("OMM_METRICS_JSON:", json.dumps(metrics, ensure_ascii=False, allow_nan=False))` 输出一行 `OMM_METRICS_JSON: {"指标名": 数值, ...}`。
+   将实测结果存入 `metrics`。脚本使用 `import numpy as np` 时，用 `import json` 和 `print("OMM_METRICS_JSON:", json.dumps(metrics, ensure_ascii=False, allow_nan=False, default=np.generic.item))` 输出一行 `OMM_METRICS_JSON: {"指标名": 数值, ...}`。嵌套检查项的 NumPy 计数和布尔值也保留 JSON 类型。仅使用 Python 原生值时可省略 default 参数。
 7. 不要交互输入、不要联网、不要读取工作区以外的路径、不要使用多进程。
 8. 「硬件环境」标明 GPU 可用且「可用第三方库」列出了 torch 时，计算密集的核心计算优先放到 GPU 上执行；设备选择必须自适应：`device = "cuda" if torch.cuda.is_available() else "cpu"`，禁止硬编码 cuda——同一份代码在无 GPU 环境必须原样可跑。GPU 不可用时用 CPU 实现并控制计算规模。
 9. 实现必须遵守「模型假设」里的每一条，不得在代码里悄悄替换成别的假设（如把泊松需求改成常数）。标注「重点验证」或「待检验」的假设所对应的参数（分布参数、系数、阈值等）要集中定义成模块顶部的可调常量并加注释标明对应的假设编号，检验阶段将据此做扰动；假设与数据事实冲突时按数据处理，并在 approach_summary 里写明偏离了哪条假设及原因。

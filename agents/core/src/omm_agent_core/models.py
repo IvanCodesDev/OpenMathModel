@@ -162,6 +162,8 @@ class StepRun:
     lanes: dict[str, dict[str, Any]] = field(default_factory=dict)
     device_waits: dict[str, dict[str, str]] = field(default_factory=dict)
     device_lane_workspaces: dict[str, str] = field(default_factory=dict)
+    failed_lane_id: str | None = None
+    failed_lane_source: ArtifactRef | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -179,6 +181,8 @@ class StepRun:
             **({"device_waits": self.device_waits} if self.device_waits else {}),
             **({"device_lane_workspaces": self.device_lane_workspaces}
                if self.device_lane_workspaces else {}),
+            **({"failed_lane_id": self.failed_lane_id} if self.failed_lane_id else {}),
+            **({"failed_lane_source": self.failed_lane_source.to_dict()} if self.failed_lane_source else {}),
         }
 
     @staticmethod
@@ -198,6 +202,8 @@ class StepRun:
             lanes=dict(raw.get("lanes", {})),
             device_waits={key: dict(value) for key, value in raw.get("device_waits", {}).items()},
             device_lane_workspaces=dict(raw.get("device_lane_workspaces", {})),
+            failed_lane_id=raw.get("failed_lane_id"),
+            failed_lane_source=ArtifactRef.from_dict(raw["failed_lane_source"]) if raw.get("failed_lane_source") else None,
         )
 
 
@@ -254,6 +260,7 @@ class TaskRunSnapshot:
     #: RUN_RETRIED 置位：下一次 advance 必须重跑当前状态（即使其最近一次步骤已
     #: SUCCEEDED，如审批拒绝后重做）。由事件日志确定性推导，故不参与 to_dict 序列化。
     force_rerun: bool = False
+    retry_lane_step_id: str | None = field(default=None, kw_only=True)
     #: 已开启的修订轮数（ADR-0013）：0 = 从未返工。跑完之后每接受一次「按这条
     #: 要求继续修改」就 +1，是按轮追加预算与「第 N 轮」展示的记账依据。
     revision_round: int = 0

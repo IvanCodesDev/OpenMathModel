@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import quote
 
-from .models import ArtifactRef, StepRun, TaskRunSnapshot
+from .models import ArtifactRef, StepRun, StepStatus, TaskRunSnapshot
 from .nodes import NodeContext, NodeResult
 from .states import TaskState
 
@@ -44,6 +44,23 @@ def _dependency_result(out: dict[str, Any], state: TaskState) -> dict[str, Any]:
     if issues:
         material["review_issues"] = issues
     return material
+
+
+def _reviewed_lane_source(step: StepRun, key: str) -> ArtifactRef | None:
+    record = step.lanes.get(key) or {}
+    out = record.get("outputs") or {}
+    review = out.get("review") or {}
+    rerun = review.get("rerun") or {}
+    if (review.get("executed") is not True or review.get("verdict") != "accept"
+            or review.get("stalemate") or review.get("blockers")
+            or rerun.get("executed") is not True or rerun.get("consistent") is not True):
+        return None
+    report = out.get("sandbox_report") or {}
+    for raw in record.get("artifacts") or []:
+        if (raw.get("kind") == "code" and raw.get("producer_step") == step.step_id
+                and raw.get("artifact_id") == report.get("final_code_artifact") and report.get("status") == "passed"):
+            return ArtifactRef.from_dict(raw)
+    return None
 
 
 def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, Any]) -> NodeContext:
@@ -86,7 +103,21 @@ def lane_context(snapshot: TaskRunSnapshot, step: StepRun, question: dict[str, A
             stage: data["lane_outputs"].get(key, {}) if "lane_outputs" in data else data
             for stage, data in feedback["superseded"].items()
         }
-    return replace(ctx, prior_outputs=prior, iteration_feedback=feedback or None)
+    previous_error = None
+    previous_source = None
+    if len(snapshot.steps) >= 2 and snapshot.steps[-1].step_id == step.step_id:
+        previous = snapshot.steps[-2]
+        if (previous.state is step.state and previous.status is StepStatus.FAILED
+                and previous.attempt + 1 == step.attempt):
+            if previous.failed_lane_id == key:
+                previous_error = previous.error
+                previous_source = previous.failed_lane_source
+            elif step.state is TaskState.EXPERIMENTING and not dependencies and not feedback:
+                # A dependent lane has new upstream tables. Only offer independent,
+                # previously reviewed code as a starting point for a fresh execution.
+                previous_source = _reviewed_lane_source(previous, key)
+    return replace(ctx, prior_outputs=prior, iteration_feedback=feedback or None,
+                   previous_lane_error=previous_error, previous_lane_source=previous_source)
 
 
 def lane_tables(record: dict[str, Any], stage: TaskState) -> list[ArtifactRef]:

@@ -9,6 +9,7 @@ by construction.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from copy import deepcopy
 from typing import Any
 
 from .models import (
@@ -118,6 +119,16 @@ def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
         )
     # 新步骤开始意味着 retry 已被兑现；清掉重跑标志，重放才能收敛（否则每次
     # 重放 RUN_RETRIED 都会重新置位，导致该状态被无限重跑）。
+    previous = snapshot.steps[-1] if snapshot.steps else None
+    saved_lanes = {}
+    if origin := payload.get("resume_lanes_from"):
+        if (origin != snapshot.retry_lane_step_id or previous is None or origin != previous.step_id
+                or previous.state is not state or previous.status is not StepStatus.FAILED
+                or not previous.failed_lane_id or previous.lane_order != payload.get("lane_order")
+                or previous.attempt + 1 != payload["attempt"]):
+            raise ReduceError("lane checkpoints do not belong to the retried step")
+        saved_lanes = deepcopy(previous.lanes)
+    snapshot.retry_lane_step_id = None
     snapshot.force_rerun = False
     # 该状态重新执行时，其历史闸门决策随旧产出一并失效（新产出需要新决策）。
     snapshot.review_decisions.pop(state.value, None)
@@ -129,6 +140,7 @@ def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
             status=StepStatus.RUNNING,
             started_at=event.created_at,
             lane_order=list(payload.get("lane_order", [])),
+            lanes=saved_lanes,
         )
     )
 
@@ -199,6 +211,12 @@ def _on_step_failed(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     step.device_lane_workspaces.clear()
     step.ended_at = event.created_at
     step.error = payload.get("error")
+    if payload.get("lane_id") in step.lane_order:
+        step.failed_lane_id = payload["lane_id"]
+        if payload.get("repair_source"):
+            source = ArtifactRef.from_dict(payload["repair_source"])
+            if source.kind == "code" and source.producer_step == step.step_id:
+                step.failed_lane_source = source
 
 
 def _on_review_requested(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
@@ -245,6 +263,7 @@ def _discard_from(snapshot: TaskRunSnapshot, start: TaskState) -> None:
 
     历史不会因此丢失：``steps`` 逐趟保留，产出的版本化归档在 stage_outputs。
     """
+    snapshot.retry_lane_step_id = None
     for state in WORK_SEQUENCE[WORK_SEQUENCE.index(start) :]:
         snapshot.outputs.pop(state.value, None)
         snapshot.review_decisions.pop(state.value, None)
@@ -428,6 +447,7 @@ def _on_run_retried(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
     snapshot.failure = None
     snapshot.cancel_requested = False
     _discard_from(snapshot, target)
+    snapshot.retry_lane_step_id = event.payload.get("resume_lanes_from")
     # retry 语义是"重新执行该状态"：即使其最近一次步骤已 SUCCEEDED（审批拒绝重做），
     # 下一次 advance 也必须重跑而不是顺延到下一阶段。
     snapshot.force_rerun = True

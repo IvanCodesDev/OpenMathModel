@@ -7,10 +7,40 @@ import io
 import re
 from decimal import Decimal, InvalidOperation
 
+from omm_agent_core.csv_coverage import csv_coverage
+
 _OBSERVED = {"actual", "observed", "y_true", "实测值", "真值"}
 # Match value columns conservatively. A forecast_date or prediction_id can
 # itself identify a sample and must remain among the possible join keys.
 _PREDICTION = re.compile(r"(?:^|_)(?:prediction|predicted|forecast|pred)(?:_value)?$|预测值$", re.I)
+
+
+def monthly_coverage_note(text: str, months: object) -> str:
+    """Describe a complete small result table without treating input duration as output coverage."""
+    summary = csv_coverage(io.StringIO(text.lstrip("\ufeff"), newline=""))
+    return coverage_summary_note(summary, months)
+
+
+def coverage_summary_note(summary: dict, months: object) -> str:
+    if type(months) not in (int, float) or months <= 1 or (isinstance(months, float) and not months.is_integer()):
+        return ""
+    if not summary:
+        return ""
+    rows, columns = summary["rows"], summary["columns"]
+    periods = summary["distinct_months"]
+    if summary["truncated"]:
+        if periods is None or periods < months:
+            observed = f"，已见 {periods} 个不同年月" if periods is not None else ""
+            return f"results.csv 仅核对前 {rows} 条记录{observed}。全表对指标 n_months={int(months)} 的覆盖情况待核实。"
+        return ""
+    if periods is not None and periods < months:
+        return (f"指标 n_months={int(months)}，results.csv 中 {rows} 条数据记录仅含"
+                f" {periods} 个不同年月。请核对输入时段、实际输出的月份和缺测情况。")
+    if rows < months and columns < months:
+        return (f"指标 n_months={int(months)}，本次 results.csv 有 {rows} 条数据记录、{columns} 列。"
+                "请区分输入覆盖期与输出粒度。若报告逐月结果，请提供可按月份核对的明细；"
+                "若交付汇总值，请注明汇总时段。")
+    return ""
 
 
 def composite_merge_keys(code: str) -> list[tuple[str, ...]]:
