@@ -17,6 +17,7 @@ covered by .gitignore (``runs/``): run products never enter git.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -157,6 +158,24 @@ class TaskWorkspace:
         return bool(self._source_inputs) and (
             self.resolve(relative).relative_to(self.root) in self._source_inputs
         )
+
+    def worksheet_paths(self, relative: str) -> list[str]:
+        """Read the worksheet index registered alongside this original input."""
+        book = self.resolve(relative).relative_to(self.root)
+        if book not in self._source_inputs or not book.name.startswith("原表-"):
+            return []
+        manifest = self._source_inputs.get(book.with_name(".worksheet-views.json"))
+        if not manifest:
+            return []
+        try:
+            names = json.loads(manifest)
+        except ValueError:
+            return []
+        if not isinstance(names, dict):
+            return []
+        return [(book.parent / name).as_posix() for name in names
+                if Path(name).name == name and name.lower().endswith(".csv")
+                and book.parent / name in self._source_inputs]
 
     def restore_source_inputs(self) -> list[str]:
         changed = []

@@ -757,12 +757,13 @@ def run_process_tree(
             for capture, stream in ((stdout, proc.stdout), (stderr, proc.stderr))
         ]
         timed_out = stopped = False
+        cpu_limit = process_limits.cpu_seconds
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         try:
             for reader in readers:
                 reader.start()
             while True:
-                wait_s = _STOP_POLL_S if should_stop is not None else None
+                wait_s = _STOP_POLL_S if should_stop is not None or cpu_limit is not None else None
                 if deadline is not None:
                     remaining = max(deadline - time.monotonic(), 0.0)
                     wait_s = remaining if wait_s is None else min(wait_s, remaining)
@@ -776,6 +777,9 @@ def run_process_tree(
                     if should_stop is not None and _stop_requested(should_stop):
                         stopped = True
                         break
+                    # Native job termination can lag behind its accounting under load.
+                    if job and cpu_limit is not None and job.cpu_limit_reached(cpu_limit):
+                        break
         finally:
             # A script may exit successfully with a background writer still holding a pipe.
             if sys.platform != "win32":
@@ -788,13 +792,17 @@ def run_process_tree(
                 proc.kill()
                 proc.wait(timeout=_DRAIN_AFTER_KILL_S)
         resources = job.finish() if job else None
+    returncode = proc.returncode
+    if resources and cpu_limit is not None and resources["user_cpu_seconds"] >= cpu_limit:
+        resources["cpu_limit_reached"] = True
+        returncode = returncode or 1
     # Closing the job ends remaining Windows descendants before snapshotting files.
     deadline = time.monotonic() + _DRAIN_AFTER_KILL_S
     for reader in readers:
         reader.join(max(0.0, deadline - time.monotonic()))
     return CompletedRun(
-        returncode=None if timed_out or stopped else proc.returncode,
-        stdout=stdout.text(), stderr=stderr.text(failed=proc.returncode != 0), timed_out=timed_out,
+        returncode=None if timed_out or stopped else returncode,
+        stdout=stdout.text(), stderr=stderr.text(failed=returncode != 0), timed_out=timed_out,
         stopped=stopped, resources=resources,
     )
 
@@ -923,6 +931,45 @@ def _pandas_error_hint(stderr: str, source_line: str = "") -> str:
             "若重名列是独立指标，则在连接前按来源命名。在报错行之后追加处理或只改 validate 都无法修复。"
         )
     return ""
+
+
+def _frame_length_hint(stderr: str, code: str, line: int) -> str:
+    if not stderr.rstrip().endswith("ValueError: All arrays must be of the same length"):
+        return ""
+    trace = stderr.rsplit("Traceback (most recent call last):", 1)[-1].replace("\\", "/")
+    if '/pandas/core/internals/construction.py"' not in trace:
+        return ""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return ""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.lineno <= line <= node.end_lineno
+                and getattr(node.func, "attr", getattr(node.func, "id", "")) == "DataFrame"):
+            continue
+        data = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "data"), None)
+        if isinstance(data, ast.Dict):
+            labels = [key.value[:60] for key in data.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+            if labels:
+                return ("\n结果表构造时列长不同。先核对这些列的长度及样本键：" + "、".join(labels[:10])
+                        + "。若预测只覆盖部分样本，在生成每条预测时同时保存其样本键，"
+                          "再按键连接观测与基线。直接按最短列截取可能导致样本错位。")
+    return ""
+
+
+def _json_scalar_hint(stderr: str) -> str:
+    trace = stderr.rstrip().rsplit("Traceback (most recent call last):", 1)[-1].replace("\\", "/")
+    match = re.fullmatch(
+        r"TypeError: Object of type (bool_?|u?int(?:8|16|32|64)|float(?:16|32|64)) is not JSON serializable",
+        trace.rsplit("\n", 1)[-1],
+    )
+    if not match or '/json/encoder.py"' not in trace:
+        return ""
+    kind = match[1]
+    native = "bool" if kind.startswith("bool") else "float" if kind.startswith("float") else "int"
+    return (f"\nJSON 编码器收到类型 {kind}。若为 NumPy 标量，在创建该字段时用 {native}(value)，"
+            "或在已经 import numpy as np 的脚本中给 json.dumps 增加 default=np.generic.item。"
+            "后者也处理嵌套值，保留 allow_nan=False。")
 
 
 def _sklearn_metric_hint(stderr: str, code: str, line: int) -> str:
@@ -1324,11 +1371,25 @@ class SubprocessRunner:
                 frames = re.findall(pattern, completed.stderr, re.MULTILINE)
                 lines = code.splitlines()
                 source_line = ""
+                scalar_hint = _json_scalar_hint(completed.stderr)
                 if frames and 0 < (line := int(frames[-1])) <= len(lines):
                     source_line = lines[line - 1]
                     error += f"\n提交脚本第 {line} 行：{source_line.strip()[:240]}"
                     error += _sklearn_metric_hint(completed.stderr, code, line)
+                    error += _frame_length_hint(completed.stderr, code, line)
+                    if completed.stderr.rstrip().endswith((
+                        "TypeError: NDFrame.fillna() got an unexpected keyword argument 'method'",
+                        "TypeError: Series.fillna() got an unexpected keyword argument 'method'",
+                        "TypeError: DataFrame.fillna() got an unexpected keyword argument 'method'",
+                    )) and (fixed := _fillna_repair_line(source_line)):
+                        output["fillna_line_edit"] = {"line": line, "before": source_line.strip(), "after": fixed}
+                    if scalar_hint:
+                        output["metrics_json_error_line"] = line
+                    elif re.fullmatch(r"NameError: name 'json' is not defined(?:\. Did you forget to import 'json'\?)?",
+                                      completed.stderr.rstrip().rsplit("\n", 1)[-1]):
+                        output["metrics_json_missing_import_line"] = line
                 error += _pandas_error_hint(completed.stderr, source_line)
+                error += scalar_hint
                 error += _missing_input_hint(completed.stderr, scan_root, after)
             return ToolResult(
                 status="failed",

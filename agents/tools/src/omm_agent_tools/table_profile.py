@@ -20,6 +20,7 @@ import math
 from typing import Any
 
 from omm_agent_core import ToolResult
+from omm_agent_core.csv_coverage import csv_coverage
 
 from .registry import ToolCallContext, ToolSpec
 from .workspace import TaskWorkspace, WorkspaceViolation
@@ -132,6 +133,10 @@ def table_profile_spec(workspace: TaskWorkspace) -> ToolSpec:
     def handler(arguments: dict[str, Any], _ctx: ToolCallContext) -> ToolResult:
         path = str(arguments.get("path") or "")
         try:
+            if arguments.get("summary") == "monthly_coverage":
+                with workspace.resolve(path).open(encoding="utf-8-sig", newline="") as stream:
+                    summary = csv_coverage(stream, max_rows=PROFILE_MAX_ROWS)
+                return ToolResult(status="succeeded", output={"path": path, "coverage": summary})
             text = workspace.read_text(path)
         except WorkspaceViolation as exc:
             return ToolResult(status="failed", error=str(exc))
@@ -150,6 +155,7 @@ def table_profile_spec(workspace: TaskWorkspace) -> ToolSpec:
         description=(
             "对工作区内的 CSV 文件做确定性画像：行数、各列类型/缺失数/数值统计"
             f"（min/max/mean）与首行样例；至多统计 {PROFILE_MAX_ROWS} 行（超限如实标注）。"
+            "summary=monthly_coverage 时仅统计逗号分隔结果表的记录、列数及不同年月。"
             "画像数字由代码统计产出，判读时不得改写。"
         ),
         handler=handler,

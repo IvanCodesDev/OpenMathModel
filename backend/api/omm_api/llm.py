@@ -1141,6 +1141,23 @@ def complete_with_fallback(
     raise last_error if last_error else AssertionError("unreachable")
 
 
+def _consecutive_read_end(text: str) -> int | None:
+    """The single-call adapter dispatches only the first of consecutive envelopes."""
+    if text.count('"ws_read"') < 2:
+        return None
+    decoder = json.JSONDecoder()
+    start = len(text) - len(text.lstrip())
+    for _ in range(2):
+        try:
+            call, end = decoder.raw_decode(text, start)
+        except ValueError:
+            return None
+        if not isinstance(call, dict) or call.get("tool") != "ws_read":
+            return None
+        start = end + len(text[end:]) - len(text[end:].lstrip())
+    return end
+
+
 def _request_before_simulated_receipt(text: str) -> str | None:
     """Recognize a complete text-protocol request followed by a fabricated observation."""
     for marker in re.finditer(r"(?m)^\[工具执行结果\]\r?\n", text):
@@ -1242,6 +1259,7 @@ def stream_complete_with_fallback(
         emitted = False
         text_parts: list[str] = []
         receipt_tail = ""
+        read_prefix = ""
         comment_tail = ""
         response_opening = ""
         unchecked_chars = 0
@@ -1277,6 +1295,17 @@ def stream_complete_with_fallback(
                     if delta:
                         emitted = True
                         if text_tool_protocol:
+                            # Only inspect a bounded opening of a read sequence. A model
+                            # can speculate pages indefinitely before seeing the first result.
+                            if len(read_prefix) < 4096:
+                                previous_size = len(read_prefix)
+                                read_prefix += delta[:4096 - previous_size]
+                                if "}" in delta and (end := _consecutive_read_end(read_prefix)) is not None:
+                                    final_delta = delta[:end - previous_size]
+                                    text_parts.append(final_delta)
+                                    if on_delta is not None and final_delta:
+                                        on_delta("text", final_delta)
+                                    break
                             recent = receipt_tail + delta
                             receipt_tail = recent[-len("[工具执行结果]\r\n"):]
                             if "[工具执行结果]\n" in recent or "[工具执行结果]\r\n" in recent:

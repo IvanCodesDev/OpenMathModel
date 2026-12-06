@@ -101,6 +101,9 @@ class WindowsJob:
         _check(_query(self.handle, info_class, ctypes.byref(buffer), ctypes.sizeof(buffer), None))
         return buffer
 
+    def cpu_limit_reached(self, seconds: int) -> bool:
+        return self._read(1, _Accounting()).user_time >= seconds * 10_000_000
+
     def finish(self) -> dict[str, Any]:
         accounting = self._read(1, _Accounting())
         if accounting.active:

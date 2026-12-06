@@ -161,20 +161,22 @@ def _ws_read(
     def handler(arguments: dict[str, Any], _ctx: ToolCallContext) -> ToolResult:
         path = str(arguments.get("path") or "")
         table = path.lower().endswith((".csv", ".tsv", ".jsonl", ".ndjson"))
+        workbook = path.lower().endswith((".xlsx", ".xlsm"))
         try:
             offset = _non_negative_int(arguments, "offset", 0) or 0
             default_page = default_chars
-            if default_page is None and table:
+            if default_page is None and (table or workbook):
                 default_page = WS_READ_DEFAULT_CHARS
             limit = _non_negative_int(arguments, "limit", default_page)
         except ValueError as exc:
             return ToolResult(status="failed", error=str(exc))
         try:
-            text = workspace.read_text(path)
+            sheets = workspace.worksheet_paths(path) if workbook else []
+            text = "\n".join(sheets) if sheets else workspace.read_text(path)
         except WorkspaceViolation as exc:
             return ToolResult(status="failed", error=str(exc))
         except FileNotFoundError:
-            return ToolResult(status="failed", error=f"文件不存在：{path}")
+            return ToolResult(status="failed", error=f"文件不存在：{path}。请用 ws_list 核对工作区相对路径。")
         except UnicodeDecodeError:
             return ToolResult(
                 status="failed",
@@ -188,7 +190,7 @@ def _ws_read(
         size = None if limit is None else max(limit, 1)
         if max_chars is not None:
             size = max_chars if size is None else min(size, max_chars)
-        elif table and size is not None:
+        elif (table or workbook) and size is not None:
             size = min(size, WS_READ_MAX_CHARS)
         chunk = text[offset:] if size is None else text[offset : offset + size]
         end = offset + len(chunk)
@@ -197,7 +199,10 @@ def _ws_read(
             "path": path, "offset": offset, "total_chars": len(text),
             "truncated": truncated, "next_offset": end if truncated else None,
         }
-        if table:
+        if sheets:
+            output.update(content_kind="worksheet_index", worksheet_count=len(sheets),
+                          usage="这是原工作簿的工作表目录。使用 ws_read 读取下列 CSV 路径以核对表头和数据行。")
+        elif table:
             output.update(
                 table_preview=True, usage="计算整张表时直接在脚本中读取此路径。仅需定点核对时再取其他片段。",
             )

@@ -45,6 +45,7 @@ harness 不 import skills（prompt 文本由调用方给）、不 import tools�
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import posixpath
@@ -180,6 +181,9 @@ class SandboxTask:
     adopt_only_final_outputs: bool = False
     #: Tell the model immediately when a successful diagnostic has produced no stage metrics.
     expects_metrics: bool = False
+    # A verified previous attempt can be edited, but is never evidence of a current run.
+    retry_source: str = ""
+    retry_source_reviewed: bool = False
 
     def __post_init__(self) -> None:
         if self.run_tool not in RUN_TOOL_NAMES:
@@ -376,6 +380,72 @@ def _hiding(read_text: Callable[[str], str], gone: frozenset[str]) -> Callable[[
     return read
 
 
+_METRICS_PRINT = re.compile(
+    r"""[ \t]*print\(\s*(["'])OMM_METRICS_JSON:\1\s*,\s*json\.dumps\(\s*metrics\s*,\s*"""
+    r"""ensure_ascii\s*=\s*False\s*,\s*allow_nan\s*=\s*False"""
+    r"""(?:\s*,\s*default\s*=\s*np\.generic\.item)?\s*\)\s*\)[ \t]*[\r\n]*"""
+)
+_DICT_PRINT = re.compile(r"""([ \t]*)print\(\s*(["'])OMM_METRICS_JSON:\2\s*,\s*metrics\s*\)[ \t]*(\r?\n)?""")
+
+
+def _native_json_source(source: str, outcome: ToolResult) -> str | None:
+    """Repair supported metric emitters, never interpret stdout as Python code."""
+    output = outcome.output or {}
+    lines = source.splitlines(keepends=True)
+    if "_omm_metrics_dumps" in source:
+        return None
+    pattern = _DICT_PRINT if outcome.ok else _METRICS_PRINT
+    line = output.get("metrics_json_error_line", output.get("metrics_json_missing_import_line"))
+    if outcome.ok:
+        stdout = str(output.get("stdout") or "")
+        if not any(m[1].startswith("{'") for m in _METRICS_LINE.finditer(stdout)) or _extract_metrics(stdout):
+            return None
+    elif type(line) is not int or not 1 <= line <= len(lines) or not pattern.fullmatch(lines[line - 1]):
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    imports = (alias for node in tree.body if isinstance(node, ast.Import) for alias in node.names)
+    if not any(alias.name == "numpy" and alias.asname == "np" for alias in imports):
+        return None
+    emitters = {node.lineno for node in ast.walk(tree)
+                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                and node.lineno == node.end_lineno}
+    if not outcome.ok and line not in emitters:
+        return None
+    for number in emitters:
+        emitter = lines[number - 1]
+        if not pattern.fullmatch(emitter):
+            continue
+        indent = emitter[:len(emitter) - len(emitter.lstrip())]
+        ending = emitter[len(emitter.rstrip("\r\n")):]
+        newline = ending or "\n"
+        lines[number - 1] = (
+            f"{indent}from json import dumps as _omm_metrics_dumps{newline}"
+            f'{indent}print("OMM_METRICS_JSON:", _omm_metrics_dumps(metrics, ensure_ascii=False, '
+            f'allow_nan=False, default=np.generic.item)){ending}'
+        )
+    repaired = "".join(lines)
+    return repaired if repaired != source else None
+
+
+def _apply_fillna_edit(source: str, result: ToolResult) -> str | None:
+    edit = (result.output or {}).get("fillna_line_edit")
+    if result.ok or not isinstance(edit, dict):
+        return None
+    lines = source.splitlines(keepends=True)
+    number, before, after = edit.get("line"), edit.get("before"), edit.get("after")
+    if (type(number) is not int or not 1 <= number <= len(lines) or not isinstance(before, str)
+            or not isinstance(after, str) or not after or len(after.splitlines()) != 1):
+        return None
+    line = lines[number - 1]
+    if not before or line.strip() != before or before == after:
+        return None
+    lines[number - 1] = line.replace(before, after, 1)
+    return "".join(lines)
+
+
 class _RunTracker:
     """沙箱运行（python_run / code_run）的预算、语言路由与证据跟踪：包装注入的工具执行器。
 
@@ -401,11 +471,18 @@ class _RunTracker:
         run_tool: str = PYTHON_TOOL_NAME,
         observation_chars: int | float = 4000,
         expects_metrics: bool = False,
+        retry_source: str = "",
+        retry_source_reviewed: bool = False,
+        cancelled: Callable[[], bool] | None = None,
     ) -> None:
         self._inner = inner
         self._max = max_runs
         self._observation_chars = observation_chars
         self._expects_metrics = expects_metrics
+        self._retry_source = retry_source
+        self._retry_source_reviewed = retry_source_reviewed
+        self._cancelled = cancelled
+        self._repaired_sources: set[str] = set()
         self._normalize = normalize_language or _default_normalize_language
         self.language = self._normalize(language) or DEFAULT_LANGUAGE
         self.run_tool = run_tool
@@ -468,15 +545,15 @@ class _RunTracker:
     def _expand_replacement(self, call: ToolCall) -> ToolCall | ToolResult:
         """Resolve before dispatch so checks, history and replay see the same source."""
         patch = call.arguments["replace"]
-        if (self.language != "python" or self.last_result is None
-                or self.last_result.ok or not self.last_code):
+        source = self._retry_source if self.last_result is None else self.last_code
+        if self.language != "python" or not source or (self.last_result is not None and self.last_result.ok):
             return ToolResult(status="failed", error="当前没有失败的 Python 源码可供替换。")
         if ("code" in call.arguments or not isinstance(patch, Mapping)
                 or set(patch) != {"base_sha256", "old", "new"}):
             return ToolResult(
                 status="failed", error="请在 replace 对象里提供 base_sha256、old、new 并省略 code。"
             )
-        digest = hashlib.sha256(self.last_code.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         if patch["base_sha256"] != digest:
             return ToolResult(
                 status="failed", error=f"源码版本不匹配。当前 base_sha256 为 {digest}。"
@@ -486,14 +563,14 @@ class _RunTracker:
             return ToolResult(
                 status="failed", error="old 必须是非空源码片段。new 必须是与原文不同的字符串。"
             )
-        start = self.last_code.find(old)
-        if start < 0 or self.last_code.find(old, start + 1) >= 0:
+        start = source.find(old)
+        if start < 0 or source.find(old, start + 1) >= 0:
             return ToolResult(
                 status="failed", error="old 必须逐字匹配失败源码中唯一的一处。请附上相邻代码。"
             )
         args = dict(call.arguments)
         del args["replace"]
-        args["code"] = self.last_code.replace(old, new, 1)
+        args["code"] = source.replace(old, new, 1)
         return replace(call, arguments=args)
 
     def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolResult]:
@@ -525,18 +602,52 @@ class _RunTracker:
                     )
                 )
                 continue
-            if "replace" in routed.arguments:
+            if "rerun_sha256" in routed.arguments:
+                allowed = {"rerun_sha256", "language"}
+                if (not self._retry_source_reviewed or not self._retry_source or self.last_result is not None
+                        or set(routed.arguments) - allowed or self.language != "python"
+                        or routed.arguments["rerun_sha256"] != hashlib.sha256(self._retry_source.encode()).hexdigest()):
+                    results.append(ToolResult(status="failed", error="只能凭任务卡上的摘要首次复跑已复核的脚本。"))
+                    continue
+                args = dict(routed.arguments)
+                del args["rerun_sha256"]
+                routed = replace(routed, arguments={**args, "code": self._retry_source})
+            elif "replace" in routed.arguments:
                 routed = self._expand_replacement(routed)
                 if isinstance(routed, ToolResult):
                     results.append(routed)
                     continue
-            self.runs += 1
-            self.wave_runs += 1
-            outcome = self._execute(routed)
-            self._positions.append(len(self._timeline) - 1)
-            self.history.append(_RunRecord(call=routed, result=outcome))
+            outcome = self._record_run(routed)
+            if (self.language == "python" and self._expects_metrics
+                    and self.runs < self._max and not (self._cancelled and self._cancelled())):
+                source_digest = hashlib.sha256(self.last_code.encode()).hexdigest()
+                repaired = _apply_fillna_edit(self.last_code, outcome)
+                if repaired is not None:
+                    suffix = ":fillna"
+                    note = "已按原方向和参数更新 pandas 填充调用，并重新执行完整脚本。"
+                else:
+                    repaired = _native_json_source(self.last_code, outcome)
+                    suffix = ":metrics-json"
+                    note = "已将脚本中的指标输出改为支持 NumPy 标量的严格 JSON，并重新执行完整脚本。"
+                if repaired is not None and source_digest not in self._repaired_sources:
+                    self._repaired_sources.add(source_digest)
+                    # Re-enter the normal executor so preflight, billing, artifacts and
+                    # final review see the complete changed source and the actual result.
+                    outcome = self._record_run(replace(routed, id=routed.id + suffix,
+                                                       arguments={**routed.arguments, "code": repaired}))
+                    observed = self._observed(outcome)
+                    results.append(replace(observed, output={"source_repair": note, **(observed.output or {})}))
+                    continue
             results.append(self._observed(outcome))
         return self._turn_hinted(results)
+
+    def _record_run(self, call: ToolCall) -> ToolResult:
+        self.runs += 1
+        self.wave_runs += 1
+        result = self._execute(call)
+        self._positions.append(len(self._timeline) - 1)
+        self.history.append(_RunRecord(call=call, result=result))
+        return result
 
     def _turn_hinted(self, results: list[ToolResult]) -> list[ToolResult]:
         """本波还没运行过、只剩不多的回合：这一回合最后一条观察前面加回合提醒（原始结果照存）。
@@ -647,7 +758,8 @@ class _RunTracker:
                         '将实测结果存入 metrics 字典，用 import json 和 '
                         'print("OMM_METRICS_JSON:", json.dumps(metrics, '
                         'ensure_ascii=False, allow_nan=False)) '
-                        '输出。直接拼接列表会产生带单引号的 Python 文本。'
+                        '输出。若已 import numpy as np，给 json.dumps 加上 default=np.generic.item，'
+                        '以保留 NumPy 整数和布尔标量的 JSON 类型。'
                     )
             return replace(outcome, output={**observation, **output})
         repair_note = ""
@@ -946,10 +1058,27 @@ def run_sandbox_task(
         run_tool=task.run_tool,
         observation_chars=task.max_observation_chars,
         expects_metrics=task.expects_metrics,
+        retry_source=task.retry_source,
+        retry_source_reviewed=task.retry_source_reviewed,
+        cancelled=cancelled,
     )
     total_usage = {"tokens": 0, "duration_ms": 0}
     assertion_results: list[dict[str, Any]] = []
     feedback: str | None = None
+    if task.retry_source:
+        digest = hashlib.sha256(task.retry_source.encode("utf-8")).hexdigest()
+        excerpt = task.retry_source
+        if len(excerpt) > 5000:
+            excerpt = excerpt[:800] + "\n…中段省略…\n" + excerpt[-4000:]
+        status = "上一尝试的失败源码可用。"
+        if task.retry_source_reviewed:
+            status = (f"该子问题上次已通过独立审查和复跑。本轮可先调用 {task.run_tool}，"
+                      f'参数 {{"rerun_sha256":"{digest}"}}，用本轮数据重新执行该脚本。')
+        feedback = (
+            status + f"调用 {task.run_tool} 时也可用 replace 提交局部修复，"
+            f'参数为 {{"replace":{{"base_sha256":"{digest}","old":"唯一原文","new":"修正后的源码"}}}}。'
+            "修订后将从本轮输入执行完整脚本。上次源码摘录：\n" + json.dumps(excerpt, ensure_ascii=False)
+        )
     waves = 0
     final_answer: dict[str, Any] | None = None
 
@@ -1043,6 +1172,7 @@ def run_sandbox_task(
     passed = False
     adopted: int | None = None  # 收尾通过时采用的模型运行（history 下标）
     prior_gaps: list[frozenset[str]] = []
+    previous_failed_measurement = None
     requested_missing_run = False
     while waves < task.max_waves:
         waves += 1
@@ -1106,7 +1236,26 @@ def run_sandbox_task(
             if requested_missing_run:
                 break  # A second narrative with no execution cannot yield measured results.
             requested_missing_run = True
-        if task.repair_gaps is not None and outcome.ok and tracker.wave_runs:
+        # A turn-limited wave may run its script and then spend all remaining turns
+        # paging through input. Resubmitting identical work cannot resolve its assertions.
+        measured = tracker.last_result
+        measured_wave = False
+        if task.expects_metrics and tracker.wave_runs and measured is not None and measured.ok:
+            stdout = str((measured.output or {}).get("stdout") or "")
+            if _extract_metrics(stdout):
+                measured_wave = True
+                measurement = (
+                    hashlib.sha256(tracker.last_code.encode()).digest(),
+                    hashlib.sha256(stdout.encode()).digest(),
+                    sorted((_basename(ref.uri), ref.sha256) for ref in measured.artifacts),
+                    [(item["id"], item["detail"]) for item in assertion_results if not item["passed"]],
+                )
+                if measurement == previous_failed_measurement:
+                    break
+                previous_failed_measurement = measurement
+        if task.repair_gaps is not None and tracker.wave_runs and (
+            outcome.ok or (outcome.exit_reason == _TURNS_EXHAUSTED and measured_wave)
+        ):
             gaps = task.repair_gaps(evidence())
             if gaps:
                 unresolved = gaps | {f"assert:{a['id']}" for a in assertion_results if not a["passed"]}
