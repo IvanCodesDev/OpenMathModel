@@ -1,0 +1,370 @@
+{
+  "scope": "Single local development case, resumed from the frozen 512-call run. The two fresh 1536-call submissions are reported separately.",
+  "comparison": {
+    "revision": "74d84f393a0557d41ae45a01625d15e0d61df983",
+    "protocol": {
+      "judge": {
+        "max_tokens": 4000,
+        "model": "qwen2.5-7b-instruct-q4_k_m",
+        "provider": "http://127.0.0.1:18481/v1",
+        "rubric_git_blob": "6450bd75c8c401d9bacef4da7f13e9bf67c8130f",
+        "score_grammar_sha256": "f565d1a79aad6a0b2efc8c5ce3fcbaca47f72478da3e05171dd89e1991ab0221",
+        "temperature": 0.7,
+        "top_p": 0.9
+      },
+      "resolved_model": "qwen2.5-7b-instruct-q4_k_m"
+    },
+    "expected": 1,
+    "paired": 1,
+    "missing_candidate": [],
+    "missing_baseline": [],
+    "dimensions": {
+      "analysis_evaluation": {
+        "candidate": 6,
+        "baseline": 8,
+        "difference": -2
+      },
+      "modeling_rigorousness_evaluation": {
+        "candidate": 5,
+        "baseline": 7,
+        "difference": -2
+      },
+      "practicality_and_scientificity_evaluation": {
+        "candidate": 6,
+        "baseline": 9,
+        "difference": -3
+      },
+      "result_and_bias_analysis_evaluation": {
+        "candidate": 8,
+        "baseline": 9,
+        "difference": -1
+      }
+    },
+    "includes_scripted_solution": false,
+    "cases": [
+      {
+        "case": "2024_C",
+        "candidate": {
+          "solution_sha256": "7208720ae5937c0a6fb1aa2b8070c8760206ca6dd165fb19f86974ff5a77c7ce",
+          "origin": "openmathmodel",
+          "source_sha256": "f602ea0aefa012ee6c52b4b576c4611d8bf6f6fa3599721390b5c211a3bb124c",
+          "run_id": "run_34371568bf0f4e00be609260fa144c03",
+          "solver_models": [
+            "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M"
+          ],
+          "max_model_calls": 1536,
+          "model_calls": 899,
+          "model_responses": null,
+          "scores": {
+            "analysis_evaluation": 6,
+            "modeling_rigorousness_evaluation": 5,
+            "practicality_and_scientificity_evaluation": 6,
+            "result_and_bias_analysis_evaluation": 8
+          }
+        },
+        "baseline": {
+          "solution_sha256": "1687fe61e78b13209b1f7470758700686fb2a01468c32a4c112cf0cd854d84ad",
+          "origin": "upstream_example",
+          "source_sha256": "1d901faaead427732eb61e0740e88faa6b4c3eb1ffef60b843b72a74f30754c5",
+          "run_id": null,
+          "solver_models": [],
+          "max_model_calls": null,
+          "model_calls": null,
+          "model_responses": null,
+          "scores": {
+            "analysis_evaluation": 8,
+            "modeling_rigorousness_evaluation": 7,
+            "practicality_and_scientificity_evaluation": 9,
+            "result_and_bias_analysis_evaluation": 9
+          }
+        }
+      }
+    ]
+  },
+  "four_dimension_mean": {
+    "candidate": 6.25,
+    "baseline": 8.25
+  },
+  "continuation": {
+    "prior_calls": 512,
+    "additional_calls": 387,
+    "cumulative_calls": 899,
+    "cumulative_limit": 1536,
+    "parent_progress_sha256": "9a25e76f9e96fa8e4a61078805026d45f558a7d889620d209b32d8013df30610",
+    "baseline_judgment_sha256": "a87cb37b7f43425e671f316c4a9f02a009bee666f2a9d7ed81626a8d50a9a39f",
+    "candidate_judgment_sha256": "bf9fb950818a94781dfacff220911f278452d11c8d4fa47e9abd8d86505a635b",
+    "paper_sha256": "c27502dd8c672eedeb6429b24cb7a9cc2984bd30d553bfecba3c3d18f2ba9144",
+    "stages": {
+      "DATA_PREPARATION": {
+        "version": 1,
+        "sha256": "b3872dfa25695f0366c4864947e96ee481628ee4275decef364fb6913ac8b6c3"
+      },
+      "EXPERIMENTING": {
+        "version": 1,
+        "sha256": "7f1a234bc87f0abf5b8c040921b83ecf6e4b03561f6791566c5ceaa0989a5fd7"
+      },
+      "MODEL_PLANNING": {
+        "version": 1,
+        "sha256": "5fd1230c0bfe0304d7f6ec00ad5ff5c0e36379d9cac25e6ec876e1347d18cd85"
+      },
+      "PAPER_WRITING": {
+        "version": 2,
+        "sha256": "8d5c8743e71e2d9838c33505794bba022ede72b5669e2674761015781c30278f"
+      },
+      "PROBLEM_ANALYSIS": {
+        "version": 1,
+        "sha256": "f5e5c7ce8f9b383174e88d7c675e9ee92aac49b09639e3bae455848610b3082b"
+      },
+      "VALIDATING": {
+        "version": 2,
+        "sha256": "8799b9d4318c42e738cdfab321bb67d58849838f6e88e3b42340c4e2a2b071d1"
+      }
+    },
+    "source_code": [
+      {
+        "lane": "q1",
+        "artifact": "art_bf666fc4100a40bcb7c03b29b522eb2b",
+        "sha256": "e6f0203ef34c79c6e87b0e60711a27f0bb934677580ec0f100c2593b57d6b41f"
+      },
+      {
+        "lane": "q2",
+        "artifact": "art_4b3d82d669a345818dd550a16128cff8",
+        "sha256": "9acd76f79ec2e2b3c126ad5b206bec379bcc15edb03e9549e0002fdc420e8ad0"
+      },
+      {
+        "lane": "q3",
+        "artifact": "art_4ef61902cc564a0f9ab24f5da530fc33",
+        "sha256": "49be9e4d39bd79203ccfedf8b07b44e82ca44d58d5c9c1ddee13badd43582d6d"
+      },
+      {
+        "lane": "q4",
+        "artifact": "art_2f365d4f0e844a789020b005916d3d8a",
+        "sha256": "be8510089cf38b270a34a42c66a627391866bf75980c16dafde27735836d57e7"
+      },
+      {
+        "lane": "q5",
+        "artifact": "art_bace490f025e44acb08002a8813c7e43",
+        "sha256": "d27db4b029e117d106d23b1b3ee619fb8d2668f0c4459ff62a548f7ec5b2f3c4"
+      },
+      {
+        "lane": "q6",
+        "artifact": "art_0c7fec1d4054491099092324d080be6e",
+        "sha256": "5b03bd095428462e1155cd23b49b72f2fdb4d8aaf1aafa7569da7b7c12ae6b0c"
+      },
+      {
+        "lane": "q7",
+        "artifact": "art_1957b52bdd00446aa014550dbffc3fa7",
+        "sha256": "b794c578f3e29cbe274701cb5742c5017ef9ba3a0b5dd87218c323022b9c3dee"
+      }
+    ],
+    "paper_runtime": {
+      "context": 131072,
+      "cache_k": "q4_0",
+      "cache_v": "q4_0",
+      "cpu_moe_layers": 44,
+      "stream_idle_timeout_seconds": 1800,
+      "applies_to": "solver only, from chapter six retry",
+      "reason": "The 32768-token slot exhausted its output space before closing the chapter JSON.",
+      "chapter_decoding": "The JSON schema hint requested since the v1 chapter-six retry was ignored by this Qwen3-Coder chat template. The native GBNF attempted at cumulative call 858 exceeded llama.cpp's repetition limit and was also ignored. DRY 0.8 / 12 / 4096 and the ordinary prompt and review were in effect. The first two v2 chapters were reused, with all subsequent authoring and judging still performed by the local models."
+    }
+  },
+  "validation": {
+    "scope_decision": "accept_with_limitations",
+    "findings_at_decision": "[q1] 稳健性检查 3 项中 1 项未通过：滑动窗口长度扰动；较上一轮（第 1 轮自动回退后复检）：上一轮未过的 1 项中 1 项仍未通过（滑动窗口长度扰动）；检验脚本的静态检查 2 轮后仍有 2 条阻断性意见未解决（修复后复审未完成（审稿子代理未完成（failed，ws_read: 检索次数已用完（至多 10 次），请直接输出终答 JSON）），阻断性意见未经证实解决）。请确认实验结果的处置方式\n[q2] 稳健性检查 3 项中 1 项未通过：窗口长度扰动测试；较上一轮（第 1 轮自动回退后复检）：上一轮未过的 1 项中 1 项仍未通过（窗口长度扰动测试）；独立审稿 2 轮后仍有 3 条阻断性意见未解决（审稿 2 轮后仍有阻断性意见未解决）。请确认实验结果的处置方式\n[q3] 稳健性检查 3 项中 1 项未通过：窗口长度 ±20% 扰动；独立审稿 2 轮后仍有 3 条阻断性意见未解决（审稿 2 轮后仍有阻断性意见未解决）；检验脚本的独立审稿 1 轮后仍有 4 条阻断性意见未解决（按审稿意见的修复波未通过验收，保留已验收结果）。请确认实验结果的处置方式\n[q4] 检验脚本运行失败：未捕获检验结果：脚本必须原样打印一行 OMM_METRICS_JSON: {\"checks\": [{\"id\": ..., \"name\": ..., \"passed\": true/false, \"value\": 数值, \"threshold\": 数值, \"detail\": ..., \"assumption_id\": 假设 id 或省略}, ...]}（独占一行；静态检查 2 轮后仍有 3 条阻断性意见未解决（修复后复审未完成（审稿子代理未完成（failed，ws_read: 检索次数已用完（至多 10 次），请直接输出终答 JSON）），阻断性意见未经证实解决）。请确认实验结果的处置方式\n[q5] 检验脚本运行失败：未捕获检验结果：脚本必须原样打印一行 OMM_METRICS_JSON: {\"checks\": [{\"id\": ..., \"name\": ..., \"passed\": true/false, \"value\": 数值, \"threshold\": 数值, \"detail\": ..., \"assumption_id\": 假设 id 或省略}, ...]}（独占一行。请确认实验结果的处置方式\n[q6] 稳健性检查 6 项中 2 项未通过：Bootstrap 重采样稳定性、Momentum 窗口长度敏感性；独立审稿 2 轮后仍有 4 条阻断性意见未解决（审稿 2 轮后仍有阻断性意见未解决）；检验脚本的独立审稿 1 轮后仍有 5 条阻断性意见未解决（按审稿意见的修复波未通过验收，保留已验收结果）。请确认实验结果的处置方式\n[q7] 稳健性检查 4 项中 2 项未通过：momentum 趋势显著性检验、状态转移概率拟合效果；较上一轮（第 1 轮自动回退后复检）：上一轮未过的 2 项中 2 项仍未通过（momentum 趋势显著性检验、状态转移概率拟合效果）；独立审稿 2 轮后仍有 3 条阻断性意见未解决（审稿 2 轮后仍有阻断性意见未解决）。请确认实验结果的处置方式",
+    "robustness_checks": {
+      "q1": {
+        "execution_status": "passed",
+        "checks": [
+          {
+            "name": "滑动窗口长度扰动",
+            "passed": false
+          },
+          {
+            "name": "Bootstrap 重采样稳定性",
+            "passed": true
+          },
+          {
+            "name": "数据噪声扰动测试",
+            "passed": true
+          }
+        ]
+      },
+      "q2": {
+        "execution_status": "passed",
+        "checks": [
+          {
+            "name": "窗口长度扰动测试",
+            "passed": false
+          },
+          {
+            "name": "Bootstrap 重采样稳定性",
+            "passed": true
+          },
+          {
+            "name": "状态变量有效性测试",
+            "passed": true
+          }
+        ]
+      },
+      "q3": {
+        "execution_status": "passed",
+        "checks": [
+          {
+            "name": "窗口长度 ±20% 扰动",
+            "passed": false
+          },
+          {
+            "name": "Bootstrap 重采样稳定性",
+            "passed": true
+          },
+          {
+            "name": "p_value 显著性检验",
+            "passed": true
+          }
+        ]
+      },
+      "q4": {
+        "execution_status": "failed",
+        "checks": []
+      },
+      "q5": {
+        "execution_status": "failed",
+        "checks": []
+      },
+      "q6": {
+        "execution_status": "passed",
+        "checks": [
+          {
+            "name": "需求率 ±20% 扰动",
+            "passed": true
+          },
+          {
+            "name": "Bootstrap 重采样稳定性",
+            "passed": false
+          },
+          {
+            "name": "训练/验证划分退化",
+            "passed": true
+          },
+          {
+            "name": "Momentum 窗口长度敏感性",
+            "passed": false
+          },
+          {
+            "name": "Momentum 显著性检验",
+            "passed": true
+          },
+          {
+            "name": "Prediction Accuracy Test",
+            "passed": true
+          }
+        ]
+      },
+      "q7": {
+        "execution_status": "passed",
+        "checks": [
+          {
+            "name": "连胜数扰动对准确率影响",
+            "passed": true
+          },
+          {
+            "name": "发球方身份变量扰动影响",
+            "passed": true
+          },
+          {
+            "name": "momentum 趋势显著性检验",
+            "passed": false
+          },
+          {
+            "name": "状态转移概率拟合效果",
+            "passed": false
+          }
+        ]
+      }
+    },
+    "experiment_and_validation": {
+      "EXPERIMENTING": {
+        "step_id": "step_21fce803f83a437b8a46570b40b9af30",
+        "attempt": 7,
+        "status": "SUCCEEDED",
+        "lanes": 7,
+        "completed_lanes": 7,
+        "completed_lane_ids": [
+          "q1",
+          "q2",
+          "q3",
+          "q4",
+          "q5",
+          "q6",
+          "q7"
+        ],
+        "unreviewed_lane_ids": [
+          "q1",
+          "q4",
+          "q5"
+        ],
+        "reviewed_and_reproduced_lane_ids": [],
+        "failed_lane_id": null,
+        "restarts": 1,
+        "stage_wall_ms": null,
+        "lane_work_ms": null,
+        "peak_concurrency": null,
+        "observed_parallelism": null
+      },
+      "VALIDATING": {
+        "step_id": "step_804f06b27c734edd88079d1816167e19",
+        "attempt": 3,
+        "status": "SUCCEEDED",
+        "lanes": 7,
+        "completed_lanes": 7,
+        "completed_lane_ids": [
+          "q1",
+          "q2",
+          "q3",
+          "q4",
+          "q5",
+          "q6",
+          "q7"
+        ],
+        "unreviewed_lane_ids": [
+          "q1",
+          "q2",
+          "q7"
+        ],
+        "reviewed_and_reproduced_lane_ids": [],
+        "failed_lane_id": null,
+        "restarts": 0,
+        "stage_wall_ms": 8916592.041,
+        "lane_work_ms": 8914621.018,
+        "peak_concurrency": 1,
+        "observed_parallelism": 0.999779
+      }
+    }
+  },
+  "manuscript_review": {
+    "chapters": 7,
+    "pages": 48,
+    "pagination_status": "above_reference",
+    "pdf_sha256": "526a2b1cc8f23dda76835d6575b38da14a2dd3c9925fbd8572644f4a4720ce47",
+    "audit_findings": 44,
+    "findings_by_kind": {
+      "unsourced_number": 6,
+      "phantom_figure": 2,
+      "semantic_review_incomplete": 3,
+      "evidence_gap": 32,
+      "page_length": 1
+    }
+  },
+  "fresh_1536_group": {
+    "2024_C": {
+      "status": "FAILED",
+      "calls": 325,
+      "paired": 0
+    },
+    "2024_D": {
+      "status": "FAILED",
+      "calls": 141,
+      "paired": 0
+    }
+  }
+}

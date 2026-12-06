@@ -278,6 +278,8 @@ def compare(
                 "source_sha256": report["source_sha256"],
                 "run_id": source["source"].get("run_id"),
                 "solver_models": sorted(source["source"].get("llm", {}).get("by_model", {})),
+                "max_model_calls": source["source"].get("max_model_calls"),
+                "model_calls": source["source"].get("llm", {}).get("calls"),
                 "model_responses": source["source"].get("model_responses"),
                 "scores": {
                     k: mean(c["score"] for c in v["criteria"])
@@ -332,6 +334,14 @@ def markdown(report: dict) -> str:
             f"| {label} | {row['candidate']:.2f} | {row['baseline']:.2f} "
             f"| {row['difference']:+.2f} |"
         )
+    budgeted = [row for row in report.get("cases", []) if row["candidate"].get("max_model_calls") is not None]
+    if budgeted:
+        lines.extend(["", "| 赛题 | 候选运行 | 已用模型调用 | 登记上限 |", "| --- | --- | ---: | ---: |"])
+        for row in budgeted:
+            candidate = row["candidate"]
+            calls = candidate.get("model_calls")
+            lines.append(f"| {row['case']} | {candidate.get('run_id') or '未记录'} "
+                         f"| {calls if calls is not None else '未记录'} | {candidate['max_model_calls']} |")
     for key, label in (("missing_candidate", "候选缺评"), ("missing_baseline", "基线缺评")):
         if report[key]:
             lines.extend(["", f"{label}共 {len(report[key])} 题", "", ", ".join(report[key])])

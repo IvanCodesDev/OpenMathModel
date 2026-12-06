@@ -192,6 +192,7 @@ def export_solution(session, blobs, run_id: str, case: Case) -> tuple[dict, dict
         "project_id": run.project_id,
         "knowledge_retrieval": False,
         "workflow_version": run.workflow_version,
+        "max_model_calls": (run.budget or {}).get("max_model_calls"),
         "llm": {key: metrics["llm"][key] for key in ("by_model", "calls", "total_tokens")},
         "code_versions": metrics["code"],
         "chosen_plan": plan.id,
