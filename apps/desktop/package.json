@@ -1,0 +1,14 @@
+{
+  "name": "@openmathmodel/desktop",
+  "private": true,
+  "version": "0.1.2",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "prepare:resources": "node scripts/prepare.mjs",
+    "dev": "node scripts/desktop.mjs dev",
+    "build": "node scripts/desktop.mjs build",
+    "test": "cargo test --locked --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": { "@tauri-apps/cli": "2.13.0" }
+}

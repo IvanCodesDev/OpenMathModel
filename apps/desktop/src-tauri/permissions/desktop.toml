@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "window-controls"
+description = "Control the current modeling window. No filesystem or cloud access."
+commands.allow = ["desktop_window"]
+
+[[permission]]
+identifier = "project-sync"
+description = "Use the private synchronization channel in the bundled cloud dialog."
+commands.allow = ["desktop_sync"]

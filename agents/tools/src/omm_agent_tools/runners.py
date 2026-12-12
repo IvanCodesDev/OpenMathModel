@@ -241,10 +241,11 @@ PYTHON_SPEC = LanguageSpec(
     language="python",
     label="python",
     script_name="main.py",
-    argv=("{executable}", "-I", "-X", "utf8", "{script}"),
+    # -I ignores PYTHONDONTWRITEBYTECODE. Keep signed app bundles and shared runtimes read-only.
+    argv=("{executable}", "-I", "-X", "utf8", "-B", "{script}"),
     executables=(sys.executable,),
     version_argv=("--version",),
-    probe_argv=("{executable}", "-I", "-X", "utf8", "-c", _PYTHON_PROBE_SCRIPT),
+    probe_argv=("{executable}", "-I", "-X", "utf8", "-B", "-c", _PYTHON_PROBE_SCRIPT),
     package_candidates=_PYTHON_PACKAGE_CANDIDATES,
     env_passthrough=("CUDA_VISIBLE_DEVICES",),
     env_overrides=(

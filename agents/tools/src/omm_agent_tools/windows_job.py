@@ -92,7 +92,7 @@ class WindowsJob:
         self.name = name
 
     def command(self, command: Sequence[str]) -> list[str]:
-        return [sys.executable, "-I", "-S", __file__, self.name, *command]
+        return [sys.executable, "-I", "-S", "-B", __file__, self.name, *command]
 
     def terminate(self) -> None:
         _check(_terminate(self.handle, 1))

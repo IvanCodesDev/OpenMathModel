@@ -1,0 +1,106 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'apps/desktop/**'
+      - 'backend/api/omm_api/desktop*.py'
+  push:
+    branches: [main, 'codex/desktop-macos-*']
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'apps/desktop/**'
+      - 'backend/api/omm_api/desktop*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Build and verify ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(startsWith(github.ref, 'refs/heads/codex/desktop-macos-') && '["macos-15","macos-15-intel"]' || '["windows-latest","macos-15","macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The offline problem library needs the ZIP files, not LFS pointers.
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install build tools
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          npm ci
+          npm --prefix apps/desktop ci
+          uv python install 3.12.13
+      - name: Verify update signatures using a temporary key
+        run: node --test apps/desktop/scripts/update-manifest.test.mjs
+      - name: Check native shell
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --release --features custom-protocol --all-targets -- -D warnings
+          cargo test --locked --release --features custom-protocol
+      # Verification builds never use production signing keys or upload a release.
+      - name: Build native installer
+        run: npm --prefix apps/desktop run build
+      - name: Install and verify Windows package on disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $package = Get-Item apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          $dest = Join-Path $env:RUNNER_TEMP 'OpenMathModel 安装'
+          $installer = Start-Process -FilePath $package.FullName -ArgumentList "/S /D=$dest" -WindowStyle Hidden -PassThru -Wait
+          if ($installer.ExitCode -ne 0) { throw "NSIS failed: $($installer.ExitCode)" }
+          if (!(Test-Path -LiteralPath "$dest/openmathmodel-desktop.exe")) { throw 'Missing app' }
+          Get-FileHash $package.FullName -Algorithm SHA256 | Format-List
+          uv run --no-project --managed-python --python 3.12.13 python -I apps/desktop/scripts/verify-bundle.py --resources "$dest"
+      - name: Mount and verify macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmg=(apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg)
+          test "${#dmg[@]}" -eq 1
+          hdiutil verify "${dmg[0]}"
+          (cd "$(dirname "${dmg[0]}")" && shasum -a 256 ./*.dmg | tee "$(basename "${dmg[0]}").sha256")
+          mount="$RUNNER_TEMP/omm-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${dmg[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/OpenMathModel.app"
+          codesign --verify --deep --strict "$app"
+          test -x "$app/Contents/MacOS/openmathmodel-desktop"
+          arch="$(uname -m)"
+          lipo "$app/Contents/MacOS/openmathmodel-desktop" -verify_arch "$arch"
+          lipo "$app/Contents/Resources/runtime/bin/python3" -verify_arch "$arch"
+          uv run --no-project --managed-python --python 3.12.13 python -I apps/desktop/scripts/verify-bundle.py --resources "$app/Contents/Resources"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg.sha256

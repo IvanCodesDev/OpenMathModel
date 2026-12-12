@@ -119,7 +119,7 @@ def _gpu_info(stdout: str) -> dict:
 def _run_gpu_probe(python_executable: str | None, timeout_s: float) -> str:
     try:
         proc = subprocess.run(
-            [python_executable or sys.executable, "-I", "-X", "utf8", "-c", _GPU_PROBE_SCRIPT],
+            [python_executable or sys.executable, "-I", "-X", "utf8", "-B", "-c", _GPU_PROBE_SCRIPT],
             env=_sandbox_env(),
             capture_output=True,
             text=True,
