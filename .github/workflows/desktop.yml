@@ -28,11 +28,14 @@ jobs:
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.3'
+      # This branch distributes the problem archives separately. The app
+      # carries their pinned hashes; no user data is uploaded to the runner.
+      OMM_EXTERNAL_PROBLEM_ARCHIVES: ${{ startsWith(github.ref, 'refs/heads/codex/desktop-macos-') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
           # The offline problem library needs the ZIP files, not LFS pointers.
-          lfs: true
+          lfs: ${{ env.OMM_EXTERNAL_PROBLEM_ARCHIVES != '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:

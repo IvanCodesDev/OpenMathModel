@@ -8,6 +8,7 @@ workspace key, a cloud session or the single-use WebView launch ticket.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ from fastapi import FastAPI
 from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
 
 MAX_MESSAGE = 65536
@@ -192,7 +193,38 @@ class LocalGate:
 class WebAssets(StaticFiles):
     """Resolve static files inside dist; let the existing SPA own extensionless routes."""
 
+    def __init__(self, *, directory, html=True):
+        super().__init__(directory=directory, html=html)
+        manifest = Path(directory) / "problem-archives.json"
+        self.archives = json.loads(manifest.read_text("utf-8")) if manifest.is_file() else {}
+
+    def _archive(self, problem: str) -> Response:
+        root = Path.home() / "Library/Application Support/OpenMathModel/problem-files"
+        source = root / problem / "attachments.zip"
+        try:
+            if (
+                source.resolve(strict=True).is_relative_to(root.resolve(strict=True))
+                and source.is_file()
+            ):
+                data = source.read_bytes()
+                if hashlib.sha256(data).hexdigest() == self.archives[problem]:
+                    return Response(data, media_type="application/zip")
+        except (OSError, RuntimeError):
+            pass
+        return Response(
+            "请安装与当前桌面版配套的 OpenMathModel 离线赛题附件包后重试。",
+            headers={"Content-Disposition": 'attachment; filename="OpenMathModel-archives.txt"'},
+            media_type="text/plain",
+            status_code=404,
+        )
+
     async def get_response(self, path, scope):
+        if self.archives and scope["method"] in ("GET", "HEAD"):
+            match = re.fullmatch(
+                r"problem-files/([A-Za-z0-9_-]+)/attachments\.zip", Path(path).as_posix()
+            )
+            if match and match[1] in self.archives:
+                return await asyncio.to_thread(self._archive, match[1])
         if (
             scope["method"] in ("GET", "HEAD")
             and path.split(os.sep)[0] not in ("api", "_desktop")

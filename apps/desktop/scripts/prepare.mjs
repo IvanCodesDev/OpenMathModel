@@ -1,4 +1,5 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -37,6 +38,24 @@ if (existsSync(target)) {
 mkdirSync(target);
 cpSync(dist, target, { recursive: true });
 writeFileSync(resolve(target, "index.html"), html);
+if (process.env.OMM_EXTERNAL_PROBLEM_ARCHIVES === "1") {
+  const problems = resolve(target, "problem-files");
+  const hashes = {};
+  for (const entry of readdirSync(problems, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const file = resolve(problems, entry.name, "attachments.zip");
+    if (!existsSync(file)) continue;
+    const data = readFileSync(file);
+    const pointer = data.length < 1024 && data.toString().match(
+      /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:([a-f0-9]{64})\r?\nsize \d+\r?\n?$/
+    );
+    if (!pointer && data.readUInt32LE(0) !== 0x04034b50) throw new Error("Invalid archive: " + entry.name);
+    hashes[entry.name] = pointer ? pointer[1] : createHash("sha256").update(data).digest("hex");
+    rmSync(file);
+  }
+  if (!Object.keys(hashes).length) throw new Error("Missing problem archive hashes");
+  writeFileSync(resolve(target, "problem-archives.json"), JSON.stringify(hashes));
+}
 if (!process.argv.includes("--web-only")) {
   run("uv", ["run", "--no-project", "--managed-python", "--python", "3.12.13", "python",
     "-I", "apps/desktop/scripts/prepare-runtime.py"]);

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import filecmp
+import hashlib
 import http.client
 import json
 import os
@@ -47,7 +48,22 @@ def web_assets(resources: Path) -> dict[str, bytes]:
     require(b"data-omm-desktop" in html, "missing desktop layout marker")
     # A Git LFS pointer can survive byte-for-byte package comparison.
     archives = list((web / "problem-files").rglob("*.zip"))
-    require(bool(archives), "missing offline problem archives")
+    manifest = web / "problem-archives.json"
+    if os.environ.get("OMM_EXTERNAL_PROBLEM_ARCHIVES") == "1":
+        require(not archives and manifest.is_file(), "invalid external archive layout")
+        hashes = json.loads(manifest.read_text("utf-8"))
+        originals = Path(__file__).resolve().parents[2] / "web/public/problem-files"
+        expected = {}
+        for source in originals.glob("*/attachments.zip"):
+            if is_zipfile(source):
+                expected[source.parent.name] = hashlib.sha256(source.read_bytes()).hexdigest()
+            else:
+                lines = source.read_text("ascii").splitlines()
+                require(lines[1].startswith("oid sha256:"), "invalid LFS reference")
+                expected[source.parent.name] = lines[1].split(":")[1]
+        require(bool(expected) and hashes == expected, "archive hashes do not match sources")
+    else:
+        require(bool(archives) and not manifest.exists(), "missing offline problem archives")
     for archive in archives:
         require(is_zipfile(archive), f"invalid offline archive: {archive.relative_to(web)}")
     assets = Assets()
