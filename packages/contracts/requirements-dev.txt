@@ -2,5 +2,7 @@
 datamodel-code-generator==0.72.0
 black==26.5.1
 isort==8.0.1
-pydantic>=2.9
+# OpenAPI 渲染随 FastAPI 和 Pydantic 改变。升级时与桌面运行时一起复核文件上传字段。
+fastapi==0.141.1
+pydantic==2.13.4
 jsonschema>=4.22
