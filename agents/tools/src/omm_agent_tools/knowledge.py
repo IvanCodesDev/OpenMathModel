@@ -28,6 +28,7 @@ import math
 import os
 import re
 import threading
+import unicodedata
 from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -326,6 +327,23 @@ def _readable_title(title: str, fallback: str) -> str:
     return title if _READABLE.search(title) else fallback
 
 
+def _competition_key(value: str) -> str:
+    """Accept compact, spaced and full-width problem codes, including 2024 年 MCM C 题."""
+    normalized = "".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return re.sub(r"^(\d{4})年", r"\1", normalized).removesuffix("题")
+
+
+def _record_digest(record: Mapping[str, Any]) -> str:
+    """Fingerprint the catalog entry, independently of the linked file's digest."""
+    data = json.dumps(dict(record), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _source_digest(value: Any) -> str:
+    raw = _text(value).lower()
+    return raw if re.fullmatch(r"[0-9a-f]{64}", raw) else ""
+
+
 def _blocks_text(blocks: Any) -> str:
     """content_blocks → 纯文本（heading / paragraph / list_item / code 取 text，
     table 取单元格，image / document_break 跳过）。"""
@@ -377,6 +395,9 @@ class KnowledgeCard:
     full_text_url: str = ""
     access_scope: str = ""
     method: MethodRecord | None = None
+    source_sha256: str = ""
+    record_sha256: str = ""
+    title_is_fallback: bool = False
 
     def filter_text(self) -> str:
         """task_type 过滤用的口径：题型 + 建模方向（论文借挂接赛题的，见 library）。"""
@@ -393,6 +414,7 @@ def _problem_card(record: Mapping[str, Any]) -> KnowledgeCard | None:
         for item in record.get("attachments") or []
         if isinstance(item, Mapping) and _text(item.get("title"))
     )
+    pdf = record.get("source_pdf")
     return KnowledgeCard(
         id=f"problem:{raw_id}",
         kind="problem",
@@ -410,6 +432,8 @@ def _problem_card(record: Mapping[str, Any]) -> KnowledgeCard | None:
         content=_blocks_text(record.get("content_blocks")),
         data_requirement=_text(record.get("data_requirement")),
         attachments=attachments,
+        source_sha256=_source_digest(pdf.get("sha256")) if isinstance(pdf, Mapping) else "",
+        record_sha256=_record_digest(record),
         access_scope=_text(record.get("access_scope")),
     )
 
@@ -417,15 +441,22 @@ def _problem_card(record: Mapping[str, Any]) -> KnowledgeCard | None:
 def _paper_card(record: Mapping[str, Any]) -> KnowledgeCard | None:
     raw_id = _text(record.get("id"))
     title = _text(record.get("title"))
-    if not raw_id or not title:
-        return None
     linked = _text(record.get("problem_id"))
     code = _text(record.get("problem_code"))
+    if not raw_id or (not title and not (code and _text(record.get("source_url")))):
+        return None
+    fallback = f"{code or _text(record.get('competition'))} 论文（标题解析失败）"
+    if not title:
+        # A catalog label identifies an untitled record without inventing a paper title.
+        fallback = f"{code} · {_text(record.get('team_id')) or raw_id}（题名缺失）"
     return KnowledgeCard(
         id=f"paper:{raw_id}",
         kind="paper",
         raw_id=raw_id,
-        title=_readable_title(title, f"{code or _text(record.get('competition'))} 论文（标题解析失败）"),
+        title=_readable_title(title, fallback),
+        title_is_fallback=not bool(_READABLE.search(title)),
+        source_sha256=_source_digest(record.get("source_sha256")),
+        record_sha256=_record_digest(record),
         year=_int_or_none(record.get("year")),
         competition=_text(record.get("competition")),
         code=code,
@@ -475,10 +506,14 @@ class KnowledgeLibrary:
         self.method_cases_issue = ""
         self._cards: list[KnowledgeCard] = []
         self._by_id: dict[str, int] = {}
+        self._problem_codes: dict[str, list[int]] = defaultdict(list)
+        self._paper_codes: dict[str, list[int]] = defaultdict(list)
         self._linked_papers: dict[str, list[int]] = defaultdict(list)
         for record in problems:
             card = _problem_card(record) if isinstance(record, Mapping) else None
             if card is not None and card.id not in self._by_id:
+                if card.code:
+                    self._problem_codes[_competition_key(card.code)].append(len(self._cards))
                 self._by_id[card.id] = len(self._cards)
                 self._cards.append(card)
         for record in papers:
@@ -486,6 +521,9 @@ class KnowledgeLibrary:
             if card is not None and card.id not in self._by_id:
                 self._by_id[card.id] = len(self._cards)
                 self._cards.append(card)
+                if card.code and card.problem_id not in self._by_id:
+                    # Historical catalogs may cover years without an accompanying problem.
+                    self._paper_codes[_competition_key(card.code)].append(self._by_id[card.id])
                 if card.problem_id:
                     self._linked_papers[card.problem_id].append(self._by_id[card.id])
         self._linked_methods: dict[str, list[str]] = defaultdict(list)
@@ -579,6 +617,7 @@ class KnowledgeLibrary:
             "methods": counts["method"],
             "pitfalls": counts["pitfall"],
             "method_vault_issue": self.method_vault_issue,
+            "method_cases_issue": self.method_cases_issue,
             "method_vault_sha256": self.method_vault_sha256,
             "source": self.source,
             "dataset_version": self.dataset_version,
@@ -742,15 +781,49 @@ class KnowledgeLibrary:
         task_type: str | None = None,
         limit: int = SEARCH_DEFAULT_LIMIT,
     ) -> list[dict[str, Any]]:
-        """BM25 检索；``kind`` / ``task_type`` 是过滤不是加权；结果按分数降序、同分按卡片序。"""
+        """先按卡片 ID 或完整题号定位，其余查询用 BM25 排序。两种路径均按类型过滤。"""
         if kind is not None and kind not in CARD_KINDS:
             raise ValueError(f"unknown card kind {kind!r}; expected one of {CARD_KINDS}")
         limit = max(1, min(int(limit), SEARCH_MAX_LIMIT))
+        needle = str(task_type or "").strip().lower()
+        query = str(query or "").strip()
+        # Never replace a missing or filtered card with a similarly named one.
+        if query.partition(":")[0] in CARD_KINDS and ":" in query and " " not in query:
+            card = self._lookup(query)
+            if card is None or (kind and card.kind != kind):
+                return []
+            if needle and not self._matches_task_type(card, needle):
+                return []
+            return [self._hit(card, 1.0)]
+        # A full competition code can match dozens of papers. Keep only
+        # explicit links to this problem; BM25 alone can confuse C and D.
+        code = _competition_key(query)
+        problems = self._problem_codes.get(code, ())
+        papers = self._paper_codes.get(code, ())
+        if problems or papers:
+            candidates = list(problems)
+            for index in problems:
+                candidates.extend(self._linked_papers.get(self._cards[index].id, ()))
+            if not problems:
+                candidates.extend(papers)
+            exact_hits = []
+            for index in candidates:
+                card = self._cards[index]
+                if kind and card.kind != kind:
+                    continue
+                if needle and not self._matches_task_type(card, needle):
+                    continue
+                exact_hits.append(self._hit(card, 2.0 if card.kind == "problem" else 1.0))
+                if len(exact_hits) == limit:
+                    break
+            return exact_hits
+        if re.fullmatch(r"\d{4}(?:mcm|icm|cumcm|apmcm|cpmcm|mathorcup|华数杯|泰迪杯)(?:中文)?[a-z]", code):
+            # A specific but unavailable year/problem must not retrieve another year.
+            return []
         terms = self.query_terms(query)
         if not terms or not self._cards:
             return []
         self.ensure_index()
-        needle = str(task_type or "").strip().lower()
         goal = _GOAL_CLAUSE.search(query) if kind in ("method", "pitfall") else None
         if goal:
             # Retain input conditions, but weight the requested outcome over the preamble.
@@ -795,6 +868,8 @@ class KnowledgeLibrary:
             return None
         payload = self._hit(card, None)
         payload.pop("score", None)
+        if card.record_sha256:
+            payload["record_sha256"] = card.record_sha256
         if card.method is not None:
             payload.update(card.method.details(card.kind))
             payload["aliases"] = list(card.method.aliases)
@@ -803,6 +878,8 @@ class KnowledgeLibrary:
                                             for row in self._reviewed_cases[card.method.slug]]
         elif card.kind == "problem":
             payload["summary"] = card.summary
+            if card.content:
+                payload["evidence_scope"] = "problem_text"
             payload["data_requirement"] = card.data_requirement
             payload["attachments"] = list(card.attachments)
             payload["content"] = card.content[:READ_CONTENT_MAX_CHARS]
@@ -815,6 +892,10 @@ class KnowledgeLibrary:
                     "year": paper.year,
                     "award": paper.award,
                     "models": list(paper.models),
+                    "source_id": paper.source_id,
+                    "source_url": paper.source_url,
+                    "access_scope": paper.access_scope,
+                    "title_is_fallback": paper.title_is_fallback,
                 }
                 for paper in self._linked(card.id)[:_LINKED_PAPERS_LIMIT]
             ]
@@ -868,12 +949,19 @@ class KnowledgeLibrary:
             "source_url": card.source_url,
             "access_scope": card.access_scope,
         }
+        if self.dataset_version and card.method is None:
+            payload["dataset_version"] = self.dataset_version
+        if card.source_sha256:
+            payload["source_sha256"] = card.source_sha256
+        if card.title_is_fallback:
+            payload["title_is_fallback"] = True
         if score is not None:
             payload["score"] = round(score, 3)
         if card.method is not None:
             method = card.method
             payload.update({
                 "category": method.category, "summary": _clip(card.summary, _HIT_TEXT_CHARS),
+                "evidence_scope": "method_guide",
                 "source_sha256": method.sources["guide"]["sha256"],
                 "source_loc": f"L{method.line}",
                 "related_problems": [f"problem:{p}" for p in method.related if f"problem:{p}" in self._by_id],
@@ -884,6 +972,7 @@ class KnowledgeLibrary:
             payload.update(
                 {
                     "problem_type": card.problem_type,
+                    "evidence_scope": "problem_summary",
                     "modeling_directions": list(card.modeling_directions),
                     "keywords": list(card.keywords),
                     "summary": _clip(card.summary, _HIT_TEXT_CHARS),
@@ -897,7 +986,11 @@ class KnowledgeLibrary:
                     "award": card.award,
                     "models": list(card.models),
                     "institution": card.institution,
-                    "problem_id": card.problem_id,
+                    "evidence_scope": (
+                        "paper_metadata" if card.access_scope == "metadata_only"
+                        or not (card.summary or card.innovation) else "paper_summary"
+                    ),
+                    "problem_id": card.problem_id if card.problem_id in self._by_id else None,
                     "summary": _clip(card.summary, _HIT_TEXT_CHARS),
                     "innovation": _clip(card.innovation, _HIT_TEXT_CHARS),
                     "full_text_url": card.full_text_url,
@@ -1033,15 +1126,20 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
         section = _optional_text(arguments.get("section"))
         if section:
             sections = card.get("sections") or {}
+            origin = {
+                key: card[key] for key in (
+                    "id", "title", "kind", "source_id", "source_url", "source_loc", "source_sha256",
+                ) if key in card
+            }
             if section == "cases" and card.get("kind") == "pitfall":
-                output = {"id": card["id"], "title": card["title"],
+                output = {**origin, "evidence_scope": "reviewed_cases",
                           "reviewed_cases": card.get("reviewed_cases", [])}
                 if issue := getattr(library, "method_cases_issue", ""):
                     output["note"] = f"案例目录未通过核验：{issue}"
                 return ToolResult(status="succeeded", output=output)
             if section == "external" and card.get("kind") in ("method", "pitfall"):
                 return ToolResult(status="succeeded", output={
-                    "id": card["id"], "title": card["title"],
+                    **origin, "evidence_scope": "external_reviews",
                     "external_reviews": card.get("external_reviews", []),
                     "external_review_warnings": card.get("external_review_warnings", []),
                 })
@@ -1073,7 +1171,8 @@ def knowledge_tool_specs(library: Any) -> list[ToolSpec]:
             name=KNOWLEDGE_READ_TOOL,
             description=(
                 "按卡片 id（如 problem:cumcm-2021-c / paper:…）读全卡：赛题含正文"
-                f"（至多 {READ_CONTENT_MAX_CHARS} 字）与挂接论文，论文含全文链接。方法与陷阱卡带逐条出处，"
+                f"（至多 {READ_CONTENT_MAX_CHARS} 字）与挂接论文。论文仅提供目录或摘要，链接不代表已读全文。"
+                "title_is_fallback 表示替代标题。方法与陷阱卡带逐条出处，"
                 "可用 section 仅读 overview、selection、procedure、validation、recipe（方法）"
                 "或 avoid、corrections、checks（陷阱）。cases 返回陷阱卡已复核的检索案例。"
                 "external 返回已核对的外部出处与分歧。只读。"
