@@ -12,6 +12,7 @@ from .paper_table_review import PaperTableReview
 
 
 CHAPTER_REVIEW_PROMPT = "paper_chapter_review.default"
+PREMISE_REVIEW_ERROR = "尚无查表回执。本章包含编号假设。"
 
 _COORDINATION = re.compile(r"与|和|及|、|/|\b(?:and|both)\b", re.I)
 _UNIVERSAL = re.compile(r"所有|全部|全体|(?<!平)均(?:为|在|用|按)|统一采用|\b(?:all|each|every|both)\b", re.I)
@@ -50,11 +51,37 @@ def group_claims(text):
     return list(dict.fromkeys(claims))
 
 
+# A statement about agreement between a calculation and its independent
+# replay is not a comparison between experimental groups. Keep the grammar
+# narrow: measurements, named groups and additional outcomes stay in scope.
+_REPLAY_AGREEMENT = re.compile(
+    r"(?:所有|全部|各项)(?:统计)?指标(?:均|都)?(?:"
+    r"通过(?:了)?一致性(?:检验|检查|复核)(?:[，,]表明统计结果在样本内具有一致性)?|"
+    r"(?:在|经)?(?:实验(?:结果)?(?:与|和))?"
+    r"(?:独立)?(?:复核|复算|检验)(?:中|后|结果)?(?:均|都)?(?:完全)?一致)"
+    r"(?:[，,](?:未发现不一致项|未发现计算偏差|但?结论不具有外推性|仅限于样本内一致性))*[。；;]?"
+)
+
+# A summary table cannot establish the assumptions used to construct it.
+# Leave actual measurements and test outcomes in scope, even on a labelled line.
+_PREMISE = re.compile(r"^(?:[-*]\s*)?(?:\*\*)?[A-Za-z]+\d+(?:\*\*)?\s*[：:]")
+_OBSERVATION = re.compile(r"实测|观察到|结果显示|检验|验证|复核|通过|失败|显著|样本量为|[0-9](?:\.\d+|[%％])")
+
+
+def validation_only_claims(part):
+    if not part.check_totals:
+        return []
+    return [quote for quote in group_claims(part.scope["text"])
+            if _REPLAY_AGREEMENT.fullmatch("".join(quote.split()))]
+
+
 def uncovered_group_claims(part):
     def normalize(quote):
         return "".join(quote.split()).rstrip("。！？；;.")
     reviewed = [normalize(v["claim_quote"]) for v in part.verdicts.values() if v["status"] != "unresolved"]
-    return [quote for quote in group_claims(part.scope["text"]) if not any(normalize(quote) in q for q in reviewed)]
+    routed = validation_only_claims(part)
+    return [quote for quote in group_claims(part.scope["text"])
+            if quote not in routed and not any(normalize(quote) in q for q in reviewed)]
 
 
 def chapter_catalog(tables, sources):
@@ -84,10 +111,13 @@ def chapter_catalog(tables, sources):
 
 
 class ChapterTableReview(PaperTableReview):
-    def __init__(self, evidence, lookup, scope, catalog, *, group_quotes=()):
+    def __init__(self, evidence, lookup, scope, catalog, *, group_quotes=(), check_totals=None):
         super().__init__(evidence, lookup, [scope], query_prefix=scope["id"] + (".groups.Q" if group_quotes else ".Q"))
         self.scope = scope
         self.catalog = catalog
+        self.check_totals = check_totals if not any(
+            row.get("stage") == "VALIDATING" for row in catalog.values()
+        ) and not group_quotes else None
         self.group_quotes = {f"C{i}": quote for i, quote in enumerate(group_quotes, 1)}
         self.claims = {quote: ref for ref, quote in self.group_quotes.items()}
         self.verdicts = {}
@@ -97,6 +127,15 @@ class ChapterTableReview(PaperTableReview):
         self.pending_errors = {}
         self._omitted_windows = set()
         self._auto_pages = {}
+        # These are addresses into this chapter, not preselected claims. A
+        # sentence must still be selected, queried and judged by the reviewer.
+        self.sentences = {}
+        if not self.group_quotes and len(scope["text"]) <= 6000:
+            for line in scope["text"].splitlines():
+                for sentence in re.split(r"(?<=[。！？])|(?<=\.)\s+(?=[A-Z])", line.strip()):
+                    sentence = sentence.strip()
+                    if len("".join(sentence.split())) >= 4 and not sentence.startswith(("#", "|", "```")):
+                        self.sentences[f"S{len(self.sentences) + 1}"] = sentence
 
     def _next_page(self, quote):
         fields = ("artifact_id", "scope_id", "claim_quote", "filters", "columns", "quote", "record")
@@ -163,20 +202,60 @@ class ChapterTableReview(PaperTableReview):
             size += len(json.dumps(window, ensure_ascii=False))
         claims = {ref: quote for quote, ref in self.claims.items() if ref not in self.verdicts}
         observations = {"claims": claims, "windows": list(reversed(windows))}
+        if self.sentences and not self.receipts:
+            observations["sentences"] = self.sentences
         if older:
             observations["earlier_windows"] = older
         if self.group_quotes:
             observations["review_task"] = ("请按 claims 中每一处原句核查各组的实测范围和统计口径。"
-                                           "发起 table_queries 时 claim_quote 可直接填其 C 编号，系统会还原原句。"
-                                           "条件、方法或组别并列时分别查出组合的实际覆盖范围。")
+                                           "条件、方法或组别并列时分别核对组合的实际覆盖范围。")
         if self.pending_errors:
             observations["corrections_needed"] = self.pending_errors
+        # Keep the active reply shape next to the evidence. A competing example
+        # for the other phase led small models to reissue an entire read batch.
+        if not self.receipts:
+            observations["next_action"] = (
+                "尚无查表回执。只选实验或检验表能核对的实测断言，跳过题面规则、假设、定义与操作步骤。"
+                "确无此类断言只返回含具体理由的 no_table_claims。否则按下列格式查询，"
+                "claim_quote 填本章实际编号或连续原文。此轮不能提交 verdicts。"
+            )
+            if self.check_totals:
+                observations["full_text_review_only"] = {
+                    "source": "VALIDATING.robustness.current_totals", "text": self.check_totals,
+                }
+                observations["next_action"] += (
+                    "本目录只有实验表。检验是否通过、通过项数和可靠性由整稿审稿对照本轮检验明细核验。"
+                    "不要为这些断言查询实验表，也不能引用上述提示当作表格单元。"
+                    "若同一句有实验数值，仍须截取连续的数值断言逐项查表。"
+                )
+            observations["response_format"] = {"table_queries": [
+                {"claim_quote": "C1" if self.group_quotes else "S1" if self.sentences else "连续原文",
+                 "artifact_id": "T1"}
+            ]}
+        else:
+            observations["next_action"] = (
+                "已查表。现在返回 verdicts。逐项填写 claim、status、reason 和 evidence，reason 必填，"
+                "写明原句与哪些记录相符、矛盾或缺证。每项只引用 claim 相同的 Q 编号，"
+                "row 和 column 取该窗口的行号和列名，value 逐字复制字符串。conflict 还须写 suggestion。"
+                "只有原文与所引证据存在具体矛盾才判 conflict。数值和组别均一致时，摘要未重述计算公式本身不构成矛盾。"
+                "统计口径确实无法核实则判 unresolved 并指出缺少什么。"
+                "禁止重复查询已展示的窗口。仅当需要新表、新范围或下一页时才补查。"
+            )
+            observations["response_format"] = {"verdicts": [
+                {"claim": "C编号", "status": "supported|conflict|unresolved", "reason": "具体核对依据",
+                 "evidence": [{"query": "Q编号", "row": "实际行号", "column": "列名", "value": "原值"}]}
+            ]}
         return {"chapter": json.dumps(self.scope, ensure_ascii=False),
                 "catalog": json.dumps(self.catalog, ensure_ascii=False),
                 "observations": json.dumps(observations, ensure_ascii=False)}
 
     def _window_visible(self, key, visible_ids):
         return key not in self._omitted_windows and super()._window_visible(key, visible_ids)
+
+    def _premise(self, quote):
+        return ("假设" in self.scope.get("scope", "") and _PREMISE.match(quote.strip())
+                and re.search(r"假设|设定|规则|标准|定义|标识|剔除|确保|需按|可基于|应当|需满足", quote)
+                and not _OBSERVATION.search(quote) and not _COMPARISON.search(quote))
 
     def _queries(self, queries):
         if not queries:
@@ -188,7 +267,7 @@ class ChapterTableReview(PaperTableReview):
                 q["artifact_id"] = self.catalog[table]["artifact_id"]
             q["scope_id"] = self.scope["id"]
             quote = q["claim_quote"].strip()
-            quote = registered.get(quote, quote)
+            quote = registered.get(quote, self.sentences.get(quote, quote))
             if self.group_quotes:
                 if quote not in self.claims:
                     return ["专项核查的 claim_quote 请填写待核 C 编号或其完整原句。"]
@@ -202,6 +281,9 @@ class ChapterTableReview(PaperTableReview):
                     quote = self.scope["text"][chars[start]:chars[start + len(target) - 1] + 1]
             if quote not in self.scope["text"] or len("".join(quote.split())) < 4:
                 return ["claim_quote 须逐字复制本章同一处连续原句。已登记原句可直接使用 observations.claims 中的本章 C 编号。"]
+            if self._premise(quote):
+                return ["编号假设是计算前提。不能用计算后的结果表证明前提，请只查询实际报告的观测结果。"
+                        "确无此类结果时，用 no_table_claims 说明本章具体定义了什么。"]
             if self.claims.get(quote) in self.verdicts:
                 return ["该原句已经有核对结论。"]
             q["claim_quote"] = quote
@@ -349,15 +431,27 @@ class ChapterTableReview(PaperTableReview):
     def validate(self, answer):
         if set(answer) == {"table_queries"}:
             return self._queries(answer["table_queries"])
-        if set(answer) == {"no_table_claims"} and not self.receipts and answer["no_table_claims"].strip():
-            return []
+        if set(answer) == {"no_table_claims"} and not self.receipts:
+            reason = re.sub(r"[\s，,。！？?!]", "", answer["no_table_claims"])
+            if reason and reason not in {"本章内容和无需查表的具体理由", "本章谈了什么为何没有数据结论"}:
+                return []
         if set(answer) == {"verdicts"} and self.receipts:
             try:
                 self._verdicts(answer["verdicts"])
             except ValueError as exc:
                 return [str(exc)]
             return []
-        return ["首次提交查表请求，纯背景章节说明 no_table_claims。已有窗口后提交 verdicts 或不同的查表请求。"]
+        if not self.receipts:
+            # A small model may echo the example verbatim. Point it to the
+            # query format, never supply a ready-made rationale to skip a check.
+            if any(self._premise(s) for s in self.sentences.values()):
+                return [PREMISE_REVIEW_ERROR + "结果表不能证明计算前提、清洗规则或符号定义。"
+                        "没有实测数据结论时，仅用 no_table_claims 指出本章定义的具体假设及无需查表的原因。"
+                        "另有实测结果时，仅为那些原句提交 table_queries。"]
+            return ["尚无查表回执，不能提交 verdicts 或引用 Q 编号。按 response_format 提交 table_queries，"
+                    "为实测数值选择实际原句编号和表号。仅在没有可查表的断言时使用 no_table_claims，"
+                    "用自己的话指出本章具体内容和原因，不能照抄格式说明。"]
+        return ["已有窗口，请提交非空 verdicts 或不同的查表请求。"]
 
     def accept(self, answer):
         if "table_queries" in answer:

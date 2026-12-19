@@ -2,7 +2,7 @@
 id: paper_finalize.default
 stage: PAPER_WRITING
 variant: finalize
-version: 11
+version: 12
 input_schema: {"type": "object", "required": ["title", "digests", "metrics", "validation_summary", "frozen_numbers", "previous_round"], "properties": {"title": {"type": "string"}, "digests": {"type": "string"}, "metrics": {"type": "string"}, "validation_summary": {"type": "string"}, "frozen_numbers": {"type": "string"}, "previous_round": {"type": "string"}, "accepted_artifacts": {"type": "string"}, "evidence_requests": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["abstract", "keywords"], "properties": {"abstract": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}}, "progress_note": {"type": "string"}}}
 ---
@@ -46,7 +46,7 @@ output_schema: {"type": "object", "required": ["abstract", "keywords"], "propert
 
 只输出一个 JSON 对象，不要任何解释文字或 Markdown 代码围栏，字段如下：
 
-- `abstract`：终版摘要，300-500 字，按「问题背景一句 → 每个子问题用了什么模型方法 → 核心结果（必须带具体数值，数值只能来自数字冻结清单、上面的指标与各章摘要，保留 4 位有效数字四舍五入、不换算单位；指标用中文说法，不写 `rolling_domination=0.0021355180250620664` 这类英文键名或「键=值」写法）→ 结论与建议」展开；检验结论中的保留意见必须如实体现，不得淡化成通过；摘要里不出现「图 N」「表 N」与 `[1]` 之类的引用标记。
+- `abstract`：终版摘要，300-500 字，按「问题背景一句 → 每个子问题用了什么模型方法 → 核心结果（必须带具体数值，数值只能来自数字冻结清单、上面的指标与各章摘要，按题面指定精度写全小数位（含末尾的零），未指定时保留 4 位有效数字四舍五入、不换算单位；指标用中文说法，不写 `rolling_domination=0.0021355180250620664` 这类英文键名或「键=值」写法）→ 结论与建议」展开；检验结论中的保留意见必须如实体现，不得淡化成通过；摘要里不出现「图 N」「表 N」与 `[1]` 之类的引用标记。
 - 比值、差值、百分比与提升幅度也必须已有材料记录。引用比值时，按同一条明细写明分子和分母的统计口径，尤其区分均值、分位数和点估计。口径不清时并列引用有记录的原指标，或只作定性比较。不得自行相除、相减后添加新数值。“约”“大致”不能作为减少有效数字的理由。
 - 事实口径：检验结论中的本轮明细优先于各章摘要、实验阶段旧检查数量及原方案假设。上下界、增减方向与训练/测试范围不得混用；观测范围不能称为训练支持域；未通过不能夸大为已证明相反结论。
 - 摘要中的效果大小须回查本轮实验核心指标和检验明细，区分剔除样本、裁剪输入或预测时各自的指标与基准。审稿意见中的估算仅用于说明局限。原始记录不足以支持严格上界时，并列写出有记录的原值。

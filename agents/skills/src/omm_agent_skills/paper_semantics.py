@@ -14,10 +14,29 @@ from .frozen_numbers import (
     current_check_totals,
     unsourced_numbers,
 )
-from .paper_audit import is_reference_heading
+from .paper_audit import cited_reference_ids, is_reference_heading
 from .review import review_material
 
 SEMANTIC_REVIEW_PROMPT = "paper_semantics.default"
+REVIEW_LOG_ERROR = (
+    "findings 全部是核对一致的逐句日志。请重新对照原稿和证据独立核查，不要逐条补写建议。"
+    "已核对的章节只在 reviewed_scopes 列出。只为能逐字引用证据的实质冲突写 findings，"
+    "每条冲突必须有具体修改建议。若核查后没有实质冲突，请返回 \"findings\": []。"
+    "原有修改编号和查表回执仍须按要求逐项复核。"
+)
+
+
+def review_log_only(value: Mapping[str, Any]) -> bool:
+    """A log is invalid, never a pass. Retry without echoing examples of the bad format."""
+    rows = value.get("findings")
+    return bool(rows) and all(
+        not row.get("replacement")
+        and row["suggestion"].strip().rstrip("。") in {"", "无需修改", "无需更改"}
+        and re.search(r"(?:无(?:实质性?)?冲突|未构成实质冲突|无需修改)[。.]?$", row["explanation"].strip())
+        for row in rows
+    )
+
+
 FINDING_SEMANTIC = "semantic_inconsistency"
 FINDING_INCOMPLETE = "semantic_review_incomplete"
 _CLAIM_MARK = "；论文原句：「"
@@ -597,6 +616,9 @@ def grounding_problems(
     """在 JSON Schema 通过后调用：意见必须引用真实原句与材料，且声明覆盖全部章节。"""
     papers = {scope["id"]: scope["text"] for scope in scopes}
     evidence = {source["id"]: source["text"] for source in sources}
+    reference_numbers = {
+        source["id"]: source["citation_number"] for source in sources if source.get("citation_number")
+    }
     errors = []
     reviewed = review["reviewed_scopes"]
     if len(reviewed) != len(papers) or set(reviewed) != set(papers):
@@ -613,6 +635,10 @@ def grounding_problems(
                 f"findings[{index}].claim_quote 必须逐字摘录 scope_id 对应论文原句（至少四个非空白字符）"
             )
         source = evidence.get(source_id, "")
+        if source_id in reference_numbers:
+            marks = cited_reference_ids([], finding["claim_quote"])
+            if not marks.intersection({reference_numbers[source_id], source_id.removeprefix("reference:")}):
+                errors.append(f"findings[{index}].claim_quote 必须包含所引文献对应的编号或 key")
         # Spaces and line breaks inside a table cell can distinguish different
         # identifiers or measurements. Record citations must quote the actual cell text.
         matches = (finding["source_quote"].strip() in source if any(marker in source_id for marker in ("#row=", "#count=", "#sum="))
@@ -623,7 +649,10 @@ def grounding_problems(
             )
         if not finding["explanation"].strip() or not finding["suggestion"].strip():
             errors.append(f"findings[{index}] 必须说明事实冲突及修改建议")
-    if corrections or review.get("correction_checks"):
+    if not corrections and review.get("correction_checks"):
+        errors.insert(0, '本轮没有待复核的修改编号。请返回 "correction_checks": []，章节 id 只用于 reviewed_scopes 和具体问题的 scope_id。')
+        return errors
+    if corrections:
         normalized = {key: _compact(text) for key, text in papers.items()}
         by_source = {source["id"]: source for source in sources}
         if errors or retained_corrections is None:

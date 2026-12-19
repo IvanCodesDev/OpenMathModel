@@ -13,6 +13,7 @@ from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from omm_agent_skills.nodes import render_paper_markdown
 from omm_agent_skills.paper_audit import figure_links, figure_link_name
 from .blobstore import local_content_digest
 from .orm import ArtifactRow
@@ -68,7 +69,7 @@ def measure_pdf(pdf: bytes, headings: list[str]) -> dict:
     total = len(reader.pages)
     body = starts[appendix] if appendix < len(headings) else total
     rows = []
-    for i, (heading, first) in enumerate(zip(headings, starts)):
+    for i, (heading, first) in enumerate(zip(headings, starts, strict=True)):
         # 一张物理页可同时含两个正文章节，因此各章覆盖页数不可相加。
         last = starts[i + 1] + 1 if i + 1 < len(starts) else total
         if i + 1 >= appendix and i + 1 < len(starts):
@@ -149,6 +150,9 @@ class PaperPaginator:
             report = measure_pdf(result.pdf, [s["heading"] for s in draft["sections"]])
             report["renderer_sha256"] = hashlib.sha256(source.encode()).hexdigest()
             report["draft_sha256"] = hashlib.sha256(json.dumps(draft, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            # 章节补证请求可能在分页之后增加。另记实际正文的摘要，供离线交付核验。
+            manuscript = render_paper_markdown(draft).encode()
+            report["manuscript_sha256"] = hashlib.sha256(manuscript).hexdigest()
             return report, result.pdf
         except Exception as exc:
             return {"status": "unavailable", "detail": f"PDF 篇幅未核验：{str(exc)[:240]}"}, b""

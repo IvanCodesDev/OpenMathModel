@@ -57,11 +57,73 @@ def page_policy(inputs: Mapping, notes=()) -> dict:
     return found
 
 
+def _prose_pages(policy: Mapping) -> float:
+    # A short paper still needs a title, abstract, keywords and section headings.
+    # Reserve space once for the whole document, not once per chapter.
+    target = policy["target"]
+    return target - min(0.75, target / 2) if policy["upper"] <= 3 else target
+
+
+def compact_statistic_chapters(
+    chapters: list[dict], requirements: str, *, feedback: Mapping | None = None,
+) -> list[dict]:
+    """Route one short descriptive calculation to one results table.
+
+    Keep custom structures, evidence requests and nonstandard chapters intact.
+    The writer still receives the actual plan, notation and frozen evidence.
+    """
+    # Automatic upstream retries can leave feedback before the first draft.
+    # A paper revision or outstanding evidence request must keep its outline.
+    upstream = {"VALIDATING", "EXPERIMENTING"}
+    if feedback and not (
+        feedback.get("auto") is True and feedback.get("target_state") in upstream
+        and feedback.get("from_state") in upstream
+        and "PAPER_WRITING" not in (feedback.get("superseded") or {})
+        and not feedback.get("pending_paper_evidence")
+    ):
+        return chapters
+    if re.search(r"章|节标题|附录|目录|提纲|大纲|格式|模板|结构|分别作答|第.{1,3}问", requirements):
+        return chapters
+    if any(c.get("evidence_gaps") or not re.search(
+        r"问题重述|问题分析|数据|假设|符号|方法|统计|模型|求解|结果|检验|复核|局限|结论", c["heading"]
+    ) for c in chapters):
+        return chapters
+    return [
+        {"heading": "1 问题与数据口径", "target_pages": 0.25,
+         "source_keys": ["problem_analysis", "data_preparation"],
+         "brief": "说明统计对象、输入字段、样本纳入和排除顺序、分组与所求指标。"
+                  "全章仅两段纯文本，不设小标题、表题或表格。分别阐明问题和规则。数字清单只供核查。所有样本数、计算结果、检验结论和表格留给第三章，正文及摘要均不提前披露。"},
+        {"heading": "2 统计方法与复核", "target_pages": 0.35,
+         "source_keys": ["problem_analysis", "chosen_plan", "model_assumptions", "model_symbols", "validation_summary"],
+         "brief": "用简短段落写明必要的统计假设、计算公式、分组方法与独立复核步骤。"
+                  "只在首次出现时行内定义用到的符号。区分题面给定条件与需要验证的假设。"
+                  "本章只讲方法，不提前报告检验是否通过，不报告结果，不插入或引用表格，不照抄符号清单。"},
+        {"heading": "3 结果、检验与局限", "target_pages": 0.40, "compact_results": True,
+         "source_keys": ["problem_analysis", "experiment_summary", "validation_summary"],
+         "brief": "在本章唯一的表 1 中一次列清题面要求的各组统计量，保留指定的小数位和末尾零。"
+                  "正文引用表 1，解释差异，不重复抄数。报告实际复核范围、失败项与适用边界。"
+                  "区分逐项复算与统计推断。只写实际复核过的指标，不笼统宣称全部通过或已证明可靠。"},
+    ]
+
+
+def single_results_chapter(chapters, requirements):
+    """Return a one-based destination only for an unambiguous one-table brief."""
+    compact = [i for i, row in enumerate(chapters, 1) if row.get("compact_results")]
+    if compact:
+        return compact[0] if len(compact) == 1 else None
+    if not re.search(r"仅在结果章(?:节)?(?:使用|用|列出|保留)(?:一|1)(?:个|张)表", requirements):
+        return None
+    matches = [i for i, row in enumerate(chapters, 1) if "结果" in row.get("heading", "")]
+    return matches[0] if len(matches) == 1 else None
+
+
 def policy_text(policy: Mapping) -> str:
     scope = "整份 PDF（含附录）" if policy["scope"] == "total" else "摘要至参考文献的正文（附录单列）"
+    reserve = (f"短篇已预留题名与摘要版面，各章正文合计约 {round(_prose_pages(policy) * 1200)} 个源字符。"
+               if policy["upper"] <= 3 else "")
     return (f"{scope}，下限 {policy['minimum']} 页，目标约 {policy['target']} 页，参考上沿 {policy['upper']} 页。"
             f"依据：{policy['source']}。按每页约 1200 个 Markdown 源字符分配初始预算，"
-            "该预算只作估算，最终按正式 PDF 页数核对。证据不足时记录缺少的实验、文献或数据。")
+            f"{reserve}该预算只作估算，最终按正式 PDF 页数核对。证据不足时记录缺少的实验、文献或数据。")
 
 
 def evaluate_pages(report: Mapping, policy: Mapping) -> dict:
@@ -115,7 +177,7 @@ def plan_page_budgets(chapters: list[dict], policy: Mapping) -> list[dict]:
         weights.append(float(weight) if isinstance(weight, (int, float)) and not isinstance(weight, bool) and math.isfinite(weight) and weight > 0 else 1)
     total = sum(weights)
     for chapter, weight in zip(prose, weights):
-        pages = policy["target"] * weight / total
+        pages = _prose_pages(policy) * weight / total
         chapter["target_pages"] = round(pages, 2)
         chapter["target_chars"] = max(1, round(pages * 1200))
     return result

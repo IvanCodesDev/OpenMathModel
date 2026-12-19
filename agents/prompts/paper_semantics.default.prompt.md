@@ -2,7 +2,7 @@
 id: paper_semantics.default
 stage: PAPER_WRITING
 variant: semantics
-version: 17
+version: 20
 input_schema: {"type":"object","required":["paper","sources","corrections","table_lookup"],"properties":{"paper":{"type":"string"},"sources":{"type":"string"},"corrections":{"type":"string"},"table_lookup":{"type":"string"}}}
 output_schema: {"type":"object","properties":{"reviewed_scopes":{"type":"array","items":{"type":"string"}},"findings":{"type":"array","items":{"type":"object","required":["scope_id","claim_quote","source_id","source_quote","explanation","suggestion"],"properties":{"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"source_id":{"type":"string"},"source_quote":{"type":"string"},"explanation":{"type":"string"},"suggestion":{"type":"string"},"replacement":{"type":"string"}},"additionalProperties":false}},"correction_checks":{"type":"array","items":{"type":"object","required":["id","status","scope_id","claim_quote"],"properties":{"id":{"type":"string"},"status":{"type":"string","enum":["consistent","recurs","absent","original_supported"]},"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"evidence_id":{"type":"string"},"evidence_quote":{"type":"string"},"reason":{"type":"string"},"addressed_source_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}},"table_queries":{"type":"array","items":{"type":"object","required":["scope_id","claim_quote","artifact_id"],"properties":{"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"artifact_id":{"type":"string"},"filters":{"type":"object","additionalProperties":{"type":"string"}},"columns":{"type":"array","items":{"type":"string"}},"start_row":{"type":"integer"},"limit":{"type":"integer"},"record":{"type":"integer"},"quote":{"type":"string"}},"additionalProperties":false}},"table_checks":{"type":"array","items":{"type":"object","required":["status","reason"],"properties":{"artifact_id":{"type":"string"},"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"status":{"type":"string","enum":["checked","not_used","unresolved"]},"source_ids":{"type":"array","items":{"type":"string"}},"reason":{"type":"string"},"query_id":{"type":"string"}},"additionalProperties":false}}},"additionalProperties":false}
 ---
@@ -37,8 +37,7 @@ JSON 指针表可用 quote 定位 value 字段或明细中的一至三位无符�
 [{"query_id":"Q1","status":"checked","source_ids":["复制本次回执中实际使用的完整记录 ID"],"reason":"说明核对的结果"},{"query_id":"Q2","status":"unresolved","reason":"说明尚缺的证据"},{"artifact_id":"另一张未使用的节选表 ID","status":"not_used","reason":"说明该表与论文结论无关或独立依据何在"}]
 checked 表示已经核对该句，发现冲突仍须写入 findings。未发起查询的完整表不必重列。not_used 条目留空章节、原句和 source_ids。
 
-## 退回重写时须逐项复核的旧问题
-{{corrections}}
+## 文末修改复核清单的使用规则
 
 其中 chapter_only=true 的 D 编号是本轮分章异议。认可或证据不足时可省略该编号，系统保留异议。有充分依据撤回该项时，用 original_supported 并按原句重新查表。历史 C 编号仍需逐项给出结论。
 
@@ -68,3 +67,13 @@ checked 表示已经核对该句，发现冲突仍须写入 findings。未发起
 - correction_checks：对清单中的每个 id 给一项，含 id、status、scope_id、claim_quote。consistent 表示当前表述与依据一致，逐字摘录能说明正确口径的本轮原句及其所在章节；同一句若有其他当前来源支持的冲突，也不能标 consistent。recurs 表示本轮仍有该问题，将相同 scope_id、claim_quote 写入 findings。通常引用清单 source_id；若在 old_scope_id 所指原章节核对包含完整 old_claim 的原句，可以引用实际查询并核验的新来源，不必强行改回旧证据。跨章节或不同原句仍须使用原依据或其可核实的同源记录。仅当全文未讨论该结论时用 absent，后两个字段填空字符串。清单为空时返回空数组。
 
 已查询窗口的 count_source_id 是独立的匹配计数出处（#count=），绑定当前文件SHA-256和精确筛选条件；可在数量结论中引用其真实文本中的 matched。该出处不是原始数据行，只证明该选择的匹配记录数；不能当作去重对象数、单元格值或整组实验全部通过的证据。纯计数不要求为数量再次翻页，行内数值与条件覆盖仍须按原规则核对。来源版本或筛选改变后须重新查询；不得自行拼造计数出处。
+
+若来源含 reference: 开头的 id，按 citation_number 或引用 key 逐句对照文献节选。先找出原句和节选讨论的同一对象，再逐一比对适用条件、肯定与否定、研究范围和结论方向。若一方说可以、另一方明确说不可以，必须在 findings 登记冲突。claim_quote 须保留原句的引用标记，source_id 用对应的 reference: 完整 id，source_quote 逐字摘录对应节选。仅缺少信息不能断言原文相反。文献 id 不能填入 correction_checks 的 id。
+
+终答中的 findings 只列能逐字举证的实质冲突，不是逐句核对日志。核对一致、数值相等且仅尾零不同的项目不可写入。比较时注意原始记录与论文的精度、单位和分母。对照表中每个章节的覆盖情况由 reviewed_scopes 表示。终答前复核每项冲突的原句、出处和非空修改建议，不能把支持原文的记录写成矛盾。若仍需定位证据，先只返回 table_queries。
+若查表上下文含 validation_claims，须逐句对照 VALIDATING.robustness.checks 的实测明细和 current_totals，核查是否有失败、未覆盖或不一致。不能只看实验表。存在矛盾时在 findings 指出原句并引用对应的检验记录。此类原句不提供修改编号。
+
+只返回单个 JSON 对象，不要代码围栏或解释。章节编号仅用于 reviewed_scopes 和 scope_id。下列是本轮唯一的修改复核清单，清单为空时必须返回 "correction_checks": []。
+
+## 退回重写时须逐项复核的旧问题
+{{corrections}}
