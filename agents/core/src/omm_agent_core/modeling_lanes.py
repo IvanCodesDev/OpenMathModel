@@ -184,7 +184,9 @@ def _review(reports: dict[str, dict[str, Any]]) -> dict[str, Any]:
     elif executed and len(executed) == len(reports) and all(v == "accept" for v in verdicts):
         verdict = "accept"
     reruns = [report.get("rerun") or {} for report in reports.values()]
+    panels = {lane: report["panel"] for lane, report in reports.items() if "panel" in report}
     return {
+        **({"panels": panels} if panels else {}),
         "executed": bool(executed),
         "stalemate": any(r.get("stalemate") for r in reports.values()),
         "verdict": verdict,
@@ -302,6 +304,10 @@ def join_lanes(step: StepRun) -> NodeResult:
         # A stage-wide recommendation requires agreement across all lanes requesting review.
         recommendations = {impact.get("recommended") for impact in impacts.values()}
         recommendation = next(iter(recommendations)) if len(recommendations) == 1 else None
+        # Re-running experiments also regenerates validation for every lane. A repeated
+        # unresolved lane (None) still stops the stage to avoid retrying unchanged evidence.
+        if meta.get("automatic_resolution") and recommendations == {"redo:EXPERIMENTING", "redo:VALIDATING"}:
+            recommendation = "redo:EXPERIMENTING"
         options = {
             o["id"]: {**o, "recommended": o["id"] == recommendation}
             for rec in reviews.values()

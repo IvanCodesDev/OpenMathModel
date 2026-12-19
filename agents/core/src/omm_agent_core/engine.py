@@ -148,7 +148,12 @@ class TaskRunEngine:
         project_id: str,
         inputs: dict[str, Any] | None = None,
         run_id: str | None = None,
+        *,
+        review_patch_sha256: str = "",
     ) -> tuple[TaskRunSnapshot, list[AgentEvent]]:
+        from .review_patch import pin_inputs
+
+        inputs = pin_inputs(inputs or {}, self._scheduler, review_patch_sha256)
         snapshot = TaskRunSnapshot(
             run_id=run_id or self._ids.new_id("run"), project_id=project_id
         )
@@ -192,6 +197,18 @@ class TaskRunEngine:
                 and last.state.value not in snapshot.review_decisions
                 and any(r.get("review_reason") for r in last.lanes.values())):
             return self._after_success(snapshot, last, join_lanes(last), events)
+
+        if (last and last.state is snapshot.state is TaskState.VALIDATING
+                and last.status is StepStatus.SUCCEEDED and not snapshot.force_rerun
+                and not last.lane_order and "validation_repair" in last.outputs):
+            # A single-lane crash can also occur between STEP_SUCCEEDED and RUN_REDO/FAILED.
+            repair = last.outputs["validation_repair"]
+            pending = NodeResult.needs_review(
+                reason=repair["reason"], outputs=last.outputs,
+                review_meta={"gate": "G3", "automatic_resolution": True,
+                             "impact": {"recommended": repair["recommended"]}},
+            )
+            return self._after_success(snapshot, last, pending, events)
 
         target = self._scheduler.select_target(snapshot)
         # 影子在同一份快照上作答，所以在改动快照之前问它。
@@ -332,7 +349,7 @@ class TaskRunEngine:
                        events: list[AgentEvent]) -> AdvanceOutcome:
         target, step_id, attempt = step.state, step.step_id, step.attempt
         # Graph v2 条件边：本步结果满足某条回退条件 → 图替人自动回退（RUN_REDO 带许可），
-        # 先于闸门与前进；轮次用尽（E430）→ 放过，照旧开闸门交人（D2.1「E430→G3」）。
+        # 先于闸门与前进。内部检验无法再修复时保留步骤证据，结束运行。
         # 没有条件边的图（linear-v1）什么都不发生，payload 逐字不变。
         auto_license, auto_refused = self._auto_iteration(snapshot, target, result, attempt)
         if auto_license is not None:
@@ -349,6 +366,17 @@ class TaskRunEngine:
             self._record(snapshot, EventType.RUN_REDO, redo_payload, events)
             return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
         if result.status == NodeResult.NEEDS_REVIEW:
+            meta = result.review_meta or {}
+            if target is TaskState.VALIDATING and meta.get("gate") == "G3" and meta.get("automatic_resolution"):
+                # The step recorded the measurements successfully, but the run cannot publish them.
+                detail = result.review_reason or "未解决的检验问题"
+                if auto_refused is not None:
+                    detail = f"已达到自动修复上限。{detail}"
+                self._record(snapshot, EventType.RUN_FAILED, {
+                    "failed_state": target.value,
+                    "error": f"检验未通过，自动修复已停止。{detail}",
+                }, events)
+                return AdvanceOutcome(AdvanceOutcome.FAILED, snapshot, events)
             review_payload: dict[str, Any] = {
                 "reason": result.review_reason or "review requested",
                 "requested_by_step": step_id,

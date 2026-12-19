@@ -673,8 +673,7 @@ def linear_v1() -> GraphSpec:
 MODELING_V2_MAX_ITERS = 3
 #: modeling-v2 条件边（自动回实验）的轮次上限：设计文档 §9.1「validating → experimenting ≤ 2 自动回实验」。
 MODELING_V2_AUTO_REDO_ITERS = 2
-#: 自动回实验的触发条件：验证节点提的 G3 里系统自己推荐的就是「重做实验」（失败检查占比过半 /
-#: 实验审稿僵持）——图替人执行这条推荐，最多两轮，轮次用尽（E430）才开 G3 交人。
+#: G3 自动回实验的条件。默认运行在轮次耗尽或证据重复时停止，保留失败记录。
 MODELING_V2_AUTO_REDO_WHEN = "review.gate == 'G3' and review.impact.recommended == 'redo:EXPERIMENTING'"
 
 
@@ -688,9 +687,8 @@ def modeling_v2() -> GraphSpec:
     调度器据此**放行或拒绝**回退（没有边 = E410；轮次用尽 = E430 强制交人裁），前进路径与
     linear-v1 逐字相同——影子等价证据照样成立。
 
-    条件边 ``validating → experimenting``：验证节点要开 G3 且系统推荐「重做实验」时，图先自动
-    回实验（≤ ``MODELING_V2_AUTO_REDO_ITERS`` 轮），轮次用尽（E430）才把 G3 交给人——D2.1
-    「E430→G3」。推荐「接受并记录局限」的 G3 照旧直接开门（现有剧本控制流不变）。
+    检验脚本问题优先重跑检验，实验问题回到实验。默认节点的内部 G3 不产生用户审批。
+    历史节点仍可以通过显式闸门请求人工决策。
     多子问题的实验与检验按依赖顺序执行，各自完成后才发布阶段版本。
     """
     base = linear_v1()
