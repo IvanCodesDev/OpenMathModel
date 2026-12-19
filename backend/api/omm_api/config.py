@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -173,6 +174,10 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # A desktop process must not read a developer's server .env, even while
+    # importing the module-level authentication defaults below.
+    if os.environ.get("OMM_DESKTOP_SIDECAR") == "1":
+        return Settings(_env_file=None)
     return Settings()
 
 
