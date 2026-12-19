@@ -7,8 +7,7 @@ import { formatBytes } from "../attachments/limits";
 import type { AttachmentStore } from "../attachments/store";
 import { persistTaskAttachmentExcerpts } from "../attachments/task-attachment-context";
 import { uploadAttachments } from "../attachments/upload";
-import { fetchMe, invalidateMe } from "../auth/api";
-import { openAuthDialog } from "../auth/auth-dialog";
+import { cachedUser, fetchMe, invalidateMe } from "../auth/api";
 import { t } from "../i18n/locale";
 import type { ScreenId } from "../types/screens";
 import {
@@ -52,6 +51,7 @@ import {
 } from "./task-start-state";
 
 const DRAFT_KEY = "openmathmodel.taskDraft.v1";
+const RESUME_PARAM = "resume_task";
 const LEGACY_PROMPT_KEY = "openmathmodelPrompt";
 /** 送入接待判定的单附件正文摘录上限（服务端提示词还会二次截断） */
 const INTAKE_EXCERPT_CHARS = 1200;
@@ -83,9 +83,17 @@ function readDraft(): TaskDraft | null {
   }
 }
 
-function saveDraft(draft: TaskDraft): boolean {
+interface LoginResume {
+  token: string;
+  path: string;
+  expires: number;
+  owner?: string;
+  needsFiles: boolean;
+}
+
+function saveDraft(draft: TaskDraft, resume?: LoginResume): boolean {
   try {
-    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(resume ? { ...draft, resume } : draft));
     return true;
   } catch {
     return false;
@@ -187,11 +195,11 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
   // 接待判定（ADR-0024，轮次理解 → 路由守卫）：只有 route=start 才建任务；拿不准先在
   // 首页对话里提议、下一句确认才启动，缺题面先问，寒暄 / 问知识 / 问文件直接回答。判定
   // 带着首页对话的最近几轮与上一轮提议，「好的，开始吧」才有所指；服务端绝不报错，判定
-  // 失败时按本地强证据给出路由。已写回 project_id 的失败重试跳过判定——那份内容此前已被
+  // 失败时按本地强证据给出路由。已持久化启动请求的失败重试跳过判定——那份内容此前已被
   // 放行过，题面沿用草稿里记下的 task_goal。附件与 @ 引用只是证据：浏览器解析出的摘录随
   // 判定上送，单独的「上传文件」不构成开始建模。
   let goal = draft.task_goal || draft.description;
-  if (!draft.project_id) {
+  if (!draft.project_id && !(draft.run_request_token && draft.task_goal)) {
     options.onProgress("正在确认任务类型…");
     const hasProblemReference = listComposerReferences().some(item => item.kind === "problem");
     const store = options.attachments;
@@ -233,6 +241,11 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
     );
   }
 
+  // 在首次写请求前持久化。项目和运行使用独立键，响应丢失后可重放同一题面。
+  const requestToken = draft.run_request_token ?? crypto.randomUUID().replaceAll("-", "");
+  if (!draft.run_request_token) {
+    persist({ ...draft, run_request_token: requestToken }, "运行请求保存失败，请检查浏览器会话存储权限");
+  }
   // 判定已放行（或重试时此前放行过）：过场遮罩从这里接管视口
   options.onPhase?.("project");
   let projectId = draft.project_id;
@@ -242,7 +255,7 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
       description: goal.slice(0, 2000),
       mode: modeFor(draft),
     };
-    const project = await modelingWorkspaceApi.createProject(projectInput, options.signal);
+    const project = await modelingWorkspaceApi.createProject(projectInput, options.signal, `project-${requestToken}`);
     if (!PROJECT_ID_PATTERN.test(project.id)) throw new Error("项目接口返回了无效的 project_id");
     projectId = project.id;
     persist(
@@ -275,10 +288,6 @@ async function submitDraft(initial: TaskDraft, options: SubmitOptions): Promise<
       ? "附件已就位，正在启动 Agent 工作流…"
       : "项目已创建，正在启动 Agent 工作流…",
   );
-  const requestToken = draft.run_request_token ?? crypto.randomUUID().replaceAll("-", "");
-  if (!draft.run_request_token) {
-    persist({ ...draft, run_request_token: requestToken }, "运行请求保存失败，请检查浏览器会话存储权限");
-  }
   const runInput: CreateTaskRunInput = {
     project_id: projectId,
     goal,
@@ -354,15 +363,55 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
   let pending = false;
   let draft: TaskDraft | undefined;
 
-  function requestAuthentication(message: string): void {
+  function requestAuthentication(message: string, owner?: string): void {
     root.dataset.taskStartState = "auth-required";
     renderStatus(root, message, "error");
-    openAuthDialog({
-      onAuthenticated: () => {
-        if (!options.isDisposed()) run();
-      },
-    });
+    // 独立登录页会卸载控制器。一次性标识和原草稿一起存放，编辑草稿即失效。
+    // 地址里只带随机标识，题面、账户与幂等键都留在本标签页。
+    const next = new URL(window.location.href);
+    const stored = readDraft();
+    if (!demoMode() && draft && stored && sameSubmission(stored, draft)) {
+      const token = crypto.randomUUID();
+      const needsFiles = !!options.attachments?.list().length || !!listComposerReferences().length;
+      const resume = { token, owner, path: next.pathname, needsFiles, expires: Date.now() + 15 * 60_000 };
+      if (saveDraft(stored, resume)) next.searchParams.set(RESUME_PARAM, token);
+    }
+    navigate(`/login?next=${encodeURIComponent(next.pathname + next.search + next.hash)}`);
   }
+
+  // 普通访问、刷新或单独复制返回地址不能触发创建。消费标识先于任何异步请求。
+  async function resumeAfterLogin(): Promise<void> {
+    if (options.isDisposed()) return;
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get(RESUME_PARAM);
+    if (!token) return;
+    url.searchParams.delete(RESUME_PARAM);
+    window.history.replaceState(window.history.state, "", url);
+    if (demoMode()) return;
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      const saved = parseTaskDraft(raw);
+      if (!raw || !saved?.description) return;
+      const resume: LoginResume | undefined = JSON.parse(raw)?.resume;
+      if (resume?.token !== token || resume.path !== url.pathname || !saveDraft(saved)) return;
+      if (!(resume.expires > Date.now())) return;
+      if (resume.needsFiles) {
+        renderStatus(root, "登录后请重新添加本地附件或引用，再发送任务。");
+        return;
+      }
+      const me = await fetchMe();
+      if (!me || options.isDisposed() || pending || sessionStorage.getItem(DRAFT_KEY) !== JSON.stringify(saved)) return;
+      if (resume.owner && resume.owner !== me.user.id) {
+        renderStatus(root, "登录账号已更换，原任务未自动发送。");
+        return;
+      }
+      draft = saved;
+      run();
+    } catch {
+      if (!options.isDisposed()) renderStatus(root, "未能恢复登录前的请求，请检查草稿后重新发送。", "error");
+    }
+  }
+  queueMicrotask(() => void resumeAfterLogin());
 
   function run(): void {
     if (pending || !draft || options.isDisposed()) return;
@@ -430,8 +479,9 @@ function createTaskSubmitter(options: TaskSubmitterOptions): TaskSubmitter {
       overlay?.dismiss();
       options.optimistic?.rollback();
       if (error instanceof WorkspaceApiError && error.status === 401) {
+        const owner = cachedUser()?.user.id;
         invalidateMe();
-        requestAuthentication("登录状态已失效，请重新登录后继续。");
+        requestAuthentication("登录状态已失效，请重新登录后继续。", owner);
         return;
       }
       root.dataset.taskStartState = "error";
@@ -566,6 +616,7 @@ function mountNewTask(root: HTMLElement): () => void {
   });
 
   const persistCurrent = (): boolean => {
+    if (disposed || submitter.isPending()) return true;
     const next: TaskDraft = {
       version: 1,
       description: textarea?.value ?? draft.description,
@@ -576,7 +627,8 @@ function mountNewTask(root: HTMLElement): () => void {
     };
     // 内容一旦变化就丢弃已写回的 project_id 与幂等 token：旧标识只对创建它们的
     // 那份内容有效，带着旧 token 提交新内容会命中幂等键冲突（409）。
-    draft = sameSubmission(draft, next) ? withRetryState(next, draft) : next;
+    const persisted = readDraft();
+    draft = sameSubmission(persisted, next) ? withRetryState(next, persisted) : next;
     return saveDraft(draft);
   };
 
@@ -597,7 +649,7 @@ function mountNewTask(root: HTMLElement): () => void {
     const target = event.target instanceof Element ? event.target : null;
     const taskType = target?.closest<HTMLElement>("[data-task-type]");
     if (taskType) {
-      draft = { ...draft, task_type: taskType.dataset.taskType || draft.task_type };
+      // 等模板更新 active 后读取选择，不能先改掉用于比较的原草稿。
       window.setTimeout(persistCurrent, 0);
       return;
     }

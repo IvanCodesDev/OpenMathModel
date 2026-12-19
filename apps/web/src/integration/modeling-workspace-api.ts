@@ -6,6 +6,8 @@ import type {
   TaskRun,
 } from "@openmathmodel/contracts";
 import { requestTimeoutSeconds } from "../preferences/network-preferences";
+import { autoRetryEnabled } from "../preferences/agent-preferences";
+import { fetchJsonWithRetry } from "./fetch-retry";
 
 export interface TaskRunActionInput {
   action: "approve" | "pause" | "resume" | "retry";
@@ -46,36 +48,33 @@ export class WorkspaceApiError extends Error {
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
-}
-
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   // 高级设置「请求超时」：超时信号与调用方自己的中止信号并联，谁先触发听谁的。
   const timeoutSeconds = requestTimeoutSeconds();
   const timeout = AbortSignal.timeout(timeoutSeconds * 1000);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
   let response: Response;
+  let payload: unknown;
   try {
-    response = await fetch(path, {
+    ({ response, payload } = await fetchJsonWithRetry(() => fetch(path, {
       ...init,
-      signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      signal,
       credentials: "same-origin",
-      headers: {
-        Accept: "application/json",
-        ...init.headers,
-      },
-    });
+      headers,
+    }), {
+      enabled: autoRetryEnabled(),
+      method: init.method ?? "GET",
+      idempotent: !!headers.get("Idempotency-Key"),
+      signal,
+    }));
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
       throw new Error(`请求超过 ${timeoutSeconds} 秒未响应，已中止；可在设置中心「高级设置」调整请求超时。`);
     }
     throw error;
   }
-  const payload = await readJson(response);
   if (!response.ok) {
     throw new WorkspaceApiError(response.status, (payload ?? {}) as ErrorEnvelope);
   }
@@ -150,6 +149,42 @@ export interface StageOutputsPayload {
   delivery_manifest: import("@openmathmodel/contracts").DeliveryManifest | null;
 }
 
+export interface StageVersionInfo {
+  version: number;
+  schema_id: string;
+  content_hash: string;
+  status: string;
+  created_at: string;
+  producer_step_id: string | null;
+}
+
+export interface StageVersionHistory {
+  run_id: string;
+  node: string;
+  versions: StageVersionInfo[];
+  next_before: number | null;
+}
+
+type StageChangeKind = "added" | "removed" | "changed" | "reordered";
+export interface StageVersionComparison {
+  run_id: string;
+  node: string;
+  base: StageVersionInfo;
+  target: StageVersionInfo;
+  lane_id: string | null;
+  counts: Record<StageChangeKind, number>;
+  changes: Array<{
+    kind: StageChangeKind;
+    before_path: string | null;
+    after_path: string | null;
+    before: string | null;
+    after: string | null;
+    truncated: boolean;
+    delta: string | null;
+  }>;
+  next_offset: number | null;
+}
+
 interface StageOutputVersion {
   run_id: string;
   node: string;
@@ -180,11 +215,14 @@ export interface ArtifactPreviewPayload {
 }
 
 export const modelingWorkspaceApi = {
-  createProject(input: CreateProjectInput, signal?: AbortSignal): Promise<Project> {
+  createProject(input: CreateProjectInput, signal?: AbortSignal, requestToken?: string): Promise<Project> {
     return request<Project>("/api/v1/projects", {
       method: "POST",
       signal,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(requestToken ? { "Idempotency-Key": requestToken } : {}),
+      },
       body: JSON.stringify(input),
     });
   },
@@ -217,6 +255,28 @@ export const modelingWorkspaceApi = {
   getStageOutputs(runId: string, signal?: AbortSignal): Promise<StageOutputsPayload> {
     return request<StageOutputsPayload>(
       `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs`,
+      { signal },
+    );
+  },
+
+  listStageVersions(runId: string, node: string, options: { before?: number; limit?: number } = {}, signal?: AbortSignal) {
+    const params = new URLSearchParams();
+    if (options.before !== undefined) params.set("before", String(options.before));
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    return request<StageVersionHistory>(
+      `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs/${encodeURIComponent(node)}/versions?${params}`,
+      { signal },
+    );
+  },
+
+  compareStageVersions(runId: string, node: string, base: number, target: number,
+    options: { lane_id?: string; offset?: number; limit?: number } = {}, signal?: AbortSignal) {
+    const params = new URLSearchParams({ base: String(base), target: String(target) });
+    if (options.lane_id !== undefined) params.set("lane_id", options.lane_id);
+    if (options.offset !== undefined) params.set("offset", String(options.offset));
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    return request<StageVersionComparison>(
+      `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs/${encodeURIComponent(node)}/compare?${params}`,
       { signal },
     );
   },
@@ -403,4 +463,5 @@ export const WORKSPACE_EVENT_TYPES = [
   "approval.requested",
   "approval.resolved",
   "artifact.published",
+  "paper.export.finished",
 ] as const;

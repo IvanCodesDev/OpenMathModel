@@ -46,8 +46,10 @@ import { referenceRows, summarizeReferences } from "./paper-references";
 import type { PlanDecisionView } from "./plan-decision";
 import {
   describePlanDecision,
+  fallbackCondition,
   languageLabel,
   planProposalStamp,
+  planRoleLabel,
   recommendedPlan as pickRecommendedPlan,
 } from "./plan-decision";
 import {
@@ -893,7 +895,11 @@ function planDetail(
   };
 
   const approach = el("div");
-  approach.append(el("h2", "", t("建模思路")), richBlock(plan.approach));
+  const role = planRoleLabel(plan);
+  const title = role ? `${t("建模思路")} · ${t(role)}` : t("建模思路");
+  approach.append(el("h2", "", title), richBlock(plan.approach));
+  const condition = fallbackCondition(plan);
+  if (condition) approach.append(el("p", "", `${t("启用条件")}：${condition}`));
   detail.append(approach);
 
   // 实现语言随 G1 一并确认（设计 §7.4）：有就亮出来；旧运行没有该键则不猜
@@ -973,17 +979,15 @@ function renderModelPanel(root: HTMLElement, proposal: PlanProposal): void {
       const row = el("button", "focused-plan-row");
       row.type = "button";
       row.dataset.stagePlanId = plan.id;
+      if (plan.id === proposal.recommended_plan_id) row.dataset.stagePlanRecommended = "true";
       const selected = plan.id === focusedPlan.id;
       if (selected) row.classList.add("selected");
       const title = el("strong", "", `${t("方案")} ${plan.id} `);
-      // 标题旁的角色标：用户确认采用的那一案改标「已采用」（推荐 / 备选的来龙去脉
-      // 在结论条里），其余行照旧标推荐主方案 / 备选方案。标题列是定宽网格列，
-      // 徽标做成同一枚 <small> 而不是再加一个元素，避免换行把这一行撑高。
+      // 标题沿用单个徽标。确认后优先显示决策，详情始终保留建模角色。
       const adopted = decision !== null && plan.id === decision.chosenPlanId;
-      const role = adopted
-        ? `（${t("已采用")}）`
-        : plan.id === proposal.recommended_plan_id ? `（${t("推荐主方案")}）` : `（${t("备选方案")}）`;
-      const small = el("small", adopted ? "stage-plan-adopted" : "", role);
+      const legacy = plan.id === proposal.recommended_plan_id ? "推荐主方案" : "备选方案";
+      const label = adopted ? "已采用" : planRoleLabel(plan) ?? legacy;
+      const small = el("small", adopted ? "stage-plan-adopted" : "", `（${t(label)}）`);
       if (adopted) small.dataset.stagePlanAdopted = decision.optionId;
       title.append(small);
       // R1：行内摘要只放第一句，全文在下方方案详情；风险独占第二行，单行省略兜底在 CSS
@@ -1196,6 +1200,8 @@ function renderImplementationPanel(
   const confirmed = decision !== null && decision.chosenPlanId === plan.id;
   const subtitle = [`${t(confirmed ? "来自已确认的方案" : "来自方案")} ${plan.id}（${plan.name}）`];
   const language = languageLabel(plan.language);
+  const role = planRoleLabel(plan);
+  if (role) subtitle.push(t(role));
   if (language) subtitle.push(`${t("实现语言")} ${language}`);
   heading.append(el("h1", "", t("实现计划")), el("p", "", subtitle.join(" · ")));
   header.append(heading, el("span", "focused-template-status neutral", `${plan.steps.length} ${t("步")}`));
@@ -1209,7 +1215,10 @@ function renderImplementationPanel(
     item.append(richInline(step));
     steps.append(item);
   });
-  stepsSection.append(stepsTitle, steps);
+  stepsSection.append(stepsTitle);
+  const condition = fallbackCondition(plan);
+  if (condition) stepsSection.append(el("p", "", `${t("启用条件")}：${condition}`));
+  stepsSection.append(steps);
 
   const template = el("section", "focused-template");
   template.append(header, stepsSection);
@@ -1282,7 +1291,7 @@ function renderExperimentsPanel(root: HTMLElement, summary: ExperimentSummary): 
   const conclusion = panel.querySelector<HTMLElement>(".focused-report-conclusion");
   if (conclusion) {
     const verdict = VERDICT_COPY[validation?.verdict ?? ""]
-      ?? { icon: "check-circle", label: "实验已完成", tone: "pass" };
+      ?? { icon: "info", label: "实验已完成", tone: "warn" };
     // 结论条按判定结果着色：未通过是红叉、保留意见是黄色警示，不能一律绿色
     conclusion.classList.remove("is-pass", "is-warn", "is-fail");
     conclusion.classList.add(`is-${verdict.tone}`);

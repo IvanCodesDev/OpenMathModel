@@ -1,6 +1,8 @@
 /** 认证与账户接口客户端：同源 Cookie 会话，统一错误结构 {code, message}。 */
 
 import { requestTimeoutSeconds } from "../preferences/network-preferences";
+import { autoRetryEnabled } from "../preferences/agent-preferences";
+import { fetchJsonWithRetry } from "../integration/fetch-retry";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -224,12 +226,15 @@ interface RequestOptions {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   let response: Response;
+  let payload: unknown;
   // FormData 的 multipart 边界由浏览器生成，显式设置 Content-Type 反而会破坏请求体。
   const isFormData = options.body instanceof FormData;
   const timeoutSeconds = requestTimeoutSeconds();
   try {
-    response = await fetch(path, {
-      method: options.method ?? "GET",
+    const signal = AbortSignal.timeout(timeoutSeconds * 1000);
+    const method = options.method ?? "GET";
+    ({ response, payload } = await fetchJsonWithRetry(() => fetch(path, {
+      method,
       headers: options.body !== undefined && !isFormData ? { "Content-Type": "application/json" } : undefined,
       body: options.body === undefined
         ? undefined
@@ -238,20 +243,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
           : JSON.stringify(options.body),
       credentials: "same-origin",
       // 高级设置「请求超时」：账户接口都是小请求，统一挂用户配置的超时。
-      signal: AbortSignal.timeout(timeoutSeconds * 1000),
-    });
+      signal,
+    }), { enabled: autoRetryEnabled(), method, idempotent: false, signal }));
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
       throw new ApiError(0, "TIMEOUT", `请求超过 ${timeoutSeconds} 秒未响应，已中止；可在设置中心「高级设置」调整请求超时。`);
     }
     throw new ApiError(0, "NETWORK_ERROR", "无法连接服务，请确认后端已启动");
-  }
-
-  let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
   }
 
   if (!response.ok) {

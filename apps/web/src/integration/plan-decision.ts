@@ -16,6 +16,22 @@ import type { PlanProposal } from "@openmathmodel/contracts";
 export type PlanOption = PlanProposal["plans"][number];
 export type PlanDecision = NonNullable<PlanProposal["decision"]>;
 
+const PLAN_ROLES: Record<NonNullable<PlanOption["role"]>, string> = {
+  primary: "主候选方案",
+  baseline: "可用基线",
+  fallback: "条件回退",
+  candidate: "候选方案",
+};
+
+/** 角色由提案人指定，推荐与最终采用是独立的决定。旧任务不按 A/B/C 猜测角色。 */
+export function planRoleLabel(plan: PlanOption): string | null {
+  return (plan.role && PLAN_ROLES[plan.role]) ?? null;
+}
+
+export function fallbackCondition(plan: PlanOption): string | null {
+  return plan.role === "fallback" ? plan.fallback_condition?.trim() || null : null;
+}
+
 /** G1 选项 id 约定（与 skills `_g1_review` / backend `_plan_decision` 一致）。 */
 export const G1_APPROVE_OPTION_ID = "approve";
 export const G1_ADOPT_OPTION_PREFIX = "adopt:";

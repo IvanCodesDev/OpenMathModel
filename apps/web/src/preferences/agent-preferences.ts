@@ -11,13 +11,13 @@ const SETTINGS_KEY = "openmathmodelSettings";
 
 function savedSettings(): Record<string, unknown> {
   try {
-    return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") as Record<string, unknown>;
+    return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") ?? {};
   } catch {
     return {};
   }
 }
 
-/** 自动重试失败请求：网络错误与 429 限流按退避重试，最多 3 次。 */
+/** 网络错误、限流和服务暂时不可用时最多重试 3 次。 */
 export function autoRetryEnabled(): boolean {
   return savedSettings().retryRequest !== false;
 }

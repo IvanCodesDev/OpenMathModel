@@ -205,6 +205,14 @@ function renderStatus(root: HTMLElement, screen: ScreenId, view: ModelingWorkspa
 /** 用户在审批门里手选的那一项（ADR-0013 第 14 项）；null 表示沿用服务端预选。 */
 let chosenApprovalOption: ChosenApprovalOption | null = null;
 
+// Preview only. The existing confirmation action is the sole decision submission.
+function previewPlanChoice(root: HTMLElement, choice: string): void {
+  const plans = root.querySelectorAll<HTMLElement>("[data-stage-plan-id]");
+  Array.from(plans).find(row => choice === "approve"
+    ? row.dataset.stagePlanRecommended === "true"
+    : choice === `adopt:${row.dataset.stagePlanId}`)?.click();
+}
+
 function withChosenOption(
   view: ModelingWorkspaceView,
   action: ModelingWorkspaceView["agent"]["action"],
@@ -2227,6 +2235,12 @@ export function mountModelingWorkspace(screen: ScreenId): void {
   let eventSource: EventSource | undefined;
   let refreshTimer: number | undefined;
   let reconnectTimer: number | undefined;
+  let reconnectDelay = 600;
+  let refreshVersion = 0;
+  let appliedVersion = 0;
+  let refreshing = false;
+  let refreshPending = false;
+  let unavailable = false;
   let lastSequence: number | undefined;
   // 首连回放的边界：连接那一刻快照里的最大事件序号。序号不超过它的都是历史，
   // 用来决定活动流的落点（见 resolveStreamHost）。连接后冻结，不随刷新推进，
@@ -2289,9 +2303,14 @@ export function mountModelingWorkspace(screen: ScreenId): void {
   document.addEventListener("omm:opening-analysis-done", onOpeningDone);
 
   const refresh = async (showError = true): Promise<void> => {
+    if (disposed || unavailable) return;
+    const version = ++refreshVersion;
     try {
       const view = await modelingWorkspaceApi.get(runId, abortController.signal);
-      if (disposed) return;
+      // 操作后的主动刷新可能赶在重试中的旧快照前返回，不允许旧响应把页面倒退。
+      if (disposed || unavailable || version < appliedVersion
+        || (view.latest_event_sequence ?? 0) < (currentView?.latest_event_sequence ?? 0)) return;
+      appliedVersion = version;
       // 首屏快照没有“上一个状态”，此时不提醒：用户刚打开页面，不该被历史状态打扰。
       const previousStatus = currentView?.run_status;
       const showDelivery = currentScreen === "editor" && previousStatus !== undefined
@@ -2338,33 +2357,55 @@ export function mountModelingWorkspace(screen: ScreenId): void {
       }
       // 并发的刷新（SSE 事件触发）同样等对话拉齐，不抢在恢复之前渲染
       await conversationReady;
-      if (disposed) return;
+      if (disposed || unavailable || currentView !== view) return;
       if (showDelivery) switchStage("complete");
       else renderWorkspace(root, currentScreen, view);
       // 五类页面正文（数据画像/方案/实验/论文/交付）：拉取失败或阶段未产出
       // 时保留演示模板，绝不阻断主视图刷新；渲染器内部按 updated_at 幂等。
       void modelingWorkspaceApi.getStageOutputs(runId, abortController.signal)
         .then(outputs => {
-          if (!disposed) renderStageContent(root, outputs);
+          if (!disposed && !unavailable && currentView === view) renderStageContent(root, outputs);
         })
         .catch(() => undefined);
     } catch (error) {
-      if (disposed || (error instanceof DOMException && error.name === "AbortError")) return;
+      if (disposed || unavailable || version < appliedVersion
+        || (error instanceof DOMException && error.name === "AbortError")) return;
+      if (error instanceof WorkspaceApiError && [401, 403, 404].includes(error.status)) {
+        unavailable = true;
+        eventSource?.close();
+        if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      }
       if (error instanceof WorkspaceApiError && error.status === 404) {
         // 运行已不存在（如本地库重置）时清除活动身份，其余流程页可回到演示态自愈；
         // 当前页仍按错误语义原位提示。启动恢复记录一并清掉，下次开机不再跳向死链。
-        sessionStorage.removeItem(ACTIVE_RUN_KEY);
-        sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+        if (sessionStorage.getItem(ACTIVE_RUN_KEY) === runId) {
+          sessionStorage.removeItem(ACTIVE_RUN_KEY);
+          sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+        }
         forgetLastTask(runId);
         hideTaskTodos(root);
       }
-      if (showError) renderError(root, error);
+      if (showError || unavailable) renderError(root, error);
     }
   };
 
   const scheduleRefresh = (): void => {
-    if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(() => void refresh(false), 80);
+    // 连续的事件不能无限推迟刷新。慢请求期间只合并出一次后续刷新。
+    if (disposed || unavailable || refreshTimer !== undefined) return;
+    if (refreshing) {
+      refreshPending = true;
+      return;
+    }
+    refreshTimer = window.setTimeout(async () => {
+      refreshTimer = undefined;
+      refreshing = true;
+      await refresh(false);
+      refreshing = false;
+      if (refreshPending) {
+        refreshPending = false;
+        scheduleRefresh();
+      }
+    }, 80);
   };
 
   /**
@@ -2392,7 +2433,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
   };
 
   const connectEvents = (): void => {
-    if (disposed || streamEnded) return;
+    if (disposed || unavailable || streamEnded) return;
     // 活动流完全由事件重建：正常路径 hydrateHistory 已拉完历史（lastSequence
     // 就位），这里只接增量；水合失败时 lastSequence 为空，让服务端从头回放兜底。
     // 快照的 latest_event_sequence 不能拿来当首连起点——那等于宣称「历史我都
@@ -2400,41 +2441,55 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     replayThrough ??= currentView?.latest_event_sequence ?? 0;
     const url = new URL(`/api/v1/task-runs/${encodeURIComponent(runId)}/events`, window.location.origin);
     if (lastSequence) url.searchParams.set("after", String(lastSequence));
-    eventSource = new EventSource(`${url.pathname}${url.search}`);
+    const source = new EventSource(`${url.pathname}${url.search}`);
+    eventSource = source;
+    const active = () => !disposed && !unavailable && !streamEnded && source === eventSource;
+    const reconnect = (): void => {
+      if (!active()) return;
+      source.close();
+      eventSource = undefined;
+      // EventSource 不暴露 HTTP 状态，快照请求负责识别登录过期和任务删除。
+      scheduleRefresh();
+      reconnectTimer = window.setTimeout(connectEvents, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+    };
+    source.addEventListener("open", () => {
+      if (active() && reconnectDelay > 600) scheduleRefresh();
+    });
     const onWorkspaceEvent = (event: Event): void => {
+      if (!active()) return;
       const message = event as MessageEvent;
       const sequence = Number(message.lastEventId);
-      if (Number.isSafeInteger(sequence) && sequence > 0) {
-        lastSequence = Math.max(lastSequence ?? 0, sequence);
-      }
-      // SSE 帧携带完整事件体：喂给活动流（内部按 sequence 去重，重连不重复）
+      // 只有归属与内容都正确的帧才推进游标，坏帧之后从上一条重新读。
       try {
         const frame = JSON.parse(String(message.data));
-        ingestStreamEvent(root, frame, Number(frame?.sequence) <= (replayThrough ?? 0), runId, abortController.signal);
+        if (!Number.isSafeInteger(sequence) || sequence <= 0 || frame?.sequence !== sequence
+          || frame.run_id !== runId || frame.type !== event.type) return reconnect();
+        if (sequence <= (lastSequence ?? 0)) return;
+        ingestStreamEvent(root, frame, sequence <= (replayThrough ?? 0), runId, abortController.signal);
+        lastSequence = sequence;
+        reconnectDelay = 600;
       } catch {
-        // 单帧事件体异常只影响一行过程展示，不阻断视图刷新
+        return reconnect();
       }
       scheduleRefresh();
     };
-    WORKSPACE_EVENT_TYPES.forEach(type => eventSource?.addEventListener(type, onWorkspaceEvent));
-    eventSource.addEventListener("stream.end", () => {
+    WORKSPACE_EVENT_TYPES.forEach(type => source.addEventListener(type, onWorkspaceEvent));
+    source.addEventListener("stream.end", () => {
+      if (!active()) return;
       streamEnded = true;
       scheduleRefresh();
-      eventSource?.close();
+      source.close();
     });
-    eventSource.addEventListener("error", () => {
-      eventSource?.close();
-      if (disposed || streamEnded) return;
-      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
-      reconnectTimer = window.setTimeout(connectEvents, 600);
-    });
+    source.addEventListener("error", reconnect);
   };
 
   // 终态之后运行被重新打开时重接事件流（after=lastSequence，只接新增量）。两条路
   // 都会走到这里：refresh 看见非终态快照（重试失败阶段）、对话层受理修订成功广播
   // omm:run-reopened（ADR-0013）。
   const reopenStream = (): void => {
-    if (disposed) return;
+    if (disposed || unavailable) return;
+    reconnectDelay = 600;
     streamEnded = false;
     eventSource?.close();
     if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
@@ -2522,6 +2577,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
         approvalId: currentView.pending_approval.id,
         optionId: approvalOption.dataset.approvalOption,
       };
+      previewPlanChoice(root, chosenApprovalOption.optionId);
       renderAgent(root, currentScreen, currentView);
       return;
     }
@@ -2634,6 +2690,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     if (!(select instanceof HTMLSelectElement) || !currentView?.pending_approval
       || select.dataset.approvalPicker !== currentView.pending_approval.id) return;
     chosenApprovalOption = { approvalId: currentView.pending_approval.id, optionId: select.value };
+    previewPlanChoice(root, select.value);
     renderAgent(root, currentScreen, currentView);
   };
   root.addEventListener("change", onApprovalChange);
@@ -2675,6 +2732,7 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     root.removeEventListener("change", onApprovalChange);
     root.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("pagehide", cleanup);
+    window.removeEventListener("online", onOnline);
   };
   activeCleanup = cleanup;
   window.addEventListener("pagehide", cleanup, { once: true });
@@ -2691,17 +2749,32 @@ export function mountModelingWorkspace(screen: ScreenId): void {
     element.dataset.workspaceLoading = "true";
     if (element instanceof HTMLButtonElement) element.disabled = true;
   });
-  void refresh().then(async () => {
-    if (disposed || !currentView) return;
+  const initialize = async (): Promise<void> => {
+    await refresh();
+    if (disposed || unavailable || !currentView) return;
     // 先把 replayThrough 冻结在快照序号上（水合本身会推高 lastSequence，
     // 不能反过来把水合期间产生的新事件也算成历史）。
     replayThrough ??= currentView.latest_event_sequence ?? 0;
     await hydrateHistory();
-    if (disposed) return;
+    if (disposed || unavailable) return;
     // 历史就位、布局不再被整段轨迹顶动：此刻再渲染一次，让审批门的选项列表
     // 按最终位置滚进视野（revealApprovalOptions 在此之前一律不滚也不记账）。
     root.dataset.streamHydrated = "true";
     renderWorkspace(root, currentScreen, currentView);
     connectEvents();
-  });
+    // 水合期间可能产生新事件，它们已被历史接口取走，首条 SSE 不会再通知。
+    if ((lastSequence ?? 0) > (currentView.latest_event_sequence ?? 0)) scheduleRefresh();
+  };
+  const onOnline = (): void => {
+    if (disposed || unavailable) return;
+    if (!currentView && root.dataset.integrationState === "error") {
+      root.dataset.integrationState = "loading";
+      void initialize();
+    } else if (root.dataset.streamHydrated === "true") {
+      if (!streamEnded && !eventSource) reopenStream();
+      scheduleRefresh();
+    }
+  };
+  window.addEventListener("online", onOnline);
+  void initialize();
 }

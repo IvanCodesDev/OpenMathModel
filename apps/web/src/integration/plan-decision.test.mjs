@@ -10,9 +10,11 @@ const { outputText } = ts.transpileModule(source, {
 });
 const {
   describePlanDecision,
+  fallbackCondition,
   focusedPlan,
   languageLabel,
   planProposalStamp,
+  planRoleLabel,
   recommendedPlan,
   LANGUAGE_LABELS,
 } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(outputText)}`);
@@ -31,6 +33,16 @@ const legacy = JSON.parse(
     "utf8",
   ),
 );
+
+test("方案角色、回退条件与采用结果独立，旧记录不猜角色", () => {
+  assert.deepEqual(fixture.plans.map(planRoleLabel), ["主候选方案", "可用基线", "条件回退"]);
+  assert.equal(planRoleLabel(focusedPlan(fixture)), "可用基线");
+  assert.equal(planRoleLabel({ role: "candidate" }), "候选方案");
+  assert.equal(planRoleLabel(legacy.plans[0]), null);
+  assert.equal(fallbackCondition(fixture.plans[2]), fixture.plans[2].fallback_condition);
+  assert.equal(fallbackCondition({ role: "primary", fallback_condition: "无效" }), null);
+  assert.equal(fallbackCondition({ role: "fallback", fallback_condition: "  " }), null);
+});
 
 test("decision: fixture ledger adopt:B → chosen B, not as recommended, comment kept verbatim", () => {
   assert.deepEqual(describePlanDecision(fixture), {
