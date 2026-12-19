@@ -15,7 +15,7 @@
 - **Agent 过程可见、可控**：使用显式状态机推进任务，支持人工确认、暂停、恢复、重试和事件回放。
 - **实验可复现**：数据版本、参数、随机种子、指标、日志和产物都纳入统一运行记录。
 - **专业知识可复用**：赛题库、优秀论文库、方法库和数据 Recipe 为后续任务提供结构化上下文。
-- **面向本地与云端**：Web、API 和 Worker 已有工程实现，桌面端按 Tauri 2 + 本地执行桥接方向建设。
+- **面向本地与云端**：桌面版在本机运行建模服务，Web 版支持自托管。桌面用户可按项目选择是否同步文件。
 
 ## 当前实现
 
@@ -27,7 +27,7 @@
 | Worker / Tools | 已接入 API 调度 | 独立 Worker 从 PostgreSQL 领取任务，复用工作流执行器；工具层提供隔离工作区、工具允许列表和 Python 子进程执行 |
 | Contracts | 可校验与生成 | OpenAPI + JSON Schema，生成 Python 模型与 TypeScript 类型，提供兼容性检查 |
 | Data | 管线已建立 | 来源注册、采集、校验、内容寻址、结构化题面与前端知识库快照 |
-| Desktop | 设计与骨架阶段 | 规划复用 Web UI，补充本地文件、密钥库、Python sidecar、离线模式和桌面通知 |
+| Desktop | Windows 已验证，macOS 真机交互待验 | Tauri 2 复用现有 Web 界面，内置 Python 建模服务，支持本地工作区、系统密钥库和按项目同步 |
 
 ## 建模主流程
 
@@ -42,6 +42,10 @@ flowchart LR
 ```
 
 ## 快速开始
+
+**桌面版**　请参阅[安装与构建说明](./apps/desktop/README.md)。Windows 安装包内置 Python 和科学计算依赖，项目保存在本地。只有选定项目、指定同步方向并确认后，才会执行[云端文件同步](./docs/development/desktop-sync.md)。
+
+**自行部署 Web 与 API**　按以下步骤安装并启动服务。
 
 ### 1. 首次安装
 
@@ -174,7 +178,7 @@ _架构图同时呈现当前模块和演进方向；当前实际调用链以文�
 | 路径 | 职责 |
 |---|---|
 | [`apps/web`](./apps/web) | React Web 产品与 14 个页面 |
-| [`apps/desktop`](./apps/desktop) | Tauri 桌面端入口与原生能力边界 |
+| [`apps/desktop`](./apps/desktop) | 桌面版安装、构建与本地运行说明 |
 | [`backend/api`](./backend/api) | HTTP、鉴权、任务控制、事件与 Artifact API |
 | [`backend/worker`](./backend/worker) | 队列、租约、事件日志与隔离执行；独立工作流进程由 API 包提供入口 |
 | [`agents`](./agents) | Agent 内核、技能、工具、Prompt 与评测 |
