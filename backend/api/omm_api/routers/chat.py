@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from ..chat_turns import ChatTurnHub, sse_line, terminal_event_for
 from ..client_actions import ClientActionResult, ClientActionSession
 from ..conversation_agent import prepare_reply
+from ..knowledge_citations import KnowledgeCitations
 from omm_agent_tools.web_research import PublicWeb, research_request
 from ..db import get_db
 from ..deps import AuthContext, get_auth_context
@@ -65,6 +66,7 @@ from ..schemas import (
     LlmTestRequest,
 )
 from ..usage import enforce_budget, record_stream_usage, record_usage
+from ..version_queries import version_reply
 from .task_runs import get_owned_run
 
 logger = logging.getLogger("omm.chat")
@@ -198,6 +200,7 @@ class PreparedCall:
     route_meta: Optional[dict[str, Any]]
     #: 非 None = Auto 模式，待判定：(问题, 微上下文, 上轮难度, 上轮接口, 继承轮数)
     auto: Optional[tuple[str, str, Optional[int], Optional[str], int]]
+    citations: KnowledgeCitations = field(default_factory=KnowledgeCitations)
 
 
 UsageHook = Callable[[str, ChatOutcome, Optional[int]], None]
@@ -367,7 +370,8 @@ def _home_steps(
     settings = request.app.state.settings
     web = PublicWeb(settings.web_research_enabled, settings.brave_search_api_key.get_secret_value())
     return prepare_reply(prepared.messages, intake, decide, attachments, question=question,
-                         web=web, web_only=web_only, web_search=web_search, client=client), allowed_chain
+                         web=web, web_only=web_only, web_search=web_search, client=client,
+                         citations=prepared.citations), allowed_chain
 
 
 @chat_router.post("")
@@ -396,9 +400,11 @@ def chat(
             prepared.gated, prepared.messages, model=prepared.model, chain=chain, images=prepared.images
         )
         record_outcome("chat", outcome, route_meta.get("difficulty") if route_meta else None)
+        reply, citation_meta = prepared.citations.check(outcome.text)
         return {
             **agent_meta,
-            "reply": outcome.text,
+            **citation_meta,
+            "reply": reply,
             "reasoning": outcome.reasoning,
             "model": outcome.model,
             "endpoint": outcome.endpoint.name,
@@ -425,16 +431,17 @@ def chat(
             except ApiError as exc:
                 yield sse_line({"type": "error", "code": exc.code, "message": exc.message})
                 return
-        for event in stream_events(
+        upstream = stream_events(
             prepared.gated,
             prepared.messages,
             model=prepared.model,
             chain=reply_chain,
             extra_meta=extra_meta,
             images=prepared.images,
-        ):
+        )
+        for event in prepared.citations.stream(upstream):
             if event.get("type") == "meta":
-                meta = event
+                meta.update(event)
             elif event.get("type") == "done":
                 record_stream_done(meta, event)
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -478,6 +485,21 @@ def start_chat_turn(
     hub = _hub(request)
     if hub.has_running(ctx.user.id, body.scope_id):
         raise ApiError(409, "CHAT_TURN_IN_PROGRESS", "上一轮回复还在生成中，请等它结束或先暂停")
+    if (body.scope_id.startswith("run_") and not body.opening and not body.client_tools
+            and not body.images and not body.attachments):
+        reply = version_reply(db, body.scope_id, body.text)
+        if reply is not None:
+            # This local lookup has no upstream usage or deferred run-control action.
+            def local_events() -> Iterator[dict[str, Any]]:
+                yield {"type": "meta", "source": "stage_versions"}
+                yield {"type": "delta", "text": reply}
+                yield {"type": "done", "usage": {}, "elapsed_ms": 0}
+
+            return {"turn": hub.start(
+                user_id=ctx.user.id, scope_id=body.scope_id, text=body.text, opening=False,
+                attachments=[], producer=local_events,
+                persist=not body.transient and bool(privacy_settings_of(ctx.user).get("save_history", True)),
+            )}
     # 接待结论只属于首页对话（ADR-0024）：任务页有自己的运行状态块
     intake = None if body.scope_id.startswith("run_") else body.intake
     client = ClientActionSession(body.client_tools) if body.client_tools and not body.opening else None
@@ -539,7 +561,7 @@ def start_chat_turn(
                                                web_search=False if body.opening else body.web_search, client=client)
             yield from steps
             chain = allowed_chain()
-        yield from stream_events(
+        upstream = stream_events(
             prepared.gated,
             prepared.messages,
             model=prepared.model,
@@ -547,6 +569,7 @@ def start_chat_turn(
             extra_meta={"route": route_meta} if route_meta else None,
             images=prepared.images,
         )
+        yield from prepared.citations.stream(upstream)
 
     def before_finish(_terminal: dict[str, Any]) -> Iterator[dict[str, Any]]:
         # 回复已经说完（或出错收尾）：现在才真正执行计划里的动作。用户 stop 了不会走到这里。

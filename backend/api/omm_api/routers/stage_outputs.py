@@ -31,7 +31,9 @@ from ..experiment_replay import (
     verify_stage_result,
 )
 from ..orm import DeviceReplayJobRow, ReplayVerificationRow, StageOutputRow
+from ..stage_comparison import Comparison, VersionHistory, compare, history
 from ..stage_outputs import StageState, build_stage_outputs, problem_frame
+from ..stage_versions import MAX_STAGE_VERSION, verified_stage_content
 from .task_runs import get_owned_run
 
 router = APIRouter(prefix="/v1/task-runs", tags=["stage-outputs"])
@@ -253,6 +255,33 @@ def get_stage_outputs(
     return build_stage_outputs(session, run, request.app.state.blobs)
 
 
+@router.get("/{run_id}/stage-outputs/{node}/versions")
+def list_stage_versions(
+    run_id: str, node: str, response: Response,
+    before: int | None = Query(default=None, ge=1, le=MAX_STAGE_VERSION),
+    limit: int = Query(default=20, ge=1, le=100),
+    ctx: AuthContext = Depends(get_auth_context), session: Session = Depends(get_session),
+) -> VersionHistory:
+    get_owned_run(session, ctx, run_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return history(session, run_id, node, before=before, limit=limit)
+
+
+@router.get("/{run_id}/stage-outputs/{node}/compare")
+def compare_stage_versions(
+    run_id: str, node: str, response: Response,
+    base: int = Query(ge=1, le=MAX_STAGE_VERSION),
+    target: int = Query(ge=1, le=MAX_STAGE_VERSION),
+    lane_id: str | None = Query(default=None, min_length=1, max_length=64),
+    offset: int = Query(default=0, ge=0, le=MAX_STAGE_VERSION),
+    limit: int = Query(default=25, ge=1, le=100),
+    ctx: AuthContext = Depends(get_auth_context), session: Session = Depends(get_session),
+) -> Comparison:
+    get_owned_run(session, ctx, run_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return compare(session, run_id, node, base, target, lane_id=lane_id, offset=offset, limit=limit)
+
+
 @router.get("/{run_id}/stage-outputs/{node}", response_model=StageOutputVersion, response_model_exclude_unset=True)
 def get_stage_output_version(
     run_id: str, node: str, version: int = Query(ge=1),
@@ -260,13 +289,19 @@ def get_stage_output_version(
     ctx: AuthContext = Depends(get_auth_context), session: Session = Depends(get_session),
 ) -> StageOutputVersion:
     get_owned_run(session, ctx, run_id)
+    if version > MAX_STAGE_VERSION:
+        raise NotFoundError("该阶段输出版本不存在")
     row = session.scalar(select(StageOutputRow).where(
         StageOutputRow.run_id == run_id, StageOutputRow.node == node, StageOutputRow.version == version,
     ))
     if row is None:
         raise NotFoundError("该阶段输出版本不存在")
+    try:
+        body = verified_stage_content(row)
+    except ValueError as exc:
+        raise ConflictError(str(exc)) from exc
     if lane_id is not None:
-        branches = row.content.get("lane_outputs") or {}
+        branches = body.get("lane_outputs") or {}
         if lane_id not in branches:
             raise NotFoundError("该阶段版本没有此子问题")
         content = branches[lane_id]
@@ -275,7 +310,7 @@ def get_stage_output_version(
     frame = None
     if node == "PROBLEM_ANALYSIS":
         state = StageState()
-        state.outputs, state.at = row.content, row.created_at
+        state.outputs, state.at = body, row.created_at
         frame = problem_frame(run_id, state)
     return StageOutputVersion(run_id=run_id, node=node, version=row.version, schema_id=row.schema_id,
-                              content_hash=row.content_hash, content=row.content, problem_frame=frame)
+                              content_hash=row.content_hash, content=body, problem_frame=frame)
