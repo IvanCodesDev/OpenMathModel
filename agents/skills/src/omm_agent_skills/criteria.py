@@ -11,6 +11,7 @@ from copy import deepcopy
 import json
 import math
 import operator
+import re
 
 
 _METRIC_FIELDS = ("value_metric", "threshold_metric")
@@ -162,6 +163,113 @@ remain the independent reviewer's responsibility.
     for values in result.values():
         values.sort(key=lambda item: (item["operator"], item["threshold"]))
     return result
+
+
+def independent_check_problem(source: str, *, observed_counts=(), goal: str = "") -> str:
+    """Reject concrete self-comparisons in Python check records before execution."""
+    if "passed" not in source:
+        return ""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return ""
+    # The prompt's compare(id, label, recomputed, delivered, ...) helper
+    # can hide a literal behind a local variable outside the checks list.
+    counts = {n for n in observed_counts if type(n) is int and n > 1}
+    if counts:
+        counts.difference_update(int(n) for n in re.findall(r"(?<![\d.])[0-9]{1,15}(?![\d.])", goal))
+        literals = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                literals[stmt.targets[0].id] = stmt.value
+            if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+                continue
+            call = stmt.value
+            if not isinstance(call.func, ast.Name) or call.func.id != "compare" or len(call.args) < 4:
+                continue
+            label = " ".join(str(arg.value) for arg in call.args[:2] if isinstance(arg, ast.Constant))
+            if not re.search(r"count|sample|unique|样本|单量|键数|数量|行数", label, re.I):
+                continue
+            for arg in call.args[2:4]:
+                value = literals.get(arg.id) if isinstance(arg, ast.Name) else arg
+                if isinstance(value, ast.Constant) and value.value in counts:
+                    return (f"第 {call.lineno} 行用固定的样本计数作为比对值。两边都要从文件计算，"
+                            "不要把原始去重键数与剔除无效记录之后的样本量相比。"
+                            "核对去重请计算有效记录数减有效记录的不同键数，与零比较。")
+    # A true result in one branch of an actual if/else may be legitimate.
+    # Loops and helper functions alone do not make a constant into a test.
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def conditional(node):
+        while (node := parents.get(node)) is not None:
+            if isinstance(node, (ast.If, ast.IfExp, ast.Match, ast.Try, ast.BoolOp)):
+                return True
+            if isinstance(node, (ast.ListComp, ast.GeneratorExp)) and any(g.ifs for g in node.generators):
+                return True
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                break
+        return False
+
+    def same_expression(left, right):
+        # Repeated next(), pop(), etc. can observe different values.
+        return ast.dump(left) == ast.dump(right) and all(
+            isinstance(call.func, ast.Name) and call.func.id in {"len", "float", "int", "abs", "round"}
+            for call in ast.walk(left) if isinstance(call, ast.Call)
+        )
+
+    problems = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            fields = {key.value: value for key, value in zip(node.keys, node.values)
+                      if isinstance(key, ast.Constant)}
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+            fields = {arg.arg: arg.value for arg in node.keywords}
+        else:
+            continue
+        if not {"id", "value", "threshold", "passed"} <= fields.keys():
+            continue
+        value, threshold, passed = fields["value"], fields["threshold"], fields["passed"]
+        fixed = isinstance(passed, ast.Constant) and passed.value is True
+        if same_expression(value, threshold):
+            problems.append(f"第 {node.lineno} 行用相同表达式作观测值和门槛")
+        elif (isinstance(passed, ast.Compare) and len(passed.ops) == 1
+              and same_expression(passed.left, passed.comparators[0])):
+            problems.append(f"第 {node.lineno} 行的 passed 只和自身比较")
+        elif fixed and not conditional(node):
+            problems.append(f"第 {node.lineno} 行写死 passed=True")
+    if not problems:
+        return ""
+    return ("、".join(problems[:6]) + "。请比较独立得到的量。要检验唯一性，计算有效记录中的重复键个数；"
+            "要检验数值格式，逐项解析有效记录，计算残留无效值的个数。"
+            "上述计数分别作为 value，以 0 为 threshold，passed 用实际比较表达式。"
+            "不能实测的假设移入 unverified_assumptions 并说明原因。")
+
+
+def copied_observations(comparisons: Mapping, metrics: Mapping, goal: str) -> str:
+    """Catch repeated equality checks against literal observed results.
+
+    Use for new independent checks only. A lone overlap outside a length
+    check can be incidental. Leave user-specified targets, zero residuals,
+    binary tests and tolerances alone.
+    """
+    observed = {n for n in metrics.values() if _finite_number(n) and n not in {0, 1, -1}}
+    matches = {row["threshold"] for checks in comparisons.values() for row in checks
+               if row["operator"] == "Eq" and row["threshold"] in observed}
+    if not matches:
+        return ""
+    stated = {float(n) for n in re.findall(r"(?<![\d.])[+-]?[0-9]+(?:[.][0-9]+)?(?![\d.])", goal)}
+    for expr, checks in comparisons.items():
+        if expr.startswith("python:len(") and any(
+            row["operator"] == "Eq" and row["threshold"] in matches - stated for row in checks
+        ):
+            return ("不能用实验中观察到的固定数值检查记录数。请读取实际交付的样本量与原表复算的有效样本量比较。"
+                    "核实唯一性请计算有效记录的重复数：有效记录数减其中不同键的数量，应为零。"
+                    "不要将过滤前的键数与过滤后的行数比较。")
+    if len(matches - stated) < 2:
+        return ""
+    return ("多个相等性检查把实验实测值写成了固定常数。请从原始记录独立重算，"
+            "用重算变量与只读结果表中的对应字段相减，检查绝对差是否为零或在指定精度内。"
+            "不能只把结果表与预填数字比较。")
 
 
 class CriterionLedger:

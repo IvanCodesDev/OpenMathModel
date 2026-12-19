@@ -568,12 +568,14 @@ def build_full_chain_session(
     project_id: str = "proj_eval_full_chain",
     validation_run: ScriptedRun | None = None,
     graph_mode: str = "off",
+    legacy_validation_gate: bool = False,
 ) -> FullChainSession:
     """Assemble engine + all six real skill nodes over in-memory ports.
 
     ``validation_run`` scripts the validation stage's robustness re-run
     (default: three passing checks); script failing checks to drive the G3
-    result gate.
+    result gate. Only scenarios replaying historic manual G3 decisions
+    opt into ``legacy_validation_gate`` on modeling-v2.
 
     ``graph_mode`` is the ``OMM_GRAPH`` profile (§4.9): the eval baseline is
     ``off`` = the historical linear engine; ``linear-v1`` lets the Graph v1
@@ -603,12 +605,14 @@ def build_full_chain_session(
     )
     nodes = {
         TaskState.PROBLEM_ANALYSIS: ProblemAnalysisNode(registry),
-        TaskState.DATA_PREPARATION: DataPreparationNode(registry),
+        TaskState.DATA_PREPARATION: DataPreparationNode(registry, automatic_resolution=graph_mode == "modeling-v2"),
         TaskState.MODEL_PLANNING: ModelPlanningNode(
             registry, require_confirmation=require_confirmation
         ),
         TaskState.EXPERIMENTING: ExperimentExecutionNode(registry),
-        TaskState.VALIDATING: ValidationNode(registry),
+        TaskState.VALIDATING: ValidationNode(
+            registry, automatic_resolution=graph_mode == "modeling-v2" and not legacy_validation_gate
+        ),
         # G1 与 G4 同一把开关：无人值守评测两个必停门都关，只留条件门（G2/G3）
         TaskState.PAPER_WRITING: PaperWritingNode(
             registry, require_confirmation=require_confirmation

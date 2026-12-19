@@ -2,7 +2,7 @@
 id: data_cleaning_review.default
 stage: DATA_PREPARATION
 variant: default
-version: 6
+version: 7
 input_schema: {"type": "object", "required": ["preparation_plan", "data_files", "cleaning_code", "impact", "rerun_report", "cleaning_summary"], "properties": {"preparation_plan": {"type": "string"}, "data_files": {"type": "string"}, "cleaning_code": {"type": "string"}, "impact": {"type": "string"}, "rerun_report": {"type": "string"}, "cleaning_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -65,6 +65,9 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 7. **跨轮核查**：「上一轮反馈」非「无」时，逐条核对其中点名的阻断性意见在本轮清洗脚本里是否真的解决（统计改为真实计数、目标列不再被插补等实际改动，而不是只改自述）；仍在的问题必须再记 blocker 并在 issue 里注明「上一轮已点名」；影响面较上一轮的变化须能在脚本里找到依据，找不到的记 blocker；已解决的在 summary 里写明依据。
 
 ## 判定纪律
+
+- 比例任务先核对 user_requirements 中的纳入要求。去重、剔除明确无效的值与按命中条件筛分母是不同操作，即便两者使用同一个数值列。只有本应进入分母的有效记录被误删时，才据此指出分母错误。
+- impact 中若有 population_evidence，它是从两张完整表按题面指定键独立量出的行数和取值范围。按原始行数减后续重复行数，再减未保留的键数，最后加清洗表重复行数核算总量。还须对照代码确认保留顺序及逐行条件。没有全表证据时，不能按预览猜测总量。修复建议若与当前代码完全相同，请重新核实例证。
 
 - `blocker` 表示结果不可信，`major` 表示影响结论或违反关键约束、必须修复的重要问题。findings 中存在任一等级就必须 `reject`，并写清位置、事实依据与修法；无未解决的 blocker / major 才能 `accept`。系统按具体意见归一化裁决，不能用 accept 覆盖重大意见。
 - 风格、可读性、可以更优但不影响结论的实现或画法记 `minor`；不得把已证实的数据泄漏或关键约束违背降为 minor。

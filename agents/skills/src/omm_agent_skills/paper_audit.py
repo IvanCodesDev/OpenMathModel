@@ -30,7 +30,9 @@ from html.entities import html5
 from typing import Any
 from urllib.parse import unquote
 
+from .citation_evidence import REASONS, check_claim, sentences
 from .frozen_numbers import AUDIT_SAMPLE_LIMIT, audit_document, is_data_cell
+from .paper_assumptions import AssumptionEvidence, review_assumptions
 
 FINDING_PHANTOM_FIGURE = "phantom_figure"
 FINDING_PHANTOM_TABLE = "phantom_table"
@@ -70,6 +72,7 @@ _CITATION_MARK = re.compile(
     r"(?<!!)[\[［](\d{1,3}(?:\s*[,，\-–]\s*\d{1,3})*)[\]］](?!\()"
 )
 _LATEX_CITE = re.compile(r"\\cite[tp]?\*?(?:\[[^\]]*\])?\{([^}]*)\}")
+_PROSE_MARK = re.compile(_CITATION_MARK.pattern + "|" + _LATEX_CITE.pattern)
 _MATH_SEGMENT = re.compile(
     r"\$\$.*?\$\$|\$[^$\n]*?\$|\\\(.*?\\\)|\\\[.*?\\\]", re.DOTALL
 )
@@ -156,6 +159,16 @@ def _table_blocks(lines: Sequence[str]) -> list[tuple[int, int]]:
                 blocks.append((start, index - 1))
             start = None
     return blocks
+
+
+def table_placement_problem(text: str, *, results: bool) -> str:
+    blocks = _table_blocks(text.splitlines())
+    if results:
+        if len(blocks) != 1 or defined_table_numbers(text) != {"1"} or re.search(r"表\s*T\d+", text):
+            return "本章应只列一张统计结果表。表题单独成行，以「表 1 」开头，正文也用「表 1」引用。"
+    elif blocks or re.search(r"表\s*T?\d+", text):
+        return "本章只写文字和必要公式。请移除表格、表题和表号引用，用文字简述必要定义。统计结果集中留给结果章。"
+    return ""
 
 
 def defined_table_numbers(text: str) -> set[str]:
@@ -344,7 +357,15 @@ def audit_figures_and_tables(
     figures = set().union(*(_real_figure_labels(text, available)[0] for _, text in scopes[:-1]))
 
     findings: list[dict[str, Any]] = []
+    seen_tables = set()
     for scope, text in scopes:
+        labels = defined_table_numbers(text)
+        duplicates = sorted(labels & seen_tables)
+        if duplicates:
+            repeated = [f"表 {label}" for label in duplicates]
+            findings.append(_finding(scope, FINDING_PHANTOM_TABLE, repeated,
+                                     f"{scope}与前文重复使用表号（{_join(repeated)}），请统一表题和正文引用。"))
+        seen_tables.update(labels)
         phantom_figures = [f"图 {label}" for label in _references(_figure_prose(text), _FIGURE_REF, _FIGURE_CAPTION) if label not in figures]
         fake_images = _unique(
             _basename(url) or url
@@ -507,6 +528,7 @@ def audit_citations(
     verified_refs: Iterable[str] = (),
     reference_titles: Mapping[str, str] | None = None,
     reference_count: int | None = None,
+    excerpts: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """引用审计：引用标记与参考文献条目必须来自已验证的引用库。
 
@@ -552,6 +574,26 @@ def audit_citations(
                     f"：{why_missing}{tail}",
                 )
             )
+        if excerpts:
+            prose = _INLINE_CODE.sub("", _FENCED_CODE.sub("", body))
+            flagged = set()
+            for sentence in sentences(prose, _PROSE_MARK):
+                local = _citations(sentence)
+                ids = list(dict.fromkeys(key for _, keys in local for key in keys))
+                if not ids or any(key not in excerpts for key in ids):
+                    continue
+                claim = _LATEX_CITE.sub("", _CITATION_MARK.sub("", sentence)).strip()
+                issue = check_claim(claim, [excerpts[key] for key in ids])
+                if not issue or (claim, issue) in flagged:
+                    continue
+                flagged.add((claim, issue))
+                findings.append(_finding(
+                    scope, FINDING_UNVERIFIED_CITATION, [mark for mark, _ in local],
+                    f"{scope}的引文「{sentence.strip()[:160]}」{REASONS[issue]}。"
+                    "请核对来源，保留有依据的表述，不得只删引用标记。",
+                ))
+                if len(flagged) >= AUDIT_SAMPLE_LIMIT:
+                    break
         entry_lines = _reference_entry_lines(block)
         entries = [entry for entry, _text in entry_lines if entry not in verified]
         if entries:
@@ -588,6 +630,83 @@ def audit_citations(
 # ── 审计链 ────────────────────────────────────────────────────────────────
 
 
+_INFERENCE = re.compile(
+    r"显著(?:高于|低于|优于|劣于)|(?:具有|存在|达到)(?:统计学?|统计上的?)(?:显著性|意义|显著差异)"
+)
+
+
+_ATTRIBUTION = re.compile(
+    r"(?:差异|差距|差别|变化)(?:主要|完全|直接|显然)?"
+    r"(?:源于|归因于|由[^。；，]{1,36}(?:引起|导致|造成))"
+    r"(?!(?:四舍五入|舍入|取整|浮点|精度|统计口径))"
+)
+
+
+def _affirmative(match: re.Match[str]) -> bool:
+    sentence = match.string
+    if re.search(r"不$|未$|无$|不能|不宜|不得|不代表|不意味着|不足以|未能|未发现|没有|难以|无法|"
+                 r"尚待|是否|假设|若|并非|否定|避免|并未|未必|不应|不排除|可能|尚无|未证明", sentence[:match.start()]):
+        return False
+    return not re.search(r"并不|不能|未检验|尚未|无依据|无法|不代表|不意味着|[？?]", sentence[match.end():])
+
+
+def descriptive_summary(text: str) -> str:
+    """Narrow affirmative inference in the provisional narrative, keeping values and caveats."""
+    def narrow(match):
+        if not _affirmative(match):
+            return match[0]
+        if match[0].startswith("显著"):
+            return match[0][2:]
+        return "仅限于本样本，不能据此判断统计显著性"
+
+    return "".join(_INFERENCE.sub(narrow, s) for s in re.split(r"(?<=[。！？；\n])", text))
+
+
+def audit_descriptive_claims(
+    sections: Sequence[Mapping[str, Any]], abstract: str
+) -> list[dict[str, Any]]:
+    """Flag affirmative inference in a report explicitly limited to descriptive statistics."""
+    findings = []
+    for scope, body in _scopes(sections, abstract):
+        for sentence in re.split(r"(?<=[。！？；\n])", body):
+            match = next((m for m in _INFERENCE.finditer(sentence) if _affirmative(m)), None)
+            attribution = next((m for m in _ATTRIBUTION.finditer(sentence) if _affirmative(m)), None)
+            if attribution:
+                findings.append(_finding(
+                    scope, "semantic_inconsistency", [],
+                    f"题面限定描述统计，请核对“{attribution[0]}”的依据。分组差异不能确定成因，只报告样本内比较。",
+                ))
+            if not match:
+                continue
+            findings.append(_finding(
+                scope, "semantic_inconsistency", [],
+                f"题面限定描述统计，请核对“{match[0]}”的依据。样本差异和数值复算不能证明统计显著性，请仅报告样本内比较。",
+            ))
+            break
+    return findings
+
+
+_EXPERIMENT_REFERENCE = re.compile(
+    r"(?:实验|试验)(?:脚本|程序|代码)\s*[（(]\s*(?:参?见|详见)?\s*[\x60“「]?"
+    r"(?P<filename>[\w.-]+\.(?:py|R|m))[\x60”」]?\s*[）)]"
+)
+
+
+def audit_experiment_reference(
+    sections: Sequence[Mapping[str, Any]], abstract: str, script: str
+) -> list[dict[str, Any]]:
+    """Check explicit references to the adopted experiment, leaving other file mentions alone."""
+    findings = []
+    for scope, body in _scopes(sections, abstract):
+        for name in _unique(m["filename"] for m in _EXPERIMENT_REFERENCE.finditer(body)):
+            if name != script:
+                findings.append(_finding(
+                    scope, "semantic_inconsistency", [],
+                    f"实验脚本文件名“{name}”与交付文件不符。请逐字引用“{script}”或省略文件名。",
+                ))
+    return findings
+
+
 def audit_chain(
     sections: Sequence[Mapping[str, Any]],
     abstract: str,
@@ -598,12 +717,22 @@ def audit_chain(
     verified_refs: Iterable[str] = (),
     reference_titles: Mapping[str, str] | None = None,
     reference_count: int | None = None,
+    excerpts: Mapping[str, str] | None = None,
+    descriptive_only: bool = False,
+    experiment_script: str = "",
+    assumption_checks: AssumptionEvidence | None = None,
 ) -> list[dict[str, Any]]:
-    """顺序过三审计：数值 → 图表 → 引用；发现按审计顺序拼接（数值发现在前）。"""
+    """按顺序核对数值、图表、引用以及题面限定的统计口径。"""
     return [
         *audit_document(sections, abstract, allowed, abstract_allowed),
         *audit_figures_and_tables(sections, abstract, available_figures),
-        *audit_citations(sections, abstract, verified_refs, reference_titles, reference_count),
+        *audit_citations(sections, abstract, verified_refs, reference_titles, reference_count, excerpts),
+        *(audit_descriptive_claims(sections, abstract) if descriptive_only else []),
+        *(audit_experiment_reference(sections, abstract, experiment_script) if experiment_script else []),
+        *(_finding(scope, "semantic_inconsistency", [],
+                   f"“{claim}”超出本轮假设检验的覆盖范围。{assumption_checks.summary}。")
+          for scope, body in _scopes(sections, abstract) if assumption_checks
+          for claim in _unique(review_assumptions(body, assumption_checks)[1])),
     ]
 
 

@@ -2,7 +2,7 @@
 id: validating_review.default
 stage: VALIDATING
 variant: default
-version: 8
+version: 9
 input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "experiment_code", "metrics", "checks_code", "checks", "rerun_report", "checks_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "checks_code": {"type": "string"}, "checks": {"type": "string"}, "rerun_report": {"type": "string"}, "checks_summary": {"type": "string"}, "risk_points": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}, "registered_criteria": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}, "reportable_checks": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "scope"], "properties": {"id": {"type": "string"}, "kind": {"type": "string", "enum": ["evidence_gap", "negative_result"]}, "scope": {"type": "string"}}}}}}
 ---
@@ -76,6 +76,8 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 {{previous_round}}
 
 ## 核查清单（逐条过，不得跳）
+
+若本轮任务为描述统计独立复核，第 1 项的对照是独立读取原始数据、按题面复算并逐组核对已交付结果，检查比较双方的数值来源。仅打开文件、对照硬编码的实验值或复制清洗结果不算独立复核。题面未要求的随机扰动、重采样和模型选择不适用。对局限只判断超出实测范围的主张是否已经撤回。
 
 1. **真检验**：每一项检查是否真的做了扰动 / 重采样 / 换参 / 对照并据此计算 `value`，而不是把 `passed` 写死、把 `value` 设成常量、或只跑一遍实验然后宣布通过；检查是否复用了实验脚本的模型与数据逻辑，而不是对一个无关的玩具函数做检验。
 2. **判定一致**：`passed` 是否与 `value` 和 `threshold` 的比较方向一致（比如相对变化 0.42 对阈值 0.15 却写 passed=true）；阈值有没有为了通过而调到荒谬（如允许 500% 的偏差）；阈值是否与方案 / 假设的容忍度相称。

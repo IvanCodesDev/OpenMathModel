@@ -2,7 +2,7 @@
 id: data_preparation.default
 stage: DATA_PREPARATION
 variant: default
-version: 6
+version: 7
 input_schema: {"type": "object", "required": ["problem_analysis"], "properties": {"problem_analysis": {"type": "string"}, "attachments_summary": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["profile_summary", "datasets", "preparation_steps"], "properties": {"profile_summary": {"type": "string"}, "datasets": {"type": "array", "items": {"type": "object", "required": ["name", "source", "fields"], "properties": {"name": {"type": "string"}, "source": {"type": "string"}, "fields": {"type": "array", "items": {"type": "string"}}, "quality_risks": {"type": "array", "items": {"type": "string"}}}}}, "preparation_steps": {"type": "array", "items": {"type": "string"}}, "missing_value_strategy": {"type": "string"}, "outlier_strategy": {"type": "string"}, "derived_features": {"type": "array", "items": {"type": "string"}}, "target_columns": {"type": "array", "items": {"type": "string"}}, "progress_note": {"type": "string"}}}
 ---
@@ -17,6 +17,8 @@ output_schema: {"type": "object", "required": ["profile_summary", "datasets", "p
 {{attachments_summary}}
 
 ## 输出要求
+
+计算比例时，区分样本纳入条件与分子判定条件。所有符合纳入条件的样本都要保留，未命中分子的样本同样计入分母。
 
 题目附带数据时以附件摘要为准描述真实字段；没有附带数据时，按题意列出需要收集或构造的数据（source 注明「需构造」或「需收集」），不得虚构不存在的真实数据来源。
 

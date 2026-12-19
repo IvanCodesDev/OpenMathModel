@@ -18,9 +18,12 @@ table_profile + 知识库两个只读工具、caller_max_tier="execute"、record
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
-from omm_agent_core import KnowledgePort, LlmPort, NodeContext, StepNode, TaskState
+from omm_agent_core import (
+    GRAPH_MODE_ENV, KnowledgePort, LlmPort, NodeContext, StepNode, TaskState, resolve_graph_mode,
+)
 from omm_agent_skills import (
     DataPreparationNode,
     ExperimentExecutionNode,
@@ -57,9 +60,11 @@ REQUIRED_PROMPT_IDS = frozenset(
         "model_planning.formalize",
         "model_planning.tournament",
         "experiment_code.sandbox",
+        "experiment_code.sandbox.descriptive",
         "experiment_review.default",
         "validating.default",
         "validating.sandbox",
+        "validating.sandbox.descriptive",
         "validating_review.default",
         "paper_chapter_review.default",
         "paper_semantics.default",
@@ -105,6 +110,7 @@ def build_real_nodes(
     prompts: PromptRegistry | None = None,
     knowledge: KnowledgePort | None = None,
     implementation_languages: tuple[str, ...] | None = None,
+    graph_mode: str | None = None,
 ) -> dict[TaskState, StepNode]:
     """六阶段真实节点注册表。
 
@@ -128,9 +134,11 @@ def build_real_nodes(
         if implementation_languages is not None
         else available_implementation_languages()
     )
+    raw_mode = graph_mode if graph_mode is not None else os.environ.get(GRAPH_MODE_ENV)
+    automatic = resolve_graph_mode(raw_mode)[0] == "modeling-v2"
     return {
         TaskState.PROBLEM_ANALYSIS: GoalProblemAnalysisNode(registry),
-        TaskState.DATA_PREPARATION: DataPreparationNode(registry),
+        TaskState.DATA_PREPARATION: DataPreparationNode(registry, automatic_resolution=automatic),
         TaskState.MODEL_PLANNING: ModelPlanningNode(
             registry,
             require_confirmation=not unattended,
@@ -139,7 +147,7 @@ def build_real_nodes(
         ),
         # 实验审稿人（§8.4）与方案提议人共用同一知识库的两个只读工具
         TaskState.EXPERIMENTING: ExperimentExecutionNode(registry, knowledge=library),
-        TaskState.VALIDATING: ValidationNode(registry),
+        TaskState.VALIDATING: ValidationNode(registry, automatic_resolution=automatic),
         TaskState.PAPER_WRITING: PaperWritingNode(registry, require_confirmation=False),
     }
 
@@ -169,7 +177,9 @@ def create_real_runtime(
     library = knowledge if knowledge is not None else load_knowledge_library()
     return WorkerRuntime(
         config,
-        nodes=build_real_nodes(unattended=unattended, prompts=prompts, knowledge=library),
+        nodes=build_real_nodes(
+            unattended=unattended, prompts=prompts, knowledge=library, graph_mode=graph_mode,
+        ),
         llm=llm,
         worker_id=worker_id,
         clock=clock,

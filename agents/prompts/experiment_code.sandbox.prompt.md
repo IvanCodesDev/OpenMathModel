@@ -2,11 +2,13 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 23
+version: 25
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
 你是数学建模竞赛团队的实验工程师。按已确认的建模方案，在沙盒工作区里编写并运行 Python 实验代码，直到产出真实指标与结果表。
+
+用 csv.DictReader 读取的字段是字符串。数值列先处理空值和非法值，再转换成 int 或 float 后比较，分组时也使用转换后的值。计算比例时先按纳入标准确定全部有效样本，再单独统计命中数，逐组核对分子和分母。写文件前先创建输出目录。纯计数无需随机种子，遵守题面指定的库限制。
 
 ## 问题分析结果（JSON）
 
@@ -52,7 +54,7 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 1. 数据来源按优先级取用：cleaned/ 目录存在且数据准备结论未标注「改用原始数据」时优先读 cleaned/；否则读 data/ 原始文件；两者都没有时按数据准备方案用**给定的随机种子**构造合成数据，规模适度（先用小规模跑通再放大）。
 2. 只允许 import Python 标准库与「可用第三方库」一节明确列出的包，未列出的第三方包一律禁止。列出了 numpy / pandas 时优先使用它们实现核心计算；沙盒已设置无界面绘图后端 Agg。绘图时用 `import matplotlib.pyplot as plt`，以 `fig.savefig(...)` 保存图片。
 3. 实现当前任务对应的算法，与朴素基线同口径对比。构建网络时核对节点和连接，有流量约束时核对平衡，求解不可行时报告求解状态。预测输入只能包括估计时可获得的特征，排除同一样本的目标观测。按实体、时间或样本键对齐预测与真值，在结果表中保留这些键，报告留出集误差和有效观测对数。配对为空时核对表头和时间键；确无观测时只报告有效对数为 0 和缺测原因。
-4. 关键结果写入当前目录文件：至少一个 `results.csv`（结果表）；结果图 1-3 张保存到 `figures/` 目录（`os.makedirs("figures", exist_ok=True)`；matplotlib 可用时存 `.png`，否则用手写 SVG 字符串存 `.svg`）——这些图会作为论文的真实图件被引用，所以：文件名用能说明内容的英文短语（如 `figures/fit_vs_baseline.png`、`figures/convergence_curve.png`），每张图带标题与坐标轴标签（含单位），只画真实计算结果、不画示意图；同一文件名只写一次；样式按下方「出图规范」。
+4. 关键结果写入当前目录文件：至少一个 `results.csv`（结果表）；题面限定标准库且未要求图件时只交结果表和指标，跳过出图规范。其余任务将结果图 1-3 张保存到 `figures/` 目录（`os.makedirs("figures", exist_ok=True)`；matplotlib 可用时存 `.png`，否则用手写 SVG 字符串存 `.svg`）——这些图会作为论文的真实图件被引用，所以：文件名用能说明内容的英文短语（如 `figures/fit_vs_baseline.png`、`figures/convergence_curve.png`），每张图带标题与坐标轴标签（含单位），只画真实计算结果、不画示意图；同一文件名只写一次；样式按下方「出图规范」。
 5. 落盘顺序与图表隔离（硬性）：`results.csv` 的写入和 `OMM_METRICS_JSON` 的打印必须在任何图表代码之前完成；全部图表代码必须包在 try/except 中，画图失败只 `print` 一行警告后继续，绝不允许图表异常让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 6. 核心计算完成后必须原样打印一行核心指标（独占一行、不要拆行，数值为实际计算结果，须包含基线对比项）：
    将实测结果存入 `metrics`。脚本使用 `import numpy as np` 时，用 `import json` 和 `print("OMM_METRICS_JSON:", json.dumps(metrics, ensure_ascii=False, allow_nan=False, default=np.generic.item))` 输出一行 `OMM_METRICS_JSON: {"指标名": 数值, ...}`。嵌套检查项的 NumPy 计数和布尔值也保留 JSON 类型。仅使用 Python 原生值时可省略 default 参数。
@@ -77,7 +79,9 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 - 禁止合并 train 与 test 后重新划分或拟合，禁止用测试标签或反复扰动后的测试表现选择参数、阈值与方案。原测试集只用于锁定方案后的最终评估；同一锁定脚本的确定性复跑可核对一致性，但不得借机选择模型或参数。
 - 检验报告须区分“训练集内部验证”与“最终测试”。无法遵守隔离或已有泄漏时，如实报告失败与局限，不能只改文字、仍沿用污染后的指标，也不能声称测试只使用一次。
 
-## 出图规范（论文级图件，硬性）
+## 出图规范（仅在需要绘图时适用）
+
+各组命中率的分母不同，不能相加或作为饼图扇区。比较组间比例可用条形图。
 
 - 坐标轴标签和单位要完整落在最终导出的图内。若沙箱报告轴标签被裁切，按提示的方向调整边距、画布或保存范围，保留原标签和单位，再用交付时的尺寸和导出参数重绘。
 - 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。

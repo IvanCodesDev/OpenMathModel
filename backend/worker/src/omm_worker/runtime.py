@@ -57,6 +57,7 @@ from omm_agent_core import (
     schedulers_for_mode,
 )
 from omm_agent_core.nodes import knowledge_retrieval_enabled
+from omm_agent_core.review_patch import APPROVAL_ENV
 from omm_agent_harness import SandboxLimits, SubagentSupervisor, is_unlimited
 from omm_agent_tools.web_research import PublicWeb
 from omm_agent_tools import (
@@ -234,7 +235,8 @@ class WorkerRuntime:
     ) -> str:
         engine, _services = self._build_engine()
         snapshot, _events = engine.create_run(
-            project_id=project_id, inputs=inputs, run_id=run_id
+            project_id=project_id, inputs=inputs, run_id=run_id,
+            review_patch_sha256=os.environ.get(APPROVAL_ENV, "").strip(),
         )
         if enqueue:
             self.queue.enqueue(snapshot.run_id, kind="advance")

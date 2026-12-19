@@ -272,7 +272,8 @@ def current_check_totals(rows: Sequence[tuple[int, Mapping[str, Any]]]) -> str:
 
 
 def render_frozen_numbers(
-    entries: Sequence[Mapping[str, Any]], *, validation: Mapping[str, Any] | None = None
+    entries: Sequence[Mapping[str, Any]], *, validation: Mapping[str, Any] | None = None,
+    independent_recount: bool = False,
 ) -> str:
     """清单 → 提示词材料。若提供同轮检验产出，把检验值与其口径、结论绑定。"""
     rows = current_check_rows(validation)
@@ -281,7 +282,7 @@ def render_frozen_numbers(
         return f"{no_values}\n{current_check_totals(rows)}" if rows else no_values
     by_path = {f"robustness.checks[{i}].value": check for i, check in rows}
     lines = [
-        "正文中的数值只准引用本表与材料中已有的数字：保留 4 位有效数字四舍五入"
+        "正文中的数值只准引用本表与材料中已有的数字。优先按题面指定精度，未指定时保留 4 位有效数字四舍五入"
         "（如 0.0021355180250620664 写 0.002136），不换算单位、不改写成别的数；"
         "「含义」里的英文键名只用于对账，正文用中文说法：",
     ]
@@ -295,6 +296,10 @@ def render_frozen_numbers(
     lines.extend(["", "| 编号 | 数值 | 含义 | 出处 |", "| --- | --- | --- | --- |"])
     for entry in entries:
         label = str(entry["label"])
+        if independent_recount and entry["source_stage"] == TaskState.VALIDATING.value:
+            # Only the human-readable prefix changes. Keep recorded labels, IDs,
+            # source paths, verdicts and the original check details intact.
+            label = re.sub("^稳健性检查「", "一致性检查「", label)
         if entry["source_stage"] == TaskState.VALIDATING.value and (
             check := by_path.get(entry["source_path"])
         ):

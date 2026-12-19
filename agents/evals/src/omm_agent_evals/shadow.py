@@ -261,7 +261,8 @@ def _rounds_exhausted_kwargs() -> dict[str, Any]:
 
 
 def _g3_kwargs() -> dict[str, Any]:
-    return {"validation_run": failing_robustness_run()}
+    # These two historical traces explicitly exercise the manual G3 protocol.
+    return {"validation_run": failing_robustness_run(), "legacy_validation_gate": True}
 
 
 SHADOW_SCENARIOS: tuple[ShadowScenario, ...] = (
@@ -288,11 +289,22 @@ def _g3_redo_recommended_kwargs() -> dict[str, Any]:
     return {"validation_run": redo_recommended_robustness_run()}
 
 
-#: Graph v2 第三步（条件边）专用剧本：G3 推荐重做实验。同一份脚本在 off / linear-v1 下直接开 G3，
-#: 在 modeling-v2 下自动回实验一次，实测未变则开 G3——控制流**有意**不等价，所以不进 SHADOW_SCENARIOS，
-#: 由专门的测试断言差异恰好是那两轮自动回退。
+def drive_unchanged_checks(session: FullChainSession) -> None:
+    """旧引擎等待裁定，自动模式在复检无改善时停止并留下测量记录。"""
+    outcome = approve_plan(session)
+    if outcome.status == AdvanceOutcome.FAILED:
+        failure = session.snapshot.failure
+        assert failure is not None and failure.state is TaskState.VALIDATING
+        assert "同一问题" in failure.error
+        return
+    _expect_gate(session, outcome, TaskState.VALIDATING)
+    session.engine.resolve_review(session.snapshot, approved=True, reason=G3_ACCEPT_OPTION_ID)
+    _expect_completed(session, confirm_delivery(session, _run(session)))
+
+
+# 该剧本专门核对两个调度器的差异，不参与等价性检查。
 CONDITION_EDGE_SCENARIO = ShadowScenario(
-    "g3_redo_recommended", drive_g3_accept, build_factory=_g3_redo_recommended_kwargs
+    "g3_redo_recommended", drive_unchanged_checks, build_factory=_g3_redo_recommended_kwargs
 )
 
 

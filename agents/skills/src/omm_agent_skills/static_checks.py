@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .holdout_checks import holdout_leaks
+from .rate_checks import filtered_rate_denominator
 
 __all__ = [
     "CLEANING_STATIC_PROFILE",
@@ -57,6 +58,7 @@ STATIC_RULES: dict[str, tuple[str, str]] = {
     "literal_cv_scores": ("major", "输出的交叉验证误差和基线误差均为字面常数"),
     "single_sample_score": ("minor", "误差调用只接收一对观测"),
     "unused_input_table": ("minor", "已读取的输入表变量在脚本中没有被引用"),
+    "filtered_rate_denominator": ("major", "分母提前按分子条件筛选，非空时比例恒为 1"),
     "observation_fallback": ("minor", "读取实测值时使用替代值"),
     "banned_call": ("major", "调用了沙盒禁止的能力（子进程 / 动态执行 / 交互输入 / 删文件）"),
     "network": ("major", "导入或调用了联网库（沙盒不联网，结果不可复现也不可审）"),
@@ -440,6 +442,8 @@ def run_static_checks(
         return [_not_run_finding(normalized)]
     try:
         tree = ast.parse(code or "")
+        # ast.parse accepts misplaced returns/breaks. Check module scope without execution.
+        compile(tree, "<sandbox>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         detail = exc.msg
         if exc.text and exc.offset:
@@ -563,6 +567,10 @@ def run_static_checks(
     if profile.require_seed and uses_random and not seeded:
         line = min(random_lines) if random_lines else None
         findings.append(_finding("no_seed", line, "用了随机性（random / numpy.random / torch）但没有 seed(…) / random_state"))
+
+    if profile.holdout_rules or profile.name == CLEANING_STATIC_PROFILE.name:
+        if problem := filtered_rate_denominator(tree):
+            findings.append(_finding("filtered_rate_denominator", *problem))
 
     if profile.figure_rules:
         findings.extend(_figure_findings(tree, import_roots, uses_random))
@@ -759,7 +767,7 @@ def major_static_feedback(findings: Sequence[Mapping[str, Any]]) -> str | None:
         lines.append(f"- {where}{item['rule']}（{item['detail']}）")
     if all(item.get("id") == "syntax_error" for item in majors):
         lines.append("请按报错行列检查源码的 Python 语法，并重新提交完整脚本。")
-    elif all(item.get("id") in SCORE_BLOCKERS for item in majors):
+    elif all(item.get("id") in SCORE_BLOCKERS | {"filtered_rate_denominator"} for item in majors):
         if any(item.get("id") == "holdout_leakage" for item in majors):
             lines.append(
                 "先按任务卡划分训练集和留出集。用训练集拟合模型和估计基线。"
