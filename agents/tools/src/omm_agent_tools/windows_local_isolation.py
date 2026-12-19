@@ -122,6 +122,7 @@ def _execute(
                 sys.executable,
                 "-I",
                 "-S",
+                "-B",
                 str(_LAUNCHER),
                 sid,
                 "online" if allow_network else "offline",

@@ -260,14 +260,43 @@ def _unfinished_python_source(content: str) -> bool:
 
 
 class _NoProgressTracker:
-    """E331: K consecutive identical signatures (tool turn or final answer)."""
+    """E331: repeated calls/answers or identical workspace inspection cycles."""
 
     def __init__(self, k: int) -> None:
         self._k = max(int(k), 1)
         self._last: str | None = None
         self._streak = 0
+        self._recent: list[tuple[str, str, bytes]] = []
+
+    def workspace_cycle(self, signature: str, calls: Sequence[ToolCall], results: Sequence[ToolResult]) -> bool:
+        # A run interleaved with reads never trips the consecutive-call guard.
+        # Require identical observations too. A changed page, metric, artifact
+        # or script is progress. Never infer a cycle across a write or failure.
+        if (len(calls) != 1 or len(results) != 1 or not results[0].ok
+                or calls[0].name not in {"ws_read", "ws_list", "python_run", "code_run"}):
+            self._recent.clear()
+            return False
+        name = calls[0].name
+        result = results[0]
+        output = dict(result.output or {})
+        if name in {"python_run", "code_run"}:
+            output.pop("run_budget", None)
+            output.pop("process_resources", None)
+        artifacts = [(ref.uri, ref.sha256) for ref in result.artifacts]
+        data = json.dumps([output, artifacts], sort_keys=True, ensure_ascii=False, default=repr)
+        self._recent.append((name, signature, hashlib.sha256(data.encode()).digest()))
+        # Keep only digests, bounded even for unlimited sandbox waves.
+        del self._recent[:-8 * self._k]
+        for width in range(2, len(self._recent) // self._k + 1):
+            block = self._recent[-width:]
+            if (any(tool in {"ws_read", "ws_list"} for tool, _, _ in block)
+                    and self._recent[-width * self._k:] == block * self._k):
+                return True
+        return False
 
     def observe(self, signature: str) -> bool:
+        if signature.startswith("answer:"):
+            self._recent.clear()
         if signature == self._last:
             self._streak += 1
         else:
@@ -414,7 +443,7 @@ def run_inner_loop(
                         error_code=ErrorCode.LOOP_TOOL_FAIL_STREAK,
                         last_error=fail_streak.last_error,
                     )
-                if no_progress.observe(signature):
+                if no_progress.observe(signature) or no_progress.workspace_cycle(signature, reply.tool_calls, results):
                     return outcome(
                         "exhausted",
                         "no_progress",

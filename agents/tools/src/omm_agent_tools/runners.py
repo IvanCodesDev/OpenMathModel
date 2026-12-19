@@ -241,10 +241,11 @@ PYTHON_SPEC = LanguageSpec(
     language="python",
     label="python",
     script_name="main.py",
-    argv=("{executable}", "-I", "-X", "utf8", "{script}"),
+    # -I ignores PYTHONDONTWRITEBYTECODE. Keep signed app bundles and shared runtimes read-only.
+    argv=("{executable}", "-I", "-X", "utf8", "-B", "{script}"),
     executables=(sys.executable,),
     version_argv=("--version",),
-    probe_argv=("{executable}", "-I", "-X", "utf8", "-c", _PYTHON_PROBE_SCRIPT),
+    probe_argv=("{executable}", "-I", "-X", "utf8", "-B", "-c", _PYTHON_PROBE_SCRIPT),
     package_candidates=_PYTHON_PACKAGE_CANDIDATES,
     env_passthrough=("CUDA_VISIBLE_DEVICES",),
     env_overrides=(
@@ -1212,14 +1213,15 @@ class SubprocessRunner:
     def run(
         self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
         *, check_figure_layout: bool | str = False, memoize: bool = False, warm: bool = False,
+        verification: dict | None = None,
     ) -> ToolResult:
         try:
             self._workspace.restore_source_inputs()
         except (OSError, WorkspaceViolation) as exc:
             return ToolResult(status="failed", error=f"原始输入无法恢复：{exc}")
-        if not memoize or (self._should_stop and self._should_stop()):
+        if verification or not memoize or (self._should_stop and self._should_stop()):
             return self._execute(
-                code, ctx, timeout_s, check_figure_layout=check_figure_layout, warm=warm
+                code, ctx, timeout_s, check_figure_layout=check_figure_layout, warm=warm, verification=verification
             )
         probe = self.probe()
         options = {
@@ -1256,6 +1258,7 @@ class SubprocessRunner:
     def _execute(
         self, code: str, ctx: ToolCallContext, timeout_s: float | None = None,
         *, check_figure_layout: bool | str = False, warm: bool = False,
+        verification: dict | None = None,
     ) -> ToolResult:
         """运行一段代码；输出 dict = exit_code / stdout / stderr / files[/ skipped_files]，
         另有本次新建 / 改写 / 删掉的工作区相对路径（created_files / modified_files /
@@ -1281,8 +1284,11 @@ class SubprocessRunner:
         command = self.spec.command(executable, str(script_path), cwd=scan_root)
         env = runner_env(self.spec)
         observations = [] if check_layout else None
-        with tempfile.TemporaryDirectory() if check_layout else contextlib.nullcontext() as scratch:
-            if scratch is not None and self.language == "python":
+        verify = self.language == "python" and bool(verification)
+        accesses = None
+        with tempfile.TemporaryDirectory() if check_layout or verify else contextlib.nullcontext() as scratch:
+            entry = len(command) - 1
+            if check_layout and self.language == "python":
                 receipt = Path(scratch) / "layout.json"
                 command[-1:] = [str(Path(__file__).with_name("figure_layout.py")), str(script_path), str(receipt)]
             elif scratch is not None and "--vanilla" in command:
@@ -1294,6 +1300,10 @@ class SubprocessRunner:
                     R_PROFILE_USER=str(Path(__file__).with_name("figure_layout.R")),
                     OMM_R_FIGURE_LAYOUT=scratch,
                 )
+            if verify:
+                control = Path(scratch) / "inputs.json"
+                control.write_text(json.dumps(verification), encoding="utf-8")
+                command[entry:entry] = [str(Path(__file__).with_name("verification_inputs.py")), str(control)]
             try:
                 if self.language == "matlab":
                     completed = self._matlab_run(command, ctx, scan_root, env, limit, warm)
@@ -1305,7 +1315,10 @@ class SubprocessRunner:
                     )
             except OSError as exc:
                 return ToolResult(status="failed", error=f"{self.spec.label} 执行器错误：{exc}")
-            if scratch is not None and not completed.timed_out and not completed.stopped:
+            if verify and completed.returncode == 0:
+                with contextlib.suppress(OSError, ValueError):
+                    accesses = json.loads((Path(scratch) / "opened.json").read_text(encoding="utf-8"))
+            if check_layout and not completed.timed_out and not completed.stopped:
                 if self.language == "r":
                     from .figure_layout import read_r_layouts
 
@@ -1318,10 +1331,16 @@ class SubprocessRunner:
         except (OSError, WorkspaceViolation) as exc:
             return ToolResult(status="failed", error=f"运行后原始输入无法核验：{exc}")
         if changed_inputs:
+            guidance = "请从原表重新计算，将清洗表和结果写入新路径。"
+            if any(path.startswith("cleaned/") for path in changed_inputs):
+                guidance = (
+                    "清洗表已由数据准备阶段交付。删除对上述只读路径的写入和删除操作，"
+                    "直接读取清洗表。若需从原表独立复核，在内存中计算并比较，仅将本轮结果写到新路径。"
+                )
             return ToolResult(
                 status="failed",
                 error="脚本改写了原始输入，已恢复：" + "、".join(changed_inputs)
-                + "。本次结果未采用，请从原表重新计算，将清洗表和结果写入新路径。",
+                + "。本次结果未采用。" + guidance,
             )
         after = self._workspace.file_states()
         written = _written_paths(scan_root, before, after)
@@ -1347,6 +1366,17 @@ class SubprocessRunner:
                 output={**streams, **written},
             )
 
+        if verify and completed.returncode == 0:
+            if not isinstance(accesses, list) or not all(isinstance(path, str) for path in accesses):
+                return ToolResult(status="failed", error="独立复核缺少文件访问回执，请正常完成脚本。")
+            streams["verification_opened"] = accesses
+            if "OMM_METRICS_JSON" in completed.stdout:
+                for key, label in (("originals", "原始数据"), ("results", "已交付的实验结果表")):
+                    paths = verification.get(key, [])
+                    if paths and not set(paths).intersection(accesses):
+                        return ToolResult(status="failed", error=f"独立复核脚本未打开{label}。"
+                                          "请用同一脚本从原表重算，读取结果表逐项比较，禁止重写结果。"
+                                          + "可读路径：" + "、".join(paths[:6]), output=streams)
         captured, skipped, layouts = self._collect_artifacts(before, after, ctx, observations)
         artifacts = tuple(captured.values())
         layout_errors = [row for row in layouts if row["status"] in {"overlap", "clipped"}]
@@ -1364,6 +1394,9 @@ class SubprocessRunner:
 
         if completed.returncode != 0:
             error = f"{self.spec.label} exited with code {completed.returncode}"
+            if verify and "PermissionError: 独立复核尝试改写只读文件" in completed.stderr:
+                error += ("\n独立复核不得写入清洗表或结果表。删除所有保存和导出步骤，"
+                          "只在内存中从原表复算，并读取已交付的结果表进行比较。")
             if self.language == "python":
                 # The last 1,500 characters of a library traceback often contain only
                 # library internals. Keep the innermost frame in the submitted source.
@@ -1377,6 +1410,46 @@ class SubprocessRunner:
                     error += f"\n提交脚本第 {line} 行：{source_line.strip()[:240]}"
                     error += _sklearn_metric_hint(completed.stderr, code, line)
                     error += _frame_length_hint(completed.stderr, code, line)
+                    if "DictReader" in code and re.search(
+                        r"TypeError: '[<>]=?' not supported between instances of "
+                        r"(?:'str' and '(?:int|float)'|'(?:int|float)' and 'str')$",
+                        completed.stderr.rstrip(),
+                    ):
+                        error += ("\ncsv.DictReader 返回字符串。先检查空值和非法值，将数值列转换为 float 或 int，"
+                                  "把转换后的数值保存到后续统计使用的记录中，再进行比较。")
+                    last_error = completed.stderr.rstrip().rsplit("\n", 1)[-1]
+                    if "DictReader" in code and last_error in (
+                        "ValueError: could not convert string to float: ''",
+                        "ValueError: invalid literal for int() with base 10: ''",
+                    ):
+                        error += ("\ncsv.DictReader 空单元格返回空字符串，单查 None 无效。"
+                                  "转换前先取 text = (row.get(field) or '').strip()，"
+                                  "text 为空时按题面缺失值规则处理，不要填成零。")
+                    if "DictWriter" in code and last_error.startswith(
+                        "ValueError: dict contains fields not in fieldnames:"
+                    ):
+                        error += ("\ncsv.DictWriter 的表头与写入行的键不匹配。"
+                                  "若题面要求保留原列，用 reader.fieldnames 作为完整表头。"
+                                  "若限定输出列，请逐行只构造允许的键，避免静默丢列。")
+                    if last_error in ("NameError: name 'ws_read' is not defined",
+                                     "NameError: name 'ws_list' is not defined"):
+                        error += ("\nws_read 和 ws_list 是单独调用的工作区工具。删除脚本内的工具调用，"
+                                  "直接用 open 读取已核实的工作区相对路径。")
+                    if missing_module := re.fullmatch(
+                        r"NameError: name '(np|plt|json)' is not defined(?:\. Did you forget to import 'json'\?)?",
+                        last_error,
+                    ):
+                        output["missing_import"] = {"line": line, "name": missing_module[1]}
+                    missing_dir = re.fullmatch(
+                        r"OSError: Cannot save file into a non-existent directory: '(cleaned|figures)'",
+                        last_error,
+                    )
+                    missing_file = re.fullmatch(
+                        r"FileNotFoundError: \[Errno 2\] No such file or directory: "
+                        r"'(cleaned|figures)/[^/\\']+'", last_error,
+                    )
+                    if missing := missing_dir or missing_file:
+                        output["missing_output_dir"] = {"line": line, "directory": missing[1]}
                     if completed.stderr.rstrip().endswith((
                         "TypeError: NDFrame.fillna() got an unexpected keyword argument 'method'",
                         "TypeError: Series.fillna() got an unexpected keyword argument 'method'",

@@ -80,7 +80,8 @@ _TOOL_USAGE: dict[str, tuple[str, str]] = {
         '"task_type": "可选题型或建模方向子串", "limit": 可选整数}',
     ),
     "knowledge_read": (
-        "按卡片 id 读取；方法可选 selection、procedure、validation 或 recipe 等章节，"
+        "按卡片 id 读取。论文卡仅提供目录或摘要，不能据此声称已阅读全文。"
+        "方法可选 selection、procedure、validation 或 recipe 等章节，"
         "陷阱可选 avoid、corrections 或 checks。external 返回已核对的外部来源、适用条件和分歧。",
         '{"card_id": "如 method:linear-programming", "section": "可选章节"}',
     ),
@@ -277,6 +278,56 @@ def to_wire_messages(messages: Sequence[Message]) -> list[dict[str, str]]:
     return wire
 
 
+def _compact_review_reads(messages: Sequence[Message], wire: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep full script evidence and the latest targeted read in a read-only review."""
+    prefixes: dict[str, str] = {}
+    omit: set[int] = set()
+    for i, msg in enumerate(messages):
+        if not i or msg.role != "tool" or messages[i - 1].role != "assistant":
+            continue
+        try:
+            # The text protocol explicitly allows a lead-in before the JSON.
+            # Use the same decoder as dispatch, otherwise narrated reads never
+            # become part of the known prefix.
+            parsed = _parse_envelope(messages[i - 1].content)
+            page = json.loads(msg.content)
+        except (ValueError, RecursionError):
+            continue
+        if not parsed or parsed[0].get("tool") != "ws_read" or not isinstance(page, dict):
+            continue
+        path, text = page.get("path"), page.get("text")
+        offset, size = page.get("offset"), page.get("total_chars")
+        if (not isinstance(path, str) or not path.lower().endswith((".py", ".r", ".m"))
+                or not isinstance(text, str) or not text or type(offset) is not int or type(size) is not int
+                or offset < 0 or offset + len(text) > size):
+            continue
+        prefix = prefixes.get(path, "")
+        if offset == len(prefix):
+            prefixes[path] = prefix + text
+        elif len(prefix) == size and prefix.startswith(text, offset):
+            if wire[i]["content"] != "[工具执行结果]\n" + msg.content:
+                continue  # Preserve protocol warnings attached to the tool receipt.
+            if i == len(messages) - 1:
+                # next_offset describes this fragment, not a gap in the evidence.
+                # Repeating that cursor can trigger another full scan in tiny pages.
+                fragment = {k: v for k, v in page.items() if k not in ("truncated", "next_offset")}
+                wire[i]["content"] = (
+                    "[工具执行结果]\n" + json.dumps(fragment, ensure_ascii=False)
+                    + "\n[审稿提示] 上文已完整读取该脚本，本次定位的片段也完全一致，没有未读部分。"
+                    "请停止翻阅此脚本。若无其他待核实文件，直接按原格式提交审稿结论。"
+                )
+                if omit:
+                    wire.append({"role": "user", "content": (
+                        "你已经多次复读已完整提供的脚本。请依据实际证据给出包含 verdict、findings、summary 的审稿 JSON。"
+                        "核对发现矛盾时明确指出。若仍缺关键证据，只查尚未展示的内容。"
+                    )})
+            else:
+                omit.update((i - 1, i))
+        elif offset < len(prefix) and not prefix.startswith(text, offset):
+            prefixes.pop(path, None)
+    return [entry for i, entry in enumerate(wire) if i not in omit]
+
+
 def text_protocol_chat(
     llm: ChatTextPort, *, label: str, on_call=None, python_script_turns: bool = False
 ):
@@ -295,6 +346,8 @@ def text_protocol_chat(
     last_source_turn: Message | None = None
     consecutive_reads = 0
     repairing_python = False
+    reviewer = label.endswith("_review.default")
+    table_cursors: dict[str, int] = {}
 
     def chat(messages: Sequence[Message]) -> Reply:
         nonlocal consecutive_reads, last_call_id, last_source_turn, repairing_python
@@ -326,6 +379,21 @@ def text_protocol_chat(
                 and messages[index - 1] is reply_message
             ):
                 wire[index]["content"] += "\n\n" + note
+        if reviewer:
+            wire = _compact_review_reads(messages, wire)
+            if same_wave and state["tool"] == "ws_read":
+                try:
+                    page = json.loads(messages[-1].content)
+                except (ValueError, RecursionError):
+                    page = None
+                if isinstance(page, dict) and page.get("table_preview") and isinstance(page.get("path"), str):
+                    cursor = page.get("next_offset")
+                    if type(cursor) is int and cursor > 0:
+                        table_cursors[page["path"]] = cursor
+                    else:
+                        table_cursors.pop(page["path"], None)
+            elif not same_wave:
+                table_cursors.clear()
         missing_run = bool(messages and messages[-1].role == "user"
                            and messages[-1].content == PYTHON_SOURCE_REQUEST)
         # The tracker puts its turn reminder first, even if the file listing is truncated.
@@ -423,6 +491,16 @@ def text_protocol_chat(
             follow_ups.append(_native_skipped_hint(missed))
         if more:
             follow_ups.append(_extra_envelopes_hint(name))
+        # A targeted initial sample is useful. For sequential review scans,
+        # resume at the exact receipt cursor using the tool's normal page size
+        # instead of carrying a tiny sample size through the whole table.
+        normal_page = False
+        if reviewer and name == "ws_read":
+            path, offset, limit = arguments.get("path"), arguments.get("offset"), arguments.get("limit")
+            if (isinstance(path, str) and type(offset) is int and table_cursors.get(path) == offset
+                    and type(limit) is int and 0 < limit < 1000):
+                arguments = {k: v for k, v in arguments.items() if k != "limit"}
+                normal_page = True
         state["tool"] = name
         state["wrote_python"] = (
             name == "ws_write" and str(arguments.get("path", "")).lower().endswith(".py")
@@ -439,7 +517,7 @@ def text_protocol_chat(
         # A model may append a full script after a read request. Only the first
         # call went to the executor. Keep the skipped source out of future turns.
         history = raw
-        if more or alongside or raw.lstrip().startswith("[本轮实际提交的调用]"):
+        if normal_page or more or alongside or raw.lstrip().startswith("[本轮实际提交的调用]"):
             history = json.dumps({"tool": name, "arguments": arguments}, ensure_ascii=False)
         return Reply(content=history, tool_calls=(call,), usage=Usage(0, 0, 0), model="llm-port")
 

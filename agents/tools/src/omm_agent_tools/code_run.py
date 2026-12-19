@@ -161,6 +161,7 @@ class CodeRunSandbox:
         result = runner.run(
             code, ctx, timeout_s, check_figure_layout=arguments.get("check_figure_layout", False),
             memoize=arguments.get("_memoize_trial") is True,
+            verification=arguments.get("_verification") if language == "python" else None,
             warm=language == "matlab" and arguments.get("_warm_matlab") is True,
         )
         output = dict(result.output)

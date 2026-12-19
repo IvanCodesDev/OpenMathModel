@@ -388,6 +388,88 @@ _METRICS_PRINT = re.compile(
 _DICT_PRINT = re.compile(r"""([ \t]*)print\(\s*(["'])OMM_METRICS_JSON:\2\s*,\s*metrics\s*\)[ \t]*(\r?\n)?""")
 
 
+def _repair_missing_import(source: str, result: ToolResult) -> str | None:
+    """Only repair known library calls on the actual failing line."""
+    missing = (result.output or {}).get("missing_import")
+    if result.ok or not isinstance(missing, dict):
+        return None
+    line, name = missing.get("line"), missing.get("name")
+    lines = source.splitlines(keepends=True)
+    if type(line) is not int or not 1 <= line <= len(lines):
+        return None
+    if name == "np" and re.fullmatch(r"np\.random\.seed\(\w+\)", lines[line - 1].strip()):
+        statement = "import numpy as np"
+    elif name == "plt" and re.search(r"\bplt\.(?:subplots|figure|plot|savefig)\(", lines[line - 1]):
+        statement = "import matplotlib.pyplot as plt"
+    elif name == "json" and re.search(r"\bjson\.(?:dumps|loads)\(", lines[line - 1]):
+        statement = "import json"
+    else:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    if any((isinstance(n, ast.alias) and (n.asname or n.name) == name)
+           or (isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+           for n in ast.walk(tree)):
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            continue
+        first = min([stmt.lineno, *(d.lineno for d in getattr(stmt, "decorator_list", []))])
+        lines.insert(first - 1, statement + "\n")
+        return "".join(lines)
+    return None
+
+
+def _prepare_output_dir(source: str, result: ToolResult) -> str | None:
+    """Only repair writes to standard output folders. Never create an input path."""
+    missing = (result.output or {}).get("missing_output_dir")
+    if result.ok or not isinstance(missing, dict):
+        return None
+    line, directory = missing.get("line"), missing.get("directory")
+    if type(line) is not int or directory not in ("cleaned", "figures"):
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for stmt in ast.walk(tree):
+        if not isinstance(stmt, ast.stmt) or stmt.lineno != line:
+            continue
+        if isinstance(stmt, ast.Expr):
+            call = stmt.value
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr in ("to_csv", "savefig")):
+                continue
+        elif isinstance(stmt, ast.With) and len(stmt.items) == 1:
+            call = stmt.items[0].context_expr
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "open"):
+                continue
+            mode = call.args[1] if len(call.args) > 1 else next(
+                (kw.value for kw in call.keywords if kw.arg == "mode"), None)
+            if not isinstance(mode, ast.Constant) or mode.value not in ("w", "wb", "x", "xb"):
+                continue
+        else:
+            continue
+        if not call.args:
+            continue
+        path = call.args[0]
+        if not (isinstance(path, ast.Name) or (
+                isinstance(path, ast.Constant) and re.fullmatch(rf"{directory}/[^/\\]+", str(path.value)))):
+            continue
+        lines = source.splitlines(keepends=True)
+        indent = lines[line - 1][:stmt.col_offset]
+        if indent.strip() or "_omm_output_path" in source:
+            continue
+        lines.insert(line - 1, f'{indent}from pathlib import Path as _omm_output_path\n'
+                     f'{indent}_omm_output_path("{directory}").mkdir(exist_ok=True)\n')
+        return "".join(lines)
+    return None
+
+
 def _native_json_source(source: str, outcome: ToolResult) -> str | None:
     """Repair supported metric emitters, never interpret stdout as Python code."""
     output = outcome.output or {}
@@ -473,6 +555,7 @@ class _RunTracker:
         expects_metrics: bool = False,
         retry_source: str = "",
         retry_source_reviewed: bool = False,
+        prepare_source: Callable[[str], str] | None = None,
         cancelled: Callable[[], bool] | None = None,
     ) -> None:
         self._inner = inner
@@ -481,6 +564,7 @@ class _RunTracker:
         self._expects_metrics = expects_metrics
         self._retry_source = retry_source
         self._retry_source_reviewed = retry_source_reviewed
+        self._prepare_source = prepare_source
         self._cancelled = cancelled
         self._repaired_sources: set[str] = set()
         self._normalize = normalize_language or _default_normalize_language
@@ -617,28 +701,50 @@ class _RunTracker:
                 if isinstance(routed, ToolResult):
                     results.append(routed)
                     continue
-            outcome = self._record_run(routed)
-            if (self.language == "python" and self._expects_metrics
-                    and self.runs < self._max and not (self._cancelled and self._cancelled())):
-                source_digest = hashlib.sha256(self.last_code.encode()).hexdigest()
-                repaired = _apply_fillna_edit(self.last_code, outcome)
-                if repaired is not None:
-                    suffix = ":fillna"
-                    note = "已按原方向和参数更新 pandas 填充调用，并重新执行完整脚本。"
-                else:
-                    repaired = _native_json_source(self.last_code, outcome)
-                    suffix = ":metrics-json"
-                    note = "已将脚本中的指标输出改为支持 NumPy 标量的严格 JSON，并重新执行完整脚本。"
-                if repaired is not None and source_digest not in self._repaired_sources:
-                    self._repaired_sources.add(source_digest)
-                    # Re-enter the normal executor so preflight, billing, artifacts and
-                    # final review see the complete changed source and the actual result.
-                    outcome = self._record_run(replace(routed, id=routed.id + suffix,
-                                                       arguments={**routed.arguments, "code": repaired}))
-                    observed = self._observed(outcome)
-                    results.append(replace(observed, output={"source_repair": note, **(observed.output or {})}))
+            # Prepare after edits, before preflight, history and publication. A
+            # digest-authorized rerun may never execute a changed implementation.
+            if self._prepare_source is not None:
+                code = routed.arguments.get("code")
+                try:
+                    if not isinstance(code, str) or not code.strip():
+                        raise ValueError("请提交完整的实验脚本")
+                    prepared = self._prepare_source(code)
+                    if "rerun_sha256" in call.arguments and prepared != code:
+                        raise ValueError("实验计划或运行逻辑已更新，请重新提交完整脚本")
+                except ValueError as exc:
+                    results.append(ToolResult(status="failed", error=str(exc)))
                     continue
-            results.append(self._observed(outcome))
+                routed = replace(routed, arguments={**routed.arguments, "code": prepared})
+            outcome = self._record_run(routed)
+            notes: list[str] = []
+            # Allow independent, bounded repairs in a single turn. Every repaired script
+            # re-enters preflight, billing and publication through the normal executor.
+            repairs = (
+                (_apply_fillna_edit, ":fillna", "已按原方向和参数更新 pandas 填充调用"),
+                (_native_json_source, ":metrics-json", "已将指标输出改为支持 NumPy 标量的严格 JSON"),
+                (_prepare_output_dir, ":output-dir", "已在写入前创建缺失的输出目录"),
+                (_repair_missing_import, ":module-import", "已补充报错行缺少的模块导入"),
+            )
+            while (self.language == "python" and self._expects_metrics
+                   and self.runs < self._max and not (self._cancelled and self._cancelled())):
+                source_digest = hashlib.sha256(self.last_code.encode()).hexdigest()
+                if source_digest in self._repaired_sources:
+                    break
+                for repair, suffix, note in repairs:
+                    repaired = repair(self.last_code, outcome)
+                    if repaired is not None and note not in notes:
+                        break
+                else:
+                    break
+                self._repaired_sources.add(source_digest)
+                notes.append(note)
+                routed = replace(routed, id=routed.id + suffix, arguments={**routed.arguments, "code": repaired})
+                outcome = self._record_run(routed)
+            observed = self._observed(outcome)
+            if notes:
+                message = "，".join(notes) + "，并重新执行完整脚本。"
+                observed = replace(observed, output={"source_repair": message, **(observed.output or {})})
+            results.append(observed)
         return self._turn_hinted(results)
 
     def _record_run(self, call: ToolCall) -> ToolResult:
@@ -823,9 +929,10 @@ def _assemble_wave_prompt(
 
 
 def _run_tool_instruction(task: SandboxTask) -> str:
-    """告诉模型用哪个工具跑码。python_run 任务卡的措辞与 H2 以来逐字相同；
-    code_run 任务卡点明语言固定、不许换（§7.4）。"""
+    """任务卡声明只采用最终脚本的产物时，不引导模型另行手写文件。"""
     if task.run_tool == PYTHON_TOOL_NAME:
+        if task.adopt_only_final_outputs:
+            return "用 python_run 工具执行代码，交付文件须在最终脚本中生成。"
         return "用 python_run 工具执行代码（需要留档的辅助文件用 ws_write）；"
     return (
         f"用 {task.run_tool} 工具执行代码，参数 language 固定为 \"{task.language}\""
@@ -863,6 +970,11 @@ def _turns_exhausted_note(task: SandboxTask, runs: int, tools: Mapping[str, int]
             "不要把回合耗在重复的读写上。"
         )
     called = "、".join(f"{name} ×{count}" for name, count in tools.items())
+    if task.adopt_only_final_outputs:
+        return (
+            f"{head}，期间一次都没有运行代码{f'（调用了 {called}）' if called else ''}。"
+            f"本轮请先把完整脚本直接交给 {task.run_tool} 运行，由脚本生成交付文件，核验后再交终答。"
+        )
     return (
         f"{head}，期间一次都没有运行代码{f'（调用了 {called}）' if called else ''}。"
         f"本轮请先把完整脚本直接交给 {task.run_tool} 运行——源码作为 code 传入，不必先用 ws_write "
@@ -1006,6 +1118,7 @@ def run_sandbox_task(
     on_narrative_rewrite: Callable[[int, str | None], None] | None = None,
     on_result_selected: Callable[[ToolResult], None] | None = None,
     on_reuse: Callable[[int], None] | None = None,
+    prepare_source: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """驱动一张任务卡到 sandbox-run-report.v1 形状的报告 dict。
 
@@ -1060,6 +1173,7 @@ def run_sandbox_task(
         expects_metrics=task.expects_metrics,
         retry_source=task.retry_source,
         retry_source_reviewed=task.retry_source_reviewed,
+        prepare_source=prepare_source,
         cancelled=cancelled,
     )
     total_usage = {"tokens": 0, "duration_ms": 0}

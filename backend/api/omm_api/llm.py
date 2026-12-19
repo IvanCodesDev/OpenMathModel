@@ -1057,6 +1057,7 @@ class ChatOutcome:
     elapsed_ms: int = 0
     fallback_used: bool = False
     incomplete_script: bool = False
+    repeated_review: bool = False
 
 
 def _log_call(endpoint: LlmEndpoint, model: str, status: str, elapsed_ms: int, usage: dict[str, int]) -> None:
@@ -1143,19 +1144,40 @@ def complete_with_fallback(
 
 def _consecutive_read_end(text: str) -> int | None:
     """The single-call adapter dispatches only the first of consecutive envelopes."""
-    if text.count('"ws_read"') < 2:
+    if '"ws_read"' not in text or (text.count('"ws_read"') < 2 and '"ws_list"' not in text):
         return None
     decoder = json.JSONDecoder()
     start = len(text) - len(text.lstrip())
-    for _ in range(2):
+    for allowed in (("ws_list", "ws_read"), ("ws_read",)):
         try:
             call, end = decoder.raw_decode(text, start)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
-        if not isinstance(call, dict) or call.get("tool") != "ws_read":
+        if not isinstance(call, dict) or call.get("tool") not in allowed:
             return None
         start = end + len(text[end:]) - len(text[end:].lstrip())
     return end
+
+
+def _request_before_speculation(text: str) -> int | None:
+    """Stop before a predicted script or file whose prerequisite has not run."""
+    start = len(text) - len(text.lstrip())
+    try:
+        call, end = json.JSONDecoder().raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(call, dict) or not isinstance(call.get("arguments"), dict):
+        return None
+    next_tool = re.match(r'\s*\{\s*"tool"\s*:\s*"(python_run|code_run|ws_write)"', text[end:])
+    if next_tool is None:
+        return None
+    if call.get("tool") == "ws_read" and next_tool[1] in ("python_run", "code_run"):
+        path = call["arguments"].get("path")
+        return end if isinstance(path, str) and path.strip() else None
+    if call.get("tool") in ("python_run", "code_run") and next_tool[1] == "ws_write":
+        code = call["arguments"].get("code")
+        return end if isinstance(code, str) and code.strip() else None
+    return None
 
 
 def _request_before_simulated_receipt(text: str) -> str | None:
@@ -1230,6 +1252,20 @@ def _repeating_script_comments(parts: list[str], tail: str, *, encoded: bool = F
     return len(actual_lines) == count and comments[-count:] == actual_lines
 
 
+def _repeated_review_quote(tail: str, prompt: str) -> bool:
+    """Detect a looping list within one quote, preserving verbatim source lists."""
+    clauses = tail.rsplit('"', 1)[-1].split("；")
+    if len(clauses) < 10:
+        return False
+    # Drop the potentially partial first and last clauses. Keep measurements,
+    # lane ids and assumption numbers significant, even in similar sentences.
+    recent = clauses[-9:-1]
+    if not 24 <= len(recent[0]) <= 360:
+        return False
+    normalized = {re.sub(r"/R[0-9]+(?=[｜|）)])", "/R", item) for item in recent}
+    return len(normalized) == 1 and "；".join(recent) not in prompt
+
+
 def stream_complete_with_fallback(
     config: LlmConfig,
     messages: list[dict[str, str]],
@@ -1238,6 +1274,7 @@ def stream_complete_with_fallback(
     chain: Optional[list[LlmEndpoint]] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
     text_tool_protocol: bool = False,
+    review_prompt: str = "",
 ) -> ChatOutcome:
     """流式补全并聚合成 ChatOutcome（任务引擎的 LLM 节点用）。
 
@@ -1264,6 +1301,8 @@ def stream_complete_with_fallback(
         response_opening = ""
         unchecked_chars = 0
         incomplete_script = False
+        repeated_review = False
+        review_tail = ""
         reasoning_parts: list[str] = []
         usage: dict[str, int] = {}
         plain_lines: list[str] = []
@@ -1297,8 +1336,8 @@ def stream_complete_with_fallback(
                         if text_tool_protocol:
                             # Only inspect a bounded opening of a read sequence. A model
                             # can speculate pages indefinitely before seeing the first result.
-                            if len(read_prefix) < 4096:
-                                previous_size = len(read_prefix)
+                            previous_size = len(read_prefix)
+                            if previous_size < 4096:
                                 read_prefix += delta[:4096 - previous_size]
                                 if "}" in delta and (end := _consecutive_read_end(read_prefix)) is not None:
                                     final_delta = delta[:end - previous_size]
@@ -1306,8 +1345,21 @@ def stream_complete_with_fallback(
                                     if on_delta is not None and final_delta:
                                         on_delta("text", final_delta)
                                     break
+                            # Scripts predicted before a read receipt and rows predicted
+                            # before a run receipt are never dispatched by the adapter.
                             recent = receipt_tail + delta
-                            receipt_tail = recent[-len("[工具执行结果]\r\n"):]
+                            predicted_run = previous_size < 4096 and (
+                                '"python_run"' in recent or '"code_run"' in recent
+                            )
+                            if '"ws_write"' in recent or predicted_run:
+                                previous = "".join(text_parts)
+                                end = _request_before_speculation(previous + delta)
+                                if end is not None:
+                                    if on_delta is not None and end > len(previous):
+                                        on_delta("text", delta[:end - len(previous)])
+                                    text_parts = [(previous + delta)[:end]]
+                                    break
+                            receipt_tail = recent[-max(len("[工具执行结果]\r\n"), len('"python_run"')):]
                             if "[工具执行结果]\n" in recent or "[工具执行结果]\r\n" in recent:
                                 previous = "".join(text_parts)
                                 request = _request_before_simulated_receipt(previous + delta)
@@ -1319,6 +1371,11 @@ def stream_complete_with_fallback(
                         text_parts.append(delta)
                         if on_delta is not None:
                             on_delta("text", delta)
+                        if review_prompt:
+                            review_tail = (review_tail + delta)[-4096:]
+                            if "；" in delta and _repeated_review_quote(review_tail, review_prompt):
+                                repeated_review = True
+                                break
                         if text_tool_protocol and len(response_opening) < 160:
                             response_opening = (response_opening + delta)[:160]
                         encoded = bool(_PYTHON_TOOL_CODE.match(response_opening))
@@ -1352,6 +1409,7 @@ def stream_complete_with_fallback(
             outcome = ChatOutcome(
                 text="".join(text_parts),
                 incomplete_script=incomplete_script,
+                repeated_review=repeated_review,
                 model=actual_model or (model or endpoint.model),
                 endpoint=endpoint,
                 reasoning="".join(reasoning_parts),
@@ -1887,6 +1945,7 @@ class EngineLlmPort:
                     outcome = stream_complete_with_fallback(
                         self._config, messages, chain=chain, on_delta=deltas.push,
                         text_tool_protocol=text_tool_protocol,
+                        review_prompt=messages[-1]["content"] if prompt_id == "paper_semantics.default" else "",
                     )
                     deltas.flush()
                     return outcome
@@ -1951,7 +2010,12 @@ class EngineLlmPort:
             outcome = self._complete_with_transport_retry(
                 prompt_id, node_id, messages, repair=bool(repair_error)
             )
-            return self._account_and_emit(prompt_id, node_id, outcome, prompt_text=prompt)
+            text = self._account_and_emit(prompt_id, node_id, outcome, prompt_text=prompt)
+            if outcome.repeated_review:
+                # Return no parseable fragment. The existing one-repair loop must
+                # validate a fresh, complete review before accepting any findings.
+                return "核查中止：同一段引文连续重复。请只引用材料中的原句，勿自行递增记录编号。"
+            return text
 
     def chat_text(self, messages: list[dict[str, str]], *, label: str) -> str:
         """会话式调用（skills 侧 chat_adapter 的鸭子契约）：沙盒执行体的多轮
@@ -2057,6 +2121,7 @@ class EngineLlmPort:
             # 「同输入同 prompt」的纯函数纪律由此可在事件日志层面被 evals 断言。
             "prompt_hash": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
             **({"tokens_estimated": True} if estimated else {}),
+            **({"repeated_review": True} if outcome.repeated_review else {}),
             # 审计留痕：这次的「回答」是从思考通道里取回的，不是正文通道给的
             **({"answer_from_reasoning": True} if salvaged else {}),
             # ADR-0015：这一步归哪类任务、是否命中了设置中心的任务类型定向
