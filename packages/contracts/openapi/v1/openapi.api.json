@@ -6751,6 +6751,19 @@
             "title": "Approach",
             "type": "string"
           },
+          "fallback_condition": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "条件回退方案的触发条件，其余方案或旧记录可缺省。",
+            "title": "Fallback Condition"
+          },
           "id": {
             "description": "方案标识（如 A / B）。",
             "title": "Id",
@@ -6781,6 +6794,17 @@
             },
             "title": "Risks",
             "type": "array"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "方案归约时的角色。后续评议改推荐或用户改选不改变该角色。旧记录可缺省。"
           },
           "steps": {
             "description": "可执行的实验步骤（能直接转成 Python 实验）。",
@@ -6914,6 +6938,16 @@
         ],
         "title": "PlanProposal",
         "type": "object"
+      },
+      "PlanRole": {
+        "enum": [
+          "primary",
+          "baseline",
+          "fallback",
+          "candidate"
+        ],
+        "title": "PlanRole",
+        "type": "string"
       },
       "PlanTournament": {
         "additionalProperties": false,

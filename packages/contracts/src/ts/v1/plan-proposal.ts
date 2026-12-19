@@ -5,6 +5,7 @@
  */
 
 export type RunId = string;
+export type PlanRole = "primary" | "baseline" | "fallback" | "candidate";
 /**
  * UTC ISO-8601，统一以 Z 结尾。
  */
@@ -61,6 +62,14 @@ export interface PlanOption {
    * 方法名。
    */
   name: string;
+  /**
+   * 方案归约时的角色。后续评议改推荐或用户改选不改变该角色。旧记录可缺省。
+   */
+  role?: PlanRole | null;
+  /**
+   * 条件回退方案的触发条件，其余方案或旧记录可缺省。
+   */
+  fallback_condition?: string | null;
   /**
    * 核心思路与数学工具。
    */

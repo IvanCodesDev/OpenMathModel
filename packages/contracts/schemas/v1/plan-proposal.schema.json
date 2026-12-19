@@ -201,11 +201,24 @@
       "required": ["approval_id", "option_id", "chosen_plan_id", "actor", "comment", "resolved_at"],
       "additionalProperties": false
     },
+    "plan_role": {
+      "type": "string",
+      "enum": ["primary", "baseline", "fallback", "candidate"]
+    },
     "plan_option": {
       "type": "object",
       "properties": {
         "id": { "type": "string", "description": "方案标识（如 A / B）。" },
         "name": { "type": "string", "description": "方法名。" },
+        "role": {
+          "oneOf": [{ "$ref": "#/$defs/plan_role" }, { "type": "null" }],
+          "description": "方案归约时的角色。后续评议改推荐或用户改选不改变该角色。旧记录可缺省。"
+        },
+        "fallback_condition": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "条件回退方案的触发条件，其余方案或旧记录可缺省。"
+        },
         "approach": { "type": "string", "description": "核心思路与数学工具。" },
         "steps": {
           "type": "array",

@@ -223,12 +223,26 @@ class PlanDecision(BaseModel):
     resolved_at: Timestamp
 
 
+class PlanRole(Enum):
+    primary = "primary"
+    baseline = "baseline"
+    fallback = "fallback"
+    candidate = "candidate"
+
+
 class PlanOption(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     id: str = Field(..., description="方案标识（如 A / B）。")
     name: str = Field(..., description="方法名。")
+    role: PlanRole | None = Field(
+        None,
+        description="方案归约时的角色。后续评议改推荐或用户改选不改变该角色。旧记录可缺省。",
+    )
+    fallback_condition: constr(min_length=1) | None = Field(
+        None, description="条件回退方案的触发条件，其余方案或旧记录可缺省。"
+    )
     approach: str = Field(..., description="核心思路与数学工具。")
     steps: list[str] = Field(
         ..., description="可执行的实验步骤（能直接转成 Python 实验）。"
