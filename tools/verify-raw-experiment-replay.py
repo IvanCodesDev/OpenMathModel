@@ -1,8 +1,8 @@
 """Replay a recorded experiment from verified raw inputs in a fresh workspace.
 
 Developer CLI, like e6-report.py: reads the configured database, never changes runs.
-Only recorded upstream tables are copied for dependent branches. A missing
-dependency is a reproducibility failure, not a reason to borrow live workspace files.
+Single-lane replay stages the registered inputs. With --delivery, verify the
+current ZIP and regenerate cleaning and dependency files from raw inputs.
 """
 
 from __future__ import annotations
@@ -34,20 +34,45 @@ from sqlalchemy import text
 
 def export_device_task(session, run, settings, destination, outputs=None, **options):
     return write_device_task(
-        session, run, LocalContentStore(settings.artifacts_dir), destination, outputs,
-        preserve_output_layout=True, **options,
+        session,
+        run,
+        LocalContentStore(settings.artifacts_dir),
+        destination,
+        outputs,
+        preserve_output_layout=True,
+        **options,
     )
 
 
-def replay(session, run, settings, output_dir, *, timeout_s=300, lane_id=None, version=None):
+def replay(
+    session,
+    run,
+    settings,
+    output_dir,
+    *,
+    timeout_s=300,
+    lane_id=None,
+    version=None,
+    prepare_inputs=None,
+):
     blobs = LocalContentStore(settings.artifacts_dir)
-    stage, body, report, code_row, data = experiment_sources(session, run, blobs, lane_id=lane_id, version=version)
+    stage, body, report, code_row, data = experiment_sources(
+        session, run, blobs, lane_id=lane_id, version=version
+    )
     language = body.get("language", "python")
     code = data.decode("utf-8-sig")
     if language == "python":
         python_preflight(code)
-    workspace = TaskWorkspace(output_dir, "replay_" + uuid4().hex)
-    inputs = stage_replay_inputs(session, run, blobs, workspace, stage, body)
+    output_dir = Path(output_dir)
+    # Reserve a short, fresh directory. A collision must never reuse an old workspace.
+    run_key = "replay_" + uuid4().hex[:12]
+    (output_dir / run_key).mkdir(parents=True)
+    workspace = TaskWorkspace(output_dir, run_key)
+    inputs = (
+        prepare_inputs(workspace, stage, body, code_row)
+        if prepare_inputs
+        else stage_replay_inputs(session, run, blobs, workspace, stage, body)
+    )
 
     # Freeze receipt before executing any generated code. Never reuse the live run directory.
     receipt = {
@@ -65,7 +90,6 @@ def replay(session, run, settings, output_dir, *, timeout_s=300, lane_id=None, v
         "recorded_environment": report.get("env_fingerprint"),
         "seeds": report.get("seeds") or {},
     }
-    output_dir = Path(output_dir)
     receipt_file = output_dir / f"{workspace.run_id}.json"
     receipt["status"] = "running"
     receipt_file.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -114,12 +138,27 @@ def main():
     parser.add_argument("--run", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path, help="Directory for local metric replay")
-    mode.add_argument("--export-task", type=Path, metavar="NEW.ZIP", help="Export this experiment for an offline device")
-    parser.add_argument("--expect", action="append", help="Output path produced by the exported script")
+    mode.add_argument(
+        "--export-task",
+        type=Path,
+        metavar="NEW.ZIP",
+        help="Export this experiment for an offline device",
+    )
+    parser.add_argument(
+        "--expect", action="append", help="Output path produced by the exported script"
+    )
     parser.add_argument("--lane", help="Select the experiment branch in a multi-lane run")
+    parser.add_argument(
+        "--delivery",
+        type=Path,
+        metavar="DELIVERY.ZIP",
+        help="Check a completed run against its ZIP and rebuild all branches from source tables",
+    )
     parser.add_argument("--version", type=int, help="Select a recorded experiment stage version")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
+    if args.delivery and (args.lane or args.version is not None or not args.out):
+        parser.error("--delivery requires --out and verifies the complete current run")
     if args.version is not None and args.version < 1:
         parser.error("--version must be positive")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -137,13 +176,49 @@ def main():
             run = session.get(TaskRunRow, args.run)
             if run is None:
                 raise ValueError("Run does not exist")
+            if args.delivery:
+                from modeling_run_replay import verify_modeling_run
+
+                receipt, path = verify_modeling_run(
+                    session,
+                    run,
+                    settings,
+                    args.out,
+                    args.delivery,
+                    replay,
+                    timeout_s=args.timeout,
+                )
+                result = {"status": receipt["status"], "report": str(path)}
+                if "error" in receipt:
+                    result["error"] = receipt["error"]
+                else:
+                    result.update(receipt["totals"])
+                    result["validation_verdict"] = receipt["validation_verdict"]
+                    result["audit"] = receipt["delivery"]["audit"]
+                print(json.dumps(result, ensure_ascii=False))
+                return 0 if receipt["status"] == "passed" else 1
             if args.export_task:
-                export_device_task(session, run, settings, args.export_task, args.expect,
-                                   timeout_seconds=int(args.timeout), lane_id=args.lane, version=args.version)
+                export_device_task(
+                    session,
+                    run,
+                    settings,
+                    args.export_task,
+                    args.expect,
+                    timeout_seconds=int(args.timeout),
+                    lane_id=args.lane,
+                    version=args.version,
+                )
                 print(args.export_task)
                 return 0
-            receipt, path = replay(session, run, settings, args.out, timeout_s=args.timeout,
-                                   lane_id=args.lane, version=args.version)
+            receipt, path = replay(
+                session,
+                run,
+                settings,
+                args.out,
+                timeout_s=args.timeout,
+                lane_id=args.lane,
+                version=args.version,
+            )
         print(json.dumps({"status": receipt["status"], "report": str(path)}, ensure_ascii=False))
         return 0 if receipt["status"] == "passed" else 1
     except (ValueError, OSError) as exc:

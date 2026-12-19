@@ -18,6 +18,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+import unicodedata
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -69,6 +71,9 @@ _FINDING_KIND_LABELS = {
 # 逐产物核验结论四态：(package.json 里的 reason / 报告里的中文 / 英文)
 _VERDICT_VERIFIED = ("verified", "通过，已收录", "Verified, included")
 _VERDICT_MISMATCH = ("内容与登记哈希不一致", "哈希不一致，未收录", "Hash mismatch, excluded")
+_VERDICT_NO_HASH = ("缺少登记哈希", "无登记哈希，未收录", "Missing registered hash, excluded")
+_VERDICT_SIZE = ("内容与登记字节数不一致", "字节数不一致，未收录", "Size mismatch, excluded")
+_MISMATCHES = (_VERDICT_MISMATCH, _VERDICT_NO_HASH, _VERDICT_SIZE)
 _VERDICT_UNREADABLE = ("内容对象不可读", "内容不可读，未收录", "Unreadable, excluded")
 _VERDICT_NOT_READY = ("产物没有可下载的内容对象（status 非 READY 或内容缺失）", "未就绪，未收录", "Not ready, skipped")
 
@@ -121,9 +126,19 @@ def _enum_value(value: Any) -> str:
 
 
 def _safe_name(name: str) -> str:
-    cleaned = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
-    cleaned = "".join(ch if ch not in '<>:"|?*' else "_" for ch in cleaned)
-    return cleaned or "artifact"
+    # 同一名称用于 ZIP 和逐行 SHA256SUMS，必须在两处都能无损读取。
+    leaf = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    cleaned = re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029<>:"|?*]', "_", unicodedata.normalize("NFC", leaf))
+    cleaned = cleaned.rstrip(" .") or "artifact"
+    # 保留扩展名，并为重名消歧前缀预留空间。
+    if len(cleaned.encode()) > 220:
+        stem, dot, ext = cleaned.rpartition(".")
+        suffix = dot + ext if stem and len(ext.encode()) <= 24 else ""
+        prefix = cleaned.encode()[:220 - len(suffix.encode())].decode(errors="ignore").rstrip(" .")
+        cleaned = (prefix or "artifact") + suffix
+    if re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]", cleaned.partition(".")[0].rstrip(), re.I):
+        cleaned = "_" + cleaned
+    return cleaned
 
 
 def _utc(stamp: datetime) -> str:
@@ -134,10 +149,17 @@ def _check_label_en(check: Any) -> str:
     return _CHECK_LABELS_EN.get(_enum_value(check.id), str(check.label))
 
 
-def _readme(manifest: DeliveryManifest, generated_at: datetime, included: int, failures: int) -> str:
+def _readme(
+    manifest: DeliveryManifest, generated_at: datetime, included: int, failures: int,
+    manuscript: Mapping[str, Any] | None, invalid_metadata: bool,
+) -> str:
     """README.txt：中文段 + 英文段，同一组事实；``detail`` / 备注是后端事实文本，原样不译。"""
     delivery = manifest.delivery
     generated = _utc(generated_at)
+    reason_zh = "登记摘要缺失、内容与登记信息不一致或不可读" if invalid_metadata else "内容与登记哈希不一致或不可读"
+    reason_en = "registration details were missing, inconsistent or unreadable" if invalid_metadata else (
+        "the content did not match the registered hash or could not be read"
+    )
     lines = [
         "OpenMathModel 交付包",
         "",
@@ -148,6 +170,8 @@ def _readme(manifest: DeliveryManifest, generated_at: datetime, included: int, f
     ]
     if manifest.paper_citation is not None:
         lines.append(f"论文题目：{manifest.paper_citation.title}")
+    if manuscript:
+        lines.append(f"本次运行论文（版本 {manuscript['version']}）：{manuscript['path']}")
     if delivery is not None:
         status = _enum_value(delivery.status)
         lines.append(f"交付状态：{_STATUS_LABELS.get(status, status)}")
@@ -162,7 +186,7 @@ def _readme(manifest: DeliveryManifest, generated_at: datetime, included: int, f
             lines.append(f"- [{mark}] {check.label}：{check.detail}")
     lines.extend([
         "",
-        f"文件：{included} 个已收录（files/ 目录，逐文件哈希见 SHA256SUMS）；{failures} 个因内容与登记哈希不一致或不可读而未收录（见 package.json）。",
+        f"文件：{included} 个已收录（files/ 目录，逐文件哈希见 SHA256SUMS）；{failures} 个因{reason_zh}而未收录（见 package.json）。",
         "manifest.json 是成果清单（delivery-manifest.v1 契约），SHA256SUMS 可用 `sha256sum -c SHA256SUMS` 核验；",
         f"逐产物核验结论（登记哈希 / 实际哈希 / 是否收录）见 {REPORT_FILE}。",
         "",
@@ -177,6 +201,8 @@ def _readme(manifest: DeliveryManifest, generated_at: datetime, included: int, f
     ])
     if manifest.paper_citation is not None:
         lines.append(f"Paper title: {manifest.paper_citation.title}")
+    if manuscript:
+        lines.append(f"Run manuscript (version {manuscript['version']}): {manuscript['path']}")
     if delivery is not None:
         status = _enum_value(delivery.status)
         lines.append(f"Delivery status: {_STATUS_LABELS_EN.get(status, status)}")
@@ -192,7 +218,7 @@ def _readme(manifest: DeliveryManifest, generated_at: datetime, included: int, f
     lines.extend([
         "",
         f"Files: {included} included under files/ (per-file hashes in SHA256SUMS); "
-        f"{failures} excluded because the content did not match the registered hash or could not be read (see package.json).",
+        f"{failures} excluded because {reason_en} (see package.json).",
         "manifest.json is the delivery manifest (delivery-manifest.v1 contract). Verify the files with "
         "`sha256sum -c SHA256SUMS` (Linux / macOS) or `Get-FileHash -Algorithm SHA256 <file>` (Windows PowerShell).",
         f"Per-artifact verification (registered vs. actual hash, included or not) is in {REPORT_FILE}.",
@@ -232,7 +258,7 @@ def _verification_report(
     """
     delivery = manifest.delivery
     verified = sum(1 for row in rows if row["verdict"] is _VERDICT_VERIFIED)
-    mismatched = sum(1 for row in rows if row["verdict"] is _VERDICT_MISMATCH)
+    mismatched = sum(1 for row in rows if row["verdict"] in _MISMATCHES)
     unreadable = sum(1 for row in rows if row["verdict"] is _VERDICT_UNREADABLE)
     not_ready = sum(1 for row in rows if row["verdict"] is _VERDICT_NOT_READY)
     downloadable = verified + mismatched + unreadable
@@ -257,6 +283,12 @@ def _verification_report(
     elif mismatched == 0 and unreadable == 0:
         verdict_zh = f"全部 {downloadable} 个可下载产物哈希核验通过，已收录"
         verdict_en = f"All {downloadable} downloadable artifacts passed hash verification and were included"
+    elif any(row["verdict"] in (_VERDICT_NO_HASH, _VERDICT_SIZE) for row in rows):
+        verdict_zh = f"{downloadable} 个可下载产物中 {verified} 个通过并收录，{mismatched} 个登记信息缺失或不符，{unreadable} 个不可读"
+        verdict_en = (
+            f"{verified} of {downloadable} downloadable artifacts verified and included, "
+            f"{mismatched} had missing or inconsistent registration details, {unreadable} were unreadable"
+        )
     else:
         verdict_zh = (
             f"{downloadable} 个可下载产物中 {verified} 个哈希核验通过并收录；"
@@ -279,7 +311,7 @@ def _verification_report(
     ])
     for row in rows:
         _, zh, en = row["verdict"]
-        result = f"{zh} `{row['path']}` / {en}" if row["path"] else f"{zh} / {en}"
+        result = f"{zh} `{_md_cell(row['path'])}` / {en}" if row["path"] else f"{zh} / {en}"
         lines.append(
             f"| {_md_cell(row['name'])} | {_md_cell(row['kind'])} | {_md_cell(row['registered'])} | "
             f"{_md_cell(row['actual'])} | {result} |"
@@ -366,12 +398,17 @@ def build_delivery_package(
     report_rows: list[dict[str, Any]] = []
     used_path_keys: set[str] = set()
 
-    for artifact in sorted(manifest.artifacts, key=lambda item: (_enum_value(item.kind), str(item.name), str(item.id))):
+    manuscript = None
+    paper_id = manifest.paper_citation.artifact_id if manifest.paper_citation else None
+    # 同名上传或编辑器另存稿不能抢占审定 Markdown 的路径。
+    for artifact in sorted(manifest.artifacts, key=lambda item: (
+        _enum_value(item.kind), item.id != paper_id, str(item.name), str(item.id),
+    )):
         info: dict[str, Any] = {"artifact_id": artifact.id, "name": artifact.name, "kind": _enum_value(artifact.kind)}
         registered = str(artifact.sha256 or "").lower()
         row: dict[str, Any] = {**info, "registered": registered or None, "actual": None, "path": None}
         report_rows.append(row)
-        if not artifact.download_url:
+        if _enum_value(artifact.status) != "READY" or not artifact.download_url:
             row["verdict"] = _VERDICT_NOT_READY
             skipped.append({**info, "reason": _VERDICT_NOT_READY[0]})
             continue
@@ -382,13 +419,20 @@ def build_delivery_package(
             continue
         digest = hashlib.sha256(content).hexdigest()
         row["actual"] = digest
-        if registered and digest != registered:
-            row["verdict"] = _VERDICT_MISMATCH
+        if digest != registered or artifact.size_bytes not in (None, len(content)):
+            if not registered:
+                row["verdict"] = _VERDICT_NO_HASH
+            elif digest != registered:
+                row["verdict"] = _VERDICT_MISMATCH
+            else:
+                row["verdict"] = _VERDICT_SIZE
             failures.append({
                 **info,
-                "reason": _VERDICT_MISMATCH[0],
-                "registered_sha256": registered,
+                "reason": row["verdict"][0],
+                "registered_sha256": registered or None,
                 "actual_sha256": digest,
+                "registered_size_bytes": artifact.size_bytes,
+                "actual_size_bytes": len(content),
             })
             continue
         file_name = _safe_name(names.get(artifact.id) or artifact.name)
@@ -402,6 +446,12 @@ def build_delivery_package(
                 path = f"{directory}/{prefix}_{sequence}_{file_name}"
                 sequence += 1
         used_path_keys.add(path.casefold())
+        if (artifact.id == paper_id and manifest.delivery and manifest.delivery.paper_version is not None
+                and artifact.media_type == "text/markdown"):
+            manuscript = {
+                "version": manifest.delivery.paper_version, "artifact_id": artifact.id,
+                "path": path, "sha256": digest,
+            }
         row["verdict"] = _VERDICT_VERIFIED
         row["path"] = path
         entries.append((path, content))
@@ -423,10 +473,11 @@ def build_delivery_package(
             _enum_value(manifest.delivery.status) if manifest.delivery is not None else None
         ),
         "readme_languages": list(README_LANGUAGES),
+        **({"manuscript": manuscript} if manuscript else {}),
         "verification": {
             "report": REPORT_FILE,
             "verified": len(files),
-            "mismatched": sum(1 for row in report_rows if row["verdict"] is _VERDICT_MISMATCH),
+            "mismatched": sum(1 for row in report_rows if row["verdict"] in _MISMATCHES),
             "unreadable": sum(1 for row in report_rows if row["verdict"] is _VERDICT_UNREADABLE),
             "not_ready": len(skipped),
         },
@@ -434,7 +485,8 @@ def build_delivery_package(
         "integrity_failures": failures,
         "skipped_not_ready": skipped,
     }
-    readme = _readme(manifest, stamp, len(files), len(failures))
+    invalid_metadata = any(row["verdict"] in (_VERDICT_NO_HASH, _VERDICT_SIZE) for row in report_rows)
+    readme = _readme(manifest, stamp, len(files), len(failures), manuscript, invalid_metadata)
     report = _verification_report(manifest, stamp, report_rows)
 
     buffer = io.BytesIO()

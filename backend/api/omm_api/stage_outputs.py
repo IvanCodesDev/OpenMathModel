@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -23,8 +24,15 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from omm_agent_core import WORK_SEQUENCE
+from omm_agent_core import (
+    WORK_SEQUENCE, AgentEvent, ArtifactRef, EventType, ReduceError, SequenceError,
+    StepStatus, TransitionError, replay_events,
+)
+from omm_agent_core.validation import validation_decision
 from omm_agent_skills.figures import figure_inventory
+from omm_agent_skills.frozen_numbers import (
+    NUMBER_PATTERN, normalize_number_token, rounds_to_allowed, section_measurements,
+)
 from omm_agent_skills.plan_tournament import verified_ledger
 from omm_agent_tools.method_external import observation_status
 from omm_contracts import (
@@ -37,13 +45,14 @@ from omm_contracts import (
     PlanProposal,
     ProblemFrame,
 )
-from omm_contracts.v1.plan_proposal import MethodEvidenceEntry, MethodExternalReview, PlanTournament
+from omm_contracts.v1.plan_proposal import MethodEvidenceEntry, MethodExternalReview, PlanRole, PlanTournament
 
 from .api_models import StageOutputs
 from .blobstore import ArtifactBlobStore, has_readable_local_content
 from .device_experiment_store import withdrawn_output_ids
 from .evidence_recovery import validation_snapshot
 from .stage_evidence import adopted_device_fingerprint
+from .stage_versions import verified_stage_content
 from .orm import (
     ApprovalRequestRow,
     ArtifactRow,
@@ -75,8 +84,31 @@ def superseded_step_ids(steps: Iterable[StepRunRow]) -> set[str]:
     return seen - {step_id for _, step_id in latest.values()}
 
 
+@dataclass(frozen=True)
+class RestoredArtifact:
+    """A failed attempt's checkpoint, republished by a successful join."""
+
+    lane_id: str
+    ref: ArtifactRef
+
+    def matches(
+        self, row: ArtifactRow, origin: StepRunRow | None, current: StepRunRow | None,
+    ) -> bool:
+        ref = self.ref
+        return (
+            origin is not None and current is not None and current.status == "SUCCEEDED"
+            and current.node == origin.node and current.attempt > origin.attempt
+            and origin.status == "FAILED" and row.run_id == origin.run_id == current.run_id
+            and row.producer_step == origin.id == ref.producer_step and row.id == ref.artifact_id
+            and row.uri == ref.uri and row.sha256 == ref.sha256 and row.size_bytes == ref.size
+            and row.media_type == ref.media_type
+            and row.kind == contract_artifact_kind(ref.kind, row.name)
+        )
+
+
 def current_pass_artifacts(
-    artifact_rows: Iterable[ArtifactRow], steps: Iterable[StepRunRow], stages: dict[str, StageState] | None = None
+    artifact_rows: Iterable[ArtifactRow], steps: Iterable[StepRunRow],
+    stages: dict[str, StageState] | None = None,
 ) -> list[ArtifactRow]:
     """过滤掉被后一趟替换的产物（见 :func:`superseded_step_ids`）。"""
     step_list = list(steps)
@@ -84,7 +116,23 @@ def current_pass_artifacts(
     if stages is not None:
         superseded.update(step.id for step in step_list
                           if step.node in stages and stages[step.node].step_id != step.id)
-    return [row for row in artifact_rows if (row.producer_step or "") not in superseded]
+    # A checkpoint retains its original producer. Match only references republished
+    # by this successful attempt, never every artifact from the failed attempt.
+    by_id = {step.id: step for step in step_list}
+    restored = {
+        ident: (record, by_id.get(stage.step_id))
+        for stage in (stages or {}).values() if stage.step_id and stage.step_id not in superseded
+        for ident, record in stage.restored.items()
+    }
+    selected = []
+    for row in artifact_rows:
+        if row.id in restored:
+            record, current = restored[row.id]
+            if record.matches(row, by_id.get(row.producer_step or ""), current):
+                selected.append(row)
+        elif row.producer_step not in superseded:
+            selected.append(row)
+    return selected
 
 _PROBLEM_ANALYSIS = "PROBLEM_ANALYSIS"
 _DATA_PREPARATION = "DATA_PREPARATION"
@@ -124,13 +172,14 @@ class StageState:
     公开给 workspace_view 复用（执行计划的本题化文案同样以阶段最新输出为数据源）。
     """
 
-    __slots__ = ("outputs", "at", "count", "step_id")
+    __slots__ = ("at", "count", "outputs", "restored", "step_id")
 
     def __init__(self) -> None:
         self.outputs: dict[str, Any] = {}
         self.at: Optional[datetime] = None
         self.count = 0
         self.step_id: Optional[str] = None
+        self.restored: dict[str, RestoredArtifact] = {}
 
 
 def _dt(value: str) -> datetime:
@@ -150,17 +199,24 @@ def invalidated_stages(event_type: str, payload: dict) -> tuple[str, ...]:
 
 
 def replay_stage_outputs(
-    session: Session, run_id: str
+    session: Session, run_id: str, *, through_step: str | None = None,
 ) -> tuple[dict[str, StageState], dict[str, str]]:
     """重放领域事件：(节点 → 最新成功输出状态, step_id → 归属节点)。"""
-    rows = session.execute(
-        select(DomainEventRow)
-        .where(DomainEventRow.run_id == run_id)
-        .order_by(DomainEventRow.seq.asc())
-    ).scalars()
+    query = select(DomainEventRow).where(DomainEventRow.run_id == run_id)
+    if through_step:
+        # Historical replay must stop at the selected join, before a later redo.
+        end = select(DomainEventRow.seq).where(
+            DomainEventRow.run_id == run_id,
+            DomainEventRow.event_type == "STEP_SUCCEEDED",
+            DomainEventRow.payload["step_id"].as_string() == through_step,
+        ).order_by(DomainEventRow.seq).limit(1).scalar_subquery()
+        query = query.where(DomainEventRow.seq <= end)
+    rows = session.scalars(query.order_by(DomainEventRow.seq)).all()
 
     step_nodes: dict[str, str] = {}
     stages: dict[str, StageState] = {}
+    retries: dict[str, str] = {}
+    joined: dict[str, list[str]] = {}
     for row in rows:
         payload = row.payload or {}
         for node in invalidated_stages(row.event_type, payload):
@@ -171,6 +227,9 @@ def replay_stage_outputs(
             node = payload.get("state")
             if step_id is not None and node is not None:
                 step_nodes[str(step_id)] = str(node)
+                origin = payload.get("resume_lanes_from")
+                if isinstance(origin, str) and origin:
+                    retries[str(step_id)] = origin
                 if payload.get("lane_order"):
                     stage = stages.setdefault(str(node), StageState())
                     stage.outputs, stage.at, stage.step_id = {}, _dt(row.created_at), None
@@ -185,6 +244,10 @@ def replay_stage_outputs(
             state.at = _dt(row.created_at)
             state.count += 1
             state.step_id = step_id
+            if step_id in retries and isinstance(payload.get("artifact_ids"), list):
+                joined[step_id] = _strs(payload["artifact_ids"])
+    if any(stage.step_id in joined for stage in stages.values()):
+        _restore_checkpoint_artifacts(run_id, rows, stages, retries, joined)
     return stages, step_nodes
 
 
@@ -200,13 +263,27 @@ def overlay_stage_output_rows(
         select(StageOutputRow).where(
             StageOutputRow.run_id == run_id,
             StageOutputRow.status == "current",
-        )
+        ).order_by(StageOutputRow.version.desc())
     ).scalars()
+    seen: set[str] = set()
     for row in rows:
+        if row.node in seen:
+            continue  # An older current flag must never restore another attempt.
+        seen.add(row.node)
         state = stages.setdefault(row.node, StageState())
         if state.at is not None and state.step_id is None:
             continue  # Historical databases may still mark a withdrawn version current.
-        state.outputs = dict(row.content or {})
+        if state.step_id and row.producer_step_id and state.step_id != row.producer_step_id:
+            continue
+        try:
+            content = dict(verified_stage_content(row))
+        except ValueError:
+            # A damaged persisted copy cannot replace the last success event.
+            # Explicit version reads and replay still reject that copy.
+            continue
+        if state.restored and content != state.outputs:
+            state.restored.clear()
+        state.outputs = content
         state.at = as_utc(row.created_at)
         state.count = max(state.count, int(row.version))
         if row.producer_step_id:
@@ -284,6 +361,77 @@ def _cleaning_output_role(row: ArtifactRow) -> str:
     if row.kind == "figure":
         return _CLEANING_ROLE_FIGURE
     return _CLEANING_ROLE_OTHER
+
+
+def _adopted_artifact_ids(report: Any) -> set[str] | None:
+    """Only the chosen wave's registered outputs and final script, or None for legacy reports."""
+    if not isinstance(report, Mapping) or "adopted_artifacts" not in report:
+        return None
+    adopted, produced = report.get("adopted_artifacts"), report.get("produced_artifacts")
+    allowed = {
+        ident for ident in adopted if isinstance(ident, str) and ident in produced
+    } if isinstance(adopted, list) and isinstance(produced, list) else set()
+    code = report.get("final_code_artifact")
+    if isinstance(code, str) and code:
+        allowed.add(code)
+    return allowed
+
+
+def _restore_checkpoint_artifacts(
+    run_id: str, rows: Iterable[DomainEventRow], stages: dict[str, StageState],
+    retries: dict[str, str], joined: dict[str, list[str]],
+) -> None:
+    """Use the engine's retry validation, including multiple successive lane failures."""
+    try:
+        snapshot = replay_events(run_id, "", (
+            AgentEvent(row.run_id, row.seq, EventType(row.event_type), row.payload, row.created_at)
+            for row in rows
+        ))
+    except (
+        ReduceError, SequenceError, TransitionError, ValueError, TypeError, KeyError, AttributeError,
+    ):
+        # Incomplete history cannot justify including any superseded artifact.
+        return
+    steps = {step.step_id: step for step in snapshot.steps}
+    if len(steps) != len(snapshot.steps):
+        return
+    for node, key in ((_EXPERIMENTING, "sandbox_report"), (_VALIDATING, "robustness")):
+        state = stages.get(node)
+        if not state or not state.step_id or state.step_id not in joined:
+            continue
+        step = steps.get(state.step_id)
+        if not step or step.status is not StepStatus.SUCCEEDED or step.state.value != node:
+            continue
+        outputs = state.outputs.get("lane_outputs")
+        workspaces = state.outputs.get("lane_workspaces")
+        if not isinstance(outputs, dict) or not isinstance(workspaces, dict):
+            continue
+        adopted = _adopted_artifact_ids(state.outputs.get(key)) or set()
+        adopted.intersection_update(joined[state.step_id])
+        published = {ref.artifact_id: ref for ref in step.artifacts if ref.artifact_id in adopted}
+        previous = steps[retries[state.step_id]]
+        for lane, record in previous.lanes.items():
+            body = outputs.get(lane)
+            if (not isinstance(body, dict) or body != record.get("outputs")
+                    or not record.get("workspace") or record["workspace"] != workspaces.get(lane)):
+                continue
+            # Locate the first attempt that actually ran this lane, not a
+            # later failed attempt which itself resumed the same checkpoint.
+            origin = previous
+            while origin.step_id in retries and lane in steps[retries[origin.step_id]].lanes:
+                origin = steps[retries[origin.step_id]]
+            report = body.get(key)
+            if isinstance(report, dict) and "adopted_artifacts" not in report:
+                # Match join_lanes' legacy rule. Never widen an explicit empty adoption list.
+                report = {**report, "adopted_artifacts": report.get("produced_artifacts")}
+            chosen = _adopted_artifact_ids(report) or set()
+            for raw in record.get("artifacts") or ():
+                if not isinstance(raw, dict) or not isinstance(raw.get("artifact_id"), str):
+                    continue
+                ref = published.get(raw["artifact_id"])
+                if (ref and ref.artifact_id in chosen and ref.producer_step == origin.step_id
+                        and raw == ref.to_dict()):
+                    state.restored[ref.artifact_id] = RestoredArtifact(lane, ref)
 
 
 def _cleaning_outputs(
@@ -523,6 +671,10 @@ def _dataset_profile(
                 "quality_risks": _strs(entry.get("quality_risks")),
             }
         )
+    # A single step may have several repair waves, each with an orders.csv and
+    # a cleaning.py. Keep the approved wave inspectable even if G2 chose raw.
+    selected = _adopted_artifact_ids(outputs.get("cleaning"))
+    current_rows = [row for row in artifact_rows if selected is None or row.id in selected]
     return DatasetProfile(
         run_id=run_id,
         profile_summary=str(outputs.get("profile_summary") or ""),
@@ -535,7 +687,7 @@ def _dataset_profile(
         # 清洗产物（cleaned/ 数据表 + cleaning.py）与 G2 决策由登记表 / 审批表确定性推导。
         cleaning=_cleaning_report(
             outputs.get("cleaning"),
-            outputs=_cleaning_outputs(artifact_rows, blobs),
+            outputs=_cleaning_outputs(current_rows, blobs),
             decision=_cleaning_decision(state, approvals),
         ),
         # 下发给数据阶段的原始数据文件（运行参数附件 → 产物登记表；调用方算好传入，缺省空表）
@@ -556,10 +708,17 @@ def _plan_proposal(
     for entry in outputs.get("plans") or []:
         if not isinstance(entry, dict):
             continue
+        # 角色由归约确定，不能从编号、锦标赛推荐或最终采用的方案倒推。
+        role = next((item for item in PlanRole if item.value == entry.get("role")), None)
+        condition = entry.get("fallback_condition")
+        if role != PlanRole.fallback or not isinstance(condition, str):
+            condition = ""
         plans.append(
             {
                 "id": str(entry.get("id") or ""),
                 "name": str(entry.get("name") or ""),
+                "role": role,
+                "fallback_condition": condition.strip() or None,
                 "approach": str(entry.get("approach") or ""),
                 "steps": _strs(entry.get("steps")),
                 "risks": _strs(entry.get("risks")),
@@ -969,11 +1128,12 @@ def _validation_report(state: Optional[StageState]) -> Optional[dict[str, Any]]:
                 "note": str(entry.get("note") or ""),
             }
         )
+    verdict, summary = validation_decision(outputs)
     return {
-        "verdict": str(outputs.get("verdict") or ""),
+        "verdict": verdict,
         "checks": checks,
         "risks": _strs(outputs.get("risks")),
-        "validation_summary": str(outputs.get("validation_summary") or ""),
+        "validation_summary": summary,
         "robustness": _robustness_report(outputs.get("robustness")),
     }
 
@@ -1247,7 +1407,7 @@ def _artifact_projection(
     verify_sha256: bool = False,
 ) -> dict[str, Any]:
     downloadable = row.status == "READY" and has_readable_local_content(
-        blobs, row.uri, row.sha256, verify_sha256=verify_sha256,
+        blobs, row.uri, row.sha256, verify_sha256=verify_sha256, expected_size=row.size_bytes,
     )
     return {
         "id": row.id,
@@ -1319,13 +1479,29 @@ def _check(check_id: str, label: str, passed: bool, detail: str) -> dict[str, An
     return {"id": check_id, "label": label, "passed": bool(passed), "detail": detail}
 
 
-def _paper_text(outputs: dict[str, Any]) -> str:
+def _paper_measurements(outputs: dict[str, Any]) -> set[str]:
+    """复用审稿数值口径，过滤章节号、图号与引用，保留负号和科学计数法。"""
     parts = [str(outputs.get("abstract") or "")]
     for entry in outputs.get("sections") or []:
         if isinstance(entry, dict):
-            parts.append(str(entry.get("heading") or ""))
+            parts.append("## " + str(entry.get("heading") or "").lstrip("# "))
             parts.append(str(entry.get("content") or ""))
-    return "\n".join(parts)
+    readings = set()
+    for token in section_measurements("\n".join(parts)):
+        # The frozen table has no units. A percent sign changes the scale of a bare number.
+        match = NUMBER_PATTERN.match(token.removeprefix("-"))
+        if match and not token.endswith("%"):
+            readings.add(("-" if token.startswith("-") else "") + match[0])
+    return readings
+
+
+def _metric_present(value: float, readings: set[str]) -> bool:
+    magnitude = normalize_number_token(str(value))
+    if magnitude is None:
+        return False
+    exact = ("-" if value < 0 else "") + magnitude
+    # Rounding is directional: the printed value may round the evidence, never the reverse.
+    return exact in readings or any(rounds_to_allowed(token, (exact,)) for token in readings)
 
 
 def _delivery_record(
@@ -1379,7 +1555,7 @@ def _delivery_record(
     else:
         checks.append(_check(
             "paper_artifact_ready", "论文草稿产物可读且哈希对得上", False,
-            "论文草稿产物缺失或内容对象不可读" if paper_artifact is None else f"{paper_artifact['name']} 未就绪、不可读或内容哈希不一致",
+            "论文草稿产物缺失或内容对象不可读" if paper_artifact is None else f"{paper_artifact['name']} 未就绪、不可读或内容哈希、长度不一致",
         ))
 
     if findings is None:
@@ -1405,10 +1581,9 @@ def _delivery_record(
     if not metrics:
         checks.append(_check("metrics_in_paper", "实验指标出现在论文里", True, "冻结清单里没有实验指标"))
     else:
-        text = _paper_text(outputs)
-        present = [entry for entry in metrics if _number_text(entry["value"]) in text]
-        missing_ids = [entry["id"] for entry in metrics if _number_text(entry["value"]) not in text]
-        detail = f"{len(present)} / {len(metrics)} 个实验指标出现在论文正文或摘要中"
+        readings = _paper_measurements(outputs)
+        missing_ids = [entry["id"] for entry in metrics if not _metric_present(entry["value"], readings)]
+        detail = f"{len(metrics) - len(missing_ids)} / {len(metrics)} 个实验指标出现在论文正文或摘要中"
         if missing_ids:
             detail += f"；未出现：{'、'.join(missing_ids[:3])}{'…' if len(missing_ids) > 3 else ''}"
         checks.append(_check("metrics_in_paper", "实验指标出现在论文里", not missing_ids, detail))
@@ -1432,13 +1607,6 @@ def _delivery_record(
     }
 
 
-def _number_text(value: Any) -> str:
-    """冻结值的正文写法：整数不带 .0（与 frozen_numbers 的 token 口径一致），其余 str()。"""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value)
-
-
 def _delivery_artifact_rows(
     run: TaskRunRow,
     stages: dict[str, StageState],
@@ -1448,7 +1616,7 @@ def _delivery_artifact_rows(
 ) -> list[ArtifactRow]:
     """Package adopted outputs and explicit inputs, not every sandbox repair wave.
 
-    Historical records remain available through the data page and artifact API.
+    Historical records remain available through the artifact API.
     With G2 use_raw, only figures actually inserted in the paper are retained
     from cleaning, as document dependencies rather than adopted model inputs.
     """
@@ -1466,15 +1634,7 @@ def _delivery_artifact_rows(
         if state is None or not state.step_id:
             continue
         report = state.outputs.get(key)
-        allowed = None  # Older outputs have no adoption manifest.
-        if isinstance(report, Mapping) and "adopted_artifacts" in report:
-            adopted, produced = report.get("adopted_artifacts"), report.get("produced_artifacts")
-            allowed = {
-                ident for ident in adopted if isinstance(ident, str) and ident in produced
-            } if isinstance(adopted, list) and isinstance(produced, list) else set()
-            code = report.get("final_code_artifact")
-            if isinstance(code, str) and code:
-                allowed.add(code)
+        allowed = _adopted_artifact_ids(report)
         if node == _DATA_PREPARATION:
             decision = _cleaning_decision(state, approvals)
             if decision and decision["option_id"] == "use_raw":
@@ -1487,6 +1647,10 @@ def _delivery_artifact_rows(
     recovered = validation_snapshot(run.id, run.project_id, validation.outputs) if validation else None
     for row in rows:
         if row.project_id != run.project_id or row.run_id != run.id:
+            continue
+        # 另存的 TeX、HTML 和 PDF 也可能带运行 ID，但没有论文生产步骤。
+        # 题面等明确采用的原始附件由下方 inputs 按 ID 单独收录。
+        if row.kind == "paper" and not row.producer_step:
             continue
         if row.producer_step in raw_steps and row.kind != "figure":
             continue
@@ -1564,7 +1728,7 @@ def _delivery_manifest(
     key_metrics = None
     if experimenting is not None and "approach_summary" in experimenting.outputs:
         key_metrics = dict(experimenting.outputs.get("metrics") or {})
-    validation_verdict = validating.outputs.get("verdict") if validating is not None else None
+    validation_verdict = validation_decision(validating.outputs)[0] if validating is not None else None
     if validation_verdict not in _VERDICTS:
         validation_verdict = None
 

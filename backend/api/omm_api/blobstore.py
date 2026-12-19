@@ -127,8 +127,9 @@ def has_readable_local_content(
     registered_sha256: str | None,
     *,
     verify_sha256: bool = False,
+    expected_size: int | None = None,
 ) -> bool:
-    """只在已登记的本地内容对象确实可以打开、读取时返回真。"""
+    """默认检查可读性。完整校验时在计算摘要的同一遍读取中核对已登记的长度。"""
 
     digest = local_content_digest(uri, registered_sha256)
     if digest is None:
@@ -140,9 +141,11 @@ def has_readable_local_content(
         with handle:
             if verify_sha256:
                 actual = hashlib.sha256()
+                size = 0
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                     actual.update(chunk)
-                return actual.hexdigest() == digest
+                    size += len(chunk)
+                return actual.hexdigest() == digest and (expected_size is None or size == expected_size)
             handle.read(1)
     except OSError:
         return False

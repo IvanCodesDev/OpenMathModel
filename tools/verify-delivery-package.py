@@ -76,6 +76,70 @@ def cited_manuscript_id(
     return None
 
 
+def manuscript_matches(
+    manifest: dict, package: dict, artifacts: dict[str, dict], verified: dict[str, str],
+) -> bool:
+    """Bind the claimed run version to the cited writer artifact and its verified ZIP entry."""
+    binding = package.get("manuscript")
+    ident = (manifest.get("paper_citation") or {}).get("artifact_id")
+    version = (manifest.get("delivery") or {}).get("paper_version")
+    if not isinstance(binding, dict) or not isinstance(ident, str) or ident not in verified:
+        return False
+    if type(version) is not int or version < 1 or type(binding.get("version")) is not int:
+        return False
+    cited = artifacts[ident]
+    entries = [item for item in package["files"] if item.get("artifact_id") == ident]
+    return (
+        len(entries) == 1
+        and cited.get("kind") == "paper"
+        and cited.get("status") == "READY"
+        and cited.get("producer_node") == "PAPER_WRITING"
+        and cited.get("media_type") == "text/markdown"
+        and binding["version"] == version
+        and binding.get("artifact_id") == ident
+        and binding.get("path") == entries[0]["path"]
+        and binding.get("sha256") == verified[ident]
+    )
+
+
+def pagination_problems(
+    archive: ZipFile, package: dict, artifacts: dict[str, dict], verified: dict[str, str],
+) -> list[str]:
+    """Only consider writer outputs. An attached problem PDF is not a typeset manuscript."""
+    writer = {
+        key: row for key, row in artifacts.items()
+        if row.get("producer_node") == "PAPER_WRITING" and key in verified
+    }
+    reports = [
+        item["path"] for item in package["files"]
+        if (row := writer.get(item["artifact_id"])) and row.get("kind") == "report"
+        and row.get("name") == "paper-page-review.json"
+    ]
+    if not reports:
+        return []  # Older runs can lack the pagination step.
+    if len(reports) != 1:
+        return ["ambiguous pagination reports for the manuscript"]
+    try:
+        report = json.loads(archive.read(reports[0]))
+    except ValueError:
+        return ["unreadable pagination report"]
+    if not isinstance(report, dict):
+        return ["invalid pagination report"]
+    if ("manuscript_sha256" in report
+            and report["manuscript_sha256"] != package["manuscript"]["sha256"]):
+        return ["pagination was generated for a different manuscript"]
+    pdfs = [
+        key for key, row in writer.items()
+        if row.get("kind") == "paper" and row.get("media_type") == "application/pdf"
+    ]
+    if not pdfs and not ({"pdf_sha256", "pdf_artifact_id"} & report.keys()):
+        return []  # Pagination unavailable, no PDF was published.
+    if (len(pdfs) != 1 or report.get("pdf_artifact_id") != pdfs[0]
+            or report.get("pdf_sha256") != verified[pdfs[0]]):
+        return ["pagination does not match the verified manuscript PDF"]
+    return []
+
+
 def audit_detail_problems(
     report: object, manifest: dict, verified: dict[str, str], manuscript_id: str | None,
 ) -> list[str]:
@@ -198,12 +262,27 @@ def match_device_results(manifest: dict, paths: list[Path]) -> list[dict]:
     return matched
 
 
+def _is_audit_report(item: dict, artifact: dict) -> bool:
+    # A previous run's report may be uploaded as an ordinary reference.
+    # Current deliveries identify the writer in the manifest. Use the legacy
+    # filename convention only when the producer field is entirely absent.
+    filename = "paper-audit-findings.json"
+    if "producer_node" in artifact:
+        return (
+            artifact["producer_node"] == "PAPER_WRITING"
+            and artifact.get("kind") == "report"
+            and artifact.get("name") == filename
+        )
+    return item.get("name") == filename or PurePosixPath(item["path"]).name == filename
+
+
 def verify(
     path: Path,
     *,
     require_confirmed: bool = False,
     require_clean_audit: bool = False,
     require_audit_details: bool = False,
+    require_manuscript: bool = False,
     audit_report: Path | None = None,
     device_results: list[Path] | None = None,
 ) -> dict:
@@ -274,6 +353,18 @@ def verify(
             else:
                 verified += 1
                 verified_hashes[ident] = actual
+        # Older ZIPs predate this optional binding. Never silently accept a broken one.
+        manuscript = None
+        if "manuscript" in package:
+            if manuscript_matches(manifest, package, artifacts, verified_hashes):
+                manuscript = package["manuscript"]
+                problems.extend(pagination_problems(archive, package, artifacts, verified_hashes))
+            else:
+                problems.append(
+                    "manuscript binding differs from the cited paper, version or verified file"
+                )
+        elif require_manuscript:
+            problems.append("manuscript binding is required but missing")
         if set(sums) != seen_paths:
             problems.append("checksum list differs from package file list")
         if {name for name in names if name.startswith("files/")} != seen_paths:
@@ -300,8 +391,7 @@ def verify(
         reports = [
             (item["path"], item)
             for item in package["files"]
-            if item.get("name") == "paper-audit-findings.json"
-            or PurePosixPath(item["path"]).name == "paper-audit-findings.json"
+            if _is_audit_report(item, artifacts.get(item["artifact_id"], {}))
         ]
         if audit_report is not None:
             reports.append((str(audit_report), None))
@@ -313,8 +403,12 @@ def verify(
                 try:
                     raw = archive.read(source) if item is not None else audit_report.read_bytes()
                     report = json.loads(raw)
-                    manuscript_id = cited_manuscript_id(archive, manifest, package["files"], verified_hashes)
-                    detail_errors = audit_detail_problems(report, manifest, verified_hashes, manuscript_id)
+                    manuscript_id = cited_manuscript_id(
+                        archive, manifest, package["files"], verified_hashes
+                    )
+                    detail_errors = audit_detail_problems(
+                        report, manifest, verified_hashes, manuscript_id
+                    )
                 except (OSError, ValueError, KeyError) as exc:
                     detail_errors = [f"audit detail could not be read: {type(exc).__name__}"]
             detail_results.append(
@@ -344,6 +438,7 @@ def verify(
         "run_id": manifest.get("run_id"),
         "delivery_status": status,
         "verified_files": verified,
+        **({"manuscript": manuscript} if manuscript else {}),
         "audit": audit,
         "audit_details": detail_results,
         **({"matched_device_results": matched_results} if device_results else {}),
@@ -351,6 +446,7 @@ def verify(
             "confirmed": require_confirmed,
             "clean_audit": require_clean_audit,
             "audit_details": require_audit_details,
+            "manuscript": require_manuscript,
         },
         "problems": problems,
         "scope": (
@@ -365,6 +461,10 @@ def main() -> int:
     parser.add_argument("zip", type=Path)
     parser.add_argument("--require-confirmed", action="store_true")
     parser.add_argument("--require-audit-details", action="store_true")
+    parser.add_argument(
+        "--require-manuscript", action="store_true",
+        help="Require a binding between the paper version and its verified Markdown file.",
+    )
     parser.add_argument(
         "--device-result", type=Path, action="append", metavar="RESULT.ZIP",
         help="Match an original device result to this delivery. Supply once for each adopted job.",
@@ -386,6 +486,7 @@ def main() -> int:
             require_confirmed=args.require_confirmed,
             require_clean_audit=args.require_clean_audit,
             require_audit_details=args.require_audit_details,
+            require_manuscript=args.require_manuscript,
             audit_report=args.audit_report,
             device_results=args.device_result,
         )

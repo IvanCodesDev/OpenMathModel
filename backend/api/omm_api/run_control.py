@@ -55,6 +55,7 @@ from .engine_glue import (
     REDO_STATUSES,
     accept_revision,
     last_step_error_code,
+    paper_only_revision,
     redo_run,
     revision_rounds,
     suggest_revision_stage,
@@ -600,8 +601,9 @@ def decide_locally(text: str, context: RunControlContext) -> ControlDecision:
                 ControlDecision(kind="approve", option_id=context.preferred_option, source="rule")
             )
     if "revision" in legal and not inquiry:
-        stage = explicit_stage(text)
-        if stage is not None and _has_word(normalized, _REVISION_VERBS):
+        paper_only = paper_only_revision(text)
+        stage = "PAPER_WRITING" if paper_only else explicit_stage(text)
+        if stage is not None and (paper_only or _has_word(normalized, _REVISION_VERBS)):
             candidates.append(ControlDecision(kind="revision", stage=stage, source="rule"))
     if "redo" in legal and not inquiry:
         stage = explicit_stage(text)
@@ -774,7 +776,9 @@ def _parse_judge_reply(text: str, context: RunControlContext, user_text: str = "
         elif kind == "reject":
             option_id = REJECT_OPTION_ID
         elif kind == "revision":
-            if stage not in STAGES:
+            if paper_only_revision(user_text):
+                stage = "PAPER_WRITING"
+            elif stage not in STAGES:
                 stage = explicit_stage(user_text or text) or None
         elif kind == "redo":
             if stage not in STAGES and user_text:

@@ -7,8 +7,7 @@
 
 from __future__ import annotations
 
-import hashlib
-from typing import Optional
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -37,7 +36,7 @@ class DeliveryNotReadyError(ApiError):
 def _content_reader(request: Request, rows: dict[str, ArtifactRow]):
     """按产物 id 读内容对象；读不到给 None（打包器据此记「不可读」而不是炸掉整个包）。"""
 
-    def read(artifact_id: str) -> Optional[bytes]:
+    def read(artifact_id: str) -> bytes | None:
         row = rows.get(artifact_id)
         if row is None or row.status != ArtifactStatus.READY.value:
             return None
@@ -68,8 +67,8 @@ def _content_reader(request: Request, rows: dict[str, ArtifactRow]):
 def download_delivery_package(
     run_id: str,
     request: Request,
-    ctx: AuthContext = Depends(get_auth_context),
-    session: Session = Depends(get_session),
+    ctx: Annotated[AuthContext, Depends(get_auth_context)],
+    session: Annotated[Session, Depends(get_session)],
 ) -> Response:
     run = get_owned_run(session, ctx, run_id)
     outputs = build_stage_outputs(session, run, request.app.state.blobs)
@@ -90,9 +89,9 @@ def download_delivery_package(
             )
         ).scalars()
     }
-    # 包内文件名取内容 URI 尾部的真实文件名（登记 name 可能是「建模论文草稿」这样的展示名）
+    # 工作流产物 URI 带真实文件名。部分上传附件的 URI 只有摘要，文件名和扩展名在 name。
     file_names = {
-        row.id: (str(row.uri or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or row.name)
+        row.id: (str(row.uri or "").removeprefix("local://").replace("\\", "/").partition("/")[2] or row.name)
         for row in rows.values()
     }
     package = build_delivery_package(manifest, _content_reader(request, rows), file_names=file_names)
@@ -105,7 +104,11 @@ def download_delivery_package(
         media_type="application/zip",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
-            "X-Content-Sha256": hashlib.sha256(package.content).hexdigest(),
+            "Cache-Control": "private, no-store",
+            "X-Content-Sha256": str(summary["sha256"]),
+            **({"X-Paper-Version": str(manifest.delivery.paper_version)}
+               if manifest.delivery.paper_version is not None else {}),
+            "X-Paper-Artifact-Id": str(paper_id),
             "X-Package-Files": str(summary["files"]),
             "X-Package-Integrity-Failures": str(summary["integrity_failures"]),
         },

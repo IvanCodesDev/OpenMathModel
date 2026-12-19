@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any, Literal
 from xml.etree.ElementTree import ParseError
 
+from omm_agent_core.modeling_lanes import LANE_TABLE_SUFFIXES
 from omm_agent_skills.static_checks import EXPERIMENT_STATIC_PROFILE, run_static_checks
 from omm_agent_tools import TaskWorkspace
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -35,9 +36,18 @@ from .device_script import (
     read_result_receipt,
     verify_local_result,
 )
-from .orm import ArtifactRow, ReplayVerificationRow, StageOutputRow, TaskRunRow
+from .orm import (
+    ArtifactRow,
+    DomainEventRow,
+    ReplayVerificationRow,
+    StageOutputRow,
+    StepRunRow,
+    TaskRunRow,
+)
 from .serialize import artifact_file_name, as_utc, utcnow
 from .stage_evidence import adopted_device_fingerprint
+from .stage_outputs import invalidated_stages, replay_stage_outputs
+from .stage_versions import MAX_STAGE_VERSION, verified_stage_content
 from .workbook_input import stage_workbook
 
 MAX_INPUT_BYTES = 10 * 1024 * 1024
@@ -51,10 +61,37 @@ class DependencyPin(StageOutputPin):
     path: TaskPath = Field(pattern=r"^data/lane-inputs/[1-9][0-9]*/[^/]+$")
 
 
+class CleanedPin(StageOutputPin):
+    path: TaskPath = Field(pattern=r"^cleaned/.+$")
+
+    @field_validator("path")
+    @classmethod
+    def supported_table(cls, path: str) -> str:
+        if not path.lower().endswith(LANE_TABLE_SUFFIXES):
+            raise ValueError("清洗快照只接受 CSV、TSV、XLSX 和 JSON 数据")
+        return path
+
+
 class ExperimentInputs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     attachments: list[AttachmentPin]
     dependencies: list[DependencyPin]
+    # Never backfill an older snapshot with the current run's cleaned files.
+    cleaned: list[CleanedPin] = Field(default_factory=list)
+
+    @field_validator("cleaned")
+    @classmethod
+    def unique_cleaned_inputs(cls, pins: list[CleanedPin]) -> list[CleanedPin]:
+        paths = {pin.path.casefold() for pin in pins}
+        if len(paths) != len(pins) or len({pin.artifact_id for pin in pins}) != len(pins):
+            raise ValueError("清洗快照存在重复路径或产物")
+        if any(
+            parent.as_posix().casefold() in paths
+            for pin in pins
+            for parent in Path(pin.path).parents
+        ):
+            raise ValueError("清洗快照的文件和目录重名")
+        return pins
 
 
 class ExperimentVersionNotFoundError(ValueError):
@@ -145,6 +182,59 @@ def verified_bytes(
     return content
 
 
+def _withdrawn(session: Session, stage: StageOutputRow) -> bool:
+    """Older stores can still mark a withdrawn attempt current during a retry."""
+    if stage.status != "current":
+        return True
+    # Avoid loading the full event stream and the large outputs of other steps.
+    events = session.execute(
+        select(DomainEventRow.event_type, DomainEventRow.payload)
+        .where(
+            DomainEventRow.run_id == stage.run_id,
+            DomainEventRow.event_type.in_(
+                ("STEP_STARTED", "RUN_REDO", "RUN_RETRIED", "REVIEW_RESOLVED")
+            ),
+        )
+        .order_by(DomainEventRow.seq.desc())
+    )
+    for kind, payload in events:
+        if kind == "STEP_STARTED" and payload.get("state") == stage.node:
+            return bool(stage.producer_step_id and payload.get("step_id") != stage.producer_step_id)
+        if stage.node in invalidated_stages(kind, payload):
+            return True
+    return False
+
+
+def _code_belongs_to_version(
+    session: Session, stage: StageOutputRow, lane_id: str | None, code: ArtifactRow,
+) -> bool:
+    if lane_id is None:
+        return not stage.producer_step_id or code.producer_step == stage.producer_step_id
+    if not stage.producer_step_id or not code.producer_step:
+        return False
+    if code.producer_step == stage.producer_step_id:
+        # Modern workspaces begin with the step that actually ran the lane.
+        # A copied checkpoint cannot be relabelled as a fresh execution.
+        workspaces = stage.content.get("lane_workspaces")
+        workspace = workspaces.get(lane_id) if isinstance(workspaces, dict) else None
+        if isinstance(workspace, str) and workspace.startswith("step_") and "/" in workspace:
+            return workspace.partition("/")[0] == code.producer_step
+        return True
+
+    # Only a retry can adopt another step's code. Verify its checkpoint against
+    # the requested join, even if a newer version has since replaced that join.
+    states, _ = replay_stage_outputs(session, stage.run_id, through_step=stage.producer_step_id)
+    state = states.get(stage.node)
+    if not state or state.step_id != stage.producer_step_id or state.outputs != stage.content:
+        return False
+    restored = state.restored.get(code.id)
+    if not restored or restored.lane_id != lane_id:
+        return False
+    return restored.matches(
+        code, session.get(StepRunRow, code.producer_step), session.get(StepRunRow, state.step_id),
+    )
+
+
 def experiment_sources(
     session: Session,
     run: TaskRunRow,
@@ -153,18 +243,20 @@ def experiment_sources(
     lane_id: str | None = None,
     version: int | None = None,
 ) -> tuple[StageOutputRow, dict[str, Any], dict[str, Any], ArtifactRow, bytes]:
-    stage = session.scalars(
-        select(StageOutputRow).where(
-            StageOutputRow.run_id == run.id,
-            StageOutputRow.node == "EXPERIMENTING",
-            StageOutputRow.status == "current"
-            if version is None
-            else StageOutputRow.version == version,
-        )
-    ).one_or_none()
+    query = select(StageOutputRow).where(
+        StageOutputRow.run_id == run.id, StageOutputRow.node == "EXPERIMENTING"
+    )
+    if version is not None:
+        if not 1 <= version <= MAX_STAGE_VERSION:
+            raise ExperimentVersionNotFoundError("没有可导出的实验阶段版本")
+        query = query.where(StageOutputRow.version == version)
+    stage = session.scalar(query.order_by(StageOutputRow.version.desc()).limit(1))
     if stage is None:
         raise ExperimentVersionNotFoundError("没有可导出的实验阶段版本")
-    body = stage.content
+    withdrawn = _withdrawn(session, stage)
+    if version is None and withdrawn:
+        raise ExperimentVersionNotFoundError("当前实验已撤回。请指定要复算的历史版本")
+    body = verified_stage_content(stage)
     branches = body.get("lane_outputs")
     if branches is not None:
         if lane_id is None:
@@ -176,16 +268,17 @@ def experiment_sources(
         body = branches[lane_id]
     elif lane_id is not None:
         raise ExperimentVersionNotFoundError("该实验版本没有指定的子问题")
-    if stage.status != "current" and "replay_inputs" not in body:
+    if withdrawn and "replay_inputs" not in body:
         raise ValueError("缺少输入快照。无法还原该历史版本")
     report = body.get("sandbox_report") or {}
-    code_id = report.get("final_code_artifact")
-    code_row = session.get(ArtifactRow, code_id) if code_id else None
+    code_id = report.get("final_code_artifact") if isinstance(report, dict) else None
+    code_row = session.get(ArtifactRow, code_id) if isinstance(code_id, str) else None
     if (
         code_row is None
         or code_row.run_id != run.id
         or code_row.project_id != run.project_id
         or code_row.kind != "code"
+        or not _code_belongs_to_version(session, stage, lane_id, code_row)
     ):
         raise ValueError("Final code is not a registered code artifact belonging to this run")
     return stage, body, report, code_row, verified_bytes(blobs, code_row, 2 * 1024 * 1024)
@@ -196,6 +289,71 @@ def python_preflight(code: str) -> None:
     blocked = [item for item in findings if item["severity"] == "major"]
     if blocked:
         raise ValueError("Final code failed preflight: " + json.dumps(blocked, ensure_ascii=False))
+
+
+def verified_cleaned_rows(
+    session: Session, run: TaskRunRow, stage: StageOutputRow | None, pins: list[CleanedPin]
+) -> dict[str, ArtifactRow]:
+    """Use current preparation for a live run and the pinned producer for past experiments."""
+    if not pins:
+        return {}
+    rows = {
+        row.id: row
+        for row in session.scalars(
+            select(ArtifactRow).where(
+                ArtifactRow.id.in_([pin.artifact_id for pin in pins]),
+                ArtifactRow.run_id == run.id,
+                ArtifactRow.project_id == run.project_id,
+            )
+        )
+    }
+    producers = {row.producer_step for row in rows.values()}
+    if len(rows) != len(pins) or len(producers) != 1 or None in producers:
+        raise ValueError("清洗产物不属于同一次数据准备")
+    source = session.scalar(
+        select(StageOutputRow)
+        .join(StepRunRow, StageOutputRow.producer_step_id == StepRunRow.id)
+        .where(
+            StepRunRow.id == producers.pop(),
+            StepRunRow.run_id == run.id,
+            StepRunRow.node == "DATA_PREPARATION",
+            StepRunRow.status == "SUCCEEDED",
+            StageOutputRow.run_id == run.id,
+            StageOutputRow.node == "DATA_PREPARATION",
+            StageOutputRow.created_at <= stage.created_at
+            if stage
+            else StageOutputRow.status == "current",
+        )
+    )
+    if source is None:
+        raise ValueError("该实验版本缺少已完成的数据准备记录")
+    cleaning = verified_stage_content(source).get("cleaning")
+    if (
+        not isinstance(cleaning, dict)
+        or cleaning.get("status") != "passed"
+        or not isinstance(cleaning.get("adopted_artifacts"), list)
+        or not isinstance(cleaning.get("cleaned_files"), list)
+    ):
+        raise ValueError("该实验版本缺少已采用的清洗记录")
+    for pin in pins:
+        row = rows[pin.artifact_id]
+        if (
+            row.sha256 != pin.sha256
+            or artifact_file_name(row) != Path(pin.path).name
+            or pin.artifact_id not in cleaning["adopted_artifacts"]
+            or pin.model_dump() not in cleaning["cleaned_files"]
+        ):
+            raise ValueError(f"清洗产物与实验版本记录不符 ({pin.artifact_id})")
+    return rows
+
+
+def _write_input(workspace: TaskWorkspace, path: str, content: bytes) -> None:
+    if workspace.resolve(path) != workspace.root / path:
+        raise ValueError(f"复算输入路径已改变 {path}")
+    if workspace.exists(path):
+        raise ValueError(f"复算输入文件重名 {path}")
+    workspace.write_bytes(path, content)
+    workspace.protect_input(path, content)
 
 
 def stage_replay_inputs(
@@ -220,9 +378,11 @@ def stage_replay_inputs(
         else (run.params or {}).get("attachment_metadata") or []
     )
     dependencies = frozen.dependencies if frozen is not None else []
-    file_count = len(dependencies)
+    cleaned = frozen.cleaned if frozen is not None else []
+    file_count = len(dependencies) + len(cleaned)
     if max_files is not None and file_count > max_files:
         raise ValueError(f"该版本的输入超过设备任务的 {max_files} 个文件上限")
+    cleaned_rows = verified_cleaned_rows(session, run, stage, cleaned)
     for item in attachments:
         if not isinstance(item, dict):
             continue
@@ -255,7 +415,7 @@ def stage_replay_inputs(
             file_count += 1  # Include the original workbook as well as the CSV views.
         else:
             path = f"data/{row.id}/{name}" if name.casefold() in csv_names else f"data/{name}"
-            workspace.write_bytes(path, content)
+            _write_input(workspace, path, content)
             csv_names.add(name.casefold())
             paths = [path]
         file_count += len(paths)
@@ -264,6 +424,10 @@ def stage_replay_inputs(
         inputs.append({"artifact_id": row.id, "sha256": row.sha256, "paths": paths})
     if frozen is None and not inputs:
         raise ValueError("No verified raw table inputs; cannot claim raw-input reproducibility")
+    for pin in cleaned:
+        row = cleaned_rows[pin.artifact_id]
+        _write_input(workspace, pin.path, verified_bytes(blobs, row, FILE_BYTES))
+        inputs.append({"artifact_id": row.id, "sha256": pin.sha256, "paths": [pin.path]})
     for dep in dependencies:
         row = session.get(ArtifactRow, dep.artifact_id)
         if (
@@ -274,9 +438,7 @@ def stage_replay_inputs(
             or artifact_file_name(row) != Path(dep.path).name
         ):
             raise ValueError(f"上游分支产物与实验版本记录不符 ({dep.artifact_id})")
-        if workspace.exists(dep.path):
-            raise ValueError(f"分支输入文件重名 {dep.path}")
-        workspace.write_bytes(dep.path, verified_bytes(blobs, row, FILE_BYTES))
+        _write_input(workspace, dep.path, verified_bytes(blobs, row, FILE_BYTES))
         inputs.append({"artifact_id": row.id, "sha256": dep.sha256, "paths": [dep.path]})
     return inputs
 
@@ -288,6 +450,8 @@ def _expected_outputs(
     body: dict[str, Any],
     report: dict[str, Any],
     requested: Sequence[str] | None,
+    *,
+    producer_step: str | None,
 ) -> tuple[list[str], dict[str, StageOutputPin]]:
     paths = body.get("adopted_output_paths") or {}
     if not paths:
@@ -323,6 +487,7 @@ def _expected_outputs(
             or row.run_id != run.id
             or row.project_id != run.project_id
             or artifact_file_name(row) != Path(name).name
+            or (producer_step is not None and row.producer_step != producer_step)
         ):
             raise ValueError("Output is not a registered artifact belonging to this experiment")
         if row.size_bytes is not None and row.size_bytes > min(FILE_BYTES, remaining):
@@ -350,7 +515,9 @@ def _stage_manifest(
     )
     if report.get("status") not in (None, "passed"):
         raise ValueError("Experiment script did not pass the recorded sandbox checks")
-    output_paths, pins = _expected_outputs(session, run, blobs, body, report, outputs)
+    output_paths, pins = _expected_outputs(
+        session, run, blobs, body, report, outputs, producer_step=code_row.producer_step
+    )
     language = body.get("language", "python")
     if language not in ("python", "r", "matlab"):
         raise ValueError("Device task export supports Python, R and MATLAB")
@@ -376,7 +543,8 @@ def _stage_manifest(
             outputs=pins,
             output_directories=(
                 sorted(path.root for path in device.output_directories)
-                if device and device.output_directories else []
+                if device and device.output_directories
+                else []
             ),
         )
         prepare_local_task(

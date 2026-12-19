@@ -26,6 +26,7 @@ from ..events import lock_run
 from ..orm import DeviceReplayAttemptRow as Attempt
 from ..orm import DeviceReplayJobRow as Job
 from ..orm import ExecutorDeviceRow, StageOutputRow, TaskRunRow
+from ..stage_versions import verified_stage_content
 from .device_probes import bearer, device_auth
 from .stage_outputs import checked_result, replay_package, uploaded_archive
 from .task_runs import get_owned_run
@@ -147,6 +148,10 @@ def schedule_version(
     )
     if stage is None:
         raise NotFoundError("该实验版本不存在")
+    try:
+        verified_stage_content(stage)
+    except ValueError as exc:
+        raise ConflictError(str(exc)) from exc
     try:
         enqueue_stage(db, run, stage, lane_id=lane_id)
     except ValueError as exc:
