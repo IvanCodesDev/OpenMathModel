@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from omm_contracts import (
     ArtifactKind,
@@ -37,28 +37,12 @@ router = APIRouter(prefix="/v1/paper-exports", tags=["paper-exports"])
 _ACTIVE_STATUSES = (PaperExportStatus.QUEUED.value, PaperExportStatus.RUNNING.value)
 
 
-def _run_in_tx(
-    session_factory: sessionmaker[Session],
-    work: Callable[[Session], dict[str, Any]],
-) -> dict[str, Any]:
-    """幂等 produce 与请求会话解耦：独立事务执行，成功提交、异常回滚。"""
-    session = session_factory()
-    try:
-        body = work(session)
-        session.commit()
-        return body
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
-
-
 @router.post("", response_model=PaperExport, status_code=202)
 def create_paper_export(
     payload: CreatePaperExportInput,
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_session),
 ) -> JSONResponse:
     """提交论文导出（ADR-0012 阶段 A：客户端直传 .tex；ADR-0025：或直传自足 HTML）。
 
@@ -68,7 +52,6 @@ def create_paper_export(
     """
     settings = request.app.state.settings
     blobs = request.app.state.blobs
-    session_factory = request.app.state.db.session_factory
 
     is_html = payload.source_html is not None
     source_text = payload.source_html if is_html else payload.source_tex
@@ -173,11 +156,13 @@ def create_paper_export(
         return paper_export_to_contract(row, paper_contest.PROFILE if contest else "generic").model_dump(mode="json")
 
     status_code, body = with_idempotency(
-        session_factory,
+        db,
         request.headers.get("Idempotency-Key"),
         {"op": "create_paper_export",
          "body": payload.model_dump(mode="json", exclude={"profile"} if payload.profile is None else set())},
-        lambda: (202, _run_in_tx(session_factory, _create)),
+        _create,
+        owner=ctx.user.id,
+        status_code=202,
     )
     return JSONResponse(status_code=status_code, content=body)
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
@@ -22,6 +23,7 @@ from ..db import get_session
 from ..deps import AuthContext, get_auth_context
 from ..errors import ApiError, NotFoundError
 from ..events import append_event, lock_run
+from ..idempotency import with_idempotency
 from ..ids import new_id
 from ..orm import ArtifactRow, ProjectRow, StageOutputRow, TaskRunRow
 from ..privacy import purge_project
@@ -104,24 +106,36 @@ def get_owned_project(
 @router.post("", response_model=Project, status_code=201)
 def create_project(
     payload: CreateProjectInput,
+    request: Request,
     ctx: AuthContext = Depends(get_auth_context),
-    session: Session = Depends(get_session),
+    db: Session = Depends(get_session),
 ) -> Project:
-    now = utcnow()
-    row = ProjectRow(
-        id=new_id("proj"),
-        name=payload.name,
+    def _create(session: Session) -> dict[str, Any]:
+        now = utcnow()
+        row = ProjectRow(
+            id=new_id("proj"),
+            name=payload.name,
+            owner=ctx.user.id,
+            description=payload.description,
+            mode=payload.mode.value if payload.mode else ProjectMode.collaboration.value,
+            competition_policy=payload.competition_policy,
+            workspace_uri=payload.workspace_uri,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        session.flush()
+        return project_to_contract(row).model_dump(mode="json")
+
+    _, body = with_idempotency(
+        db,
+        request.headers.get("Idempotency-Key"),
+        {"op": "create_project", "body": payload.model_dump(mode="json")},
+        _create,
         owner=ctx.user.id,
-        description=payload.description,
-        mode=payload.mode.value if payload.mode else ProjectMode.collaboration.value,
-        competition_policy=payload.competition_policy,
-        workspace_uri=payload.workspace_uri,
-        created_at=now,
-        updated_at=now,
+        status_code=201,
     )
-    session.add(row)
-    session.flush()
-    return project_to_contract(row)
+    return Project.model_validate(body)
 
 
 @router.get("", response_model=ProjectList)
@@ -326,6 +340,12 @@ async def upload_project_artifact(
     name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     if len(name) > 300:
         raise ApiError(422, "VALIDATION_ERROR", "文件名不能超过 300 个字符")
+    sync_digest = request.headers.get("X-OMM-Sync-SHA256")
+    if sync_digest is not None:
+        if run_id is not None or not name:
+            raise ApiError(422, "VALIDATION_ERROR", "同步只接受带文件名的项目级附件")
+        if sync_digest != hashlib.sha256(content).hexdigest():
+            raise ApiError(409, "SYNC_DIGEST_MISMATCH", "传输内容与源文件摘要不一致")
     sha256, size = request.app.state.blobs.put(content)
     name = name or f"artifact-{sha256[:8]}"
     if supplement and run is not None:
@@ -349,6 +369,28 @@ async def upload_project_artifact(
         status=ArtifactStatus.READY.value,
         created_at=utcnow(),
     )
+    if sync_digest is not None:
+        # The project and verified content determine the claim. A lost response or a
+        # simultaneous transfer from another device must not append a second file.
+        signature = {
+            "op": "sync_attachment",
+            "project_id": project_id,
+            "name": name,
+            "sha256": sha256,
+            "kind": kind,
+        }
+        identity = "\0".join((ctx.user.id, project_id, name, sha256, kind))
+        key = "sync:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+        def publish(db: Session) -> dict[str, Any]:
+            db.add(row)
+            db.flush()
+            return artifact_to_contract(row).model_dump(mode="json")
+
+        _, body = with_idempotency(
+            session, key, signature, publish, owner=ctx.user.id, status_code=201
+        )
+        return Artifact.model_validate(body)
     session.add(row)
     if supplement and run is not None:
         from ..run_control import record_run_note
@@ -387,7 +429,9 @@ def list_project_artifacts(
     rows = session.execute(
         select(ArtifactRow)
         .where(ArtifactRow.project_id == project_id)
-        .order_by(ArtifactRow.created_at.desc())
+        # A single run can emit several artifacts with identical timestamps.
+        # Use a stable tie breaker so paged clients see each row exactly once.
+        .order_by(ArtifactRow.created_at.desc(), ArtifactRow.id.desc())
         .limit(limit)
         .offset(offset)
     ).scalars()

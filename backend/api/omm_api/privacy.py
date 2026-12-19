@@ -24,7 +24,7 @@ import threading
 from datetime import timedelta
 from typing import Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from omm_contracts import TERMINAL_TASK_RUN_STATUSES
@@ -41,6 +41,7 @@ from .orm import (
     ArtifactTextRow,
     ChatTurnRow,
     DomainEventRow,
+    IdempotencyRecord,
     DeviceExperimentAttemptRow,
     DeviceOutputChunkRow,
     DeviceExperimentRow,
@@ -200,6 +201,13 @@ def _delete_runs(session: Session, run_ids: list[str], blobs: Optional[LocalCont
         session.execute(delete(model).where(model.run_id.in_(run_ids)))
     # 任务页对话记录（ADR-0016）：scope_id 即 run id，无外键，随任务一起清。
     session.execute(delete(ChatTurnRow).where(ChatTurnRow.scope_id.in_(run_ids)))
+    # 回执含题面和导出信息。只保留占位，迟到的重试不能重建已清理的任务。
+    receipt = IdempotencyRecord.response
+    session.execute(
+        update(IdempotencyRecord).where(
+            receipt["id"].as_string().in_(run_ids) | receipt["run_id"].as_string().in_(run_ids)
+        ).values(response={}).execution_options(synchronize_session=False)
+    )
     session.execute(delete(TaskRunRow).where(TaskRunRow.id.in_(run_ids)))
     session.flush()
     return len(run_ids)
@@ -226,6 +234,12 @@ def purge_project(
     ).all()
     _delete_artifacts(session, list(leftover), blobs)
     session.execute(delete(PaperEditorDraftRow).where(PaperEditorDraftRow.project_id == project.id))
+    receipt = IdempotencyRecord.response
+    session.execute(
+        update(IdempotencyRecord).where(
+            (receipt["id"].as_string() == project.id) | (receipt["project_id"].as_string() == project.id)
+        ).values(response={}).execution_options(synchronize_session=False)
+    )
     session.delete(project)
     session.flush()
     return {"runs": deleted_runs, "artifacts": len(leftover)}

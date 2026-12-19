@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
+from omm_agent_skills.experiment_study import study_plan
 from omm_contracts import (
     CreateTaskRunInput,
     TaskRun,
@@ -59,31 +60,13 @@ def get_owned_run(session: Session, ctx: AuthContext, run_id: str) -> TaskRunRow
     return row
 
 
-def _run_in_tx(
-    session_factory: sessionmaker[Session],
-    work: Callable[[Session], dict[str, Any]],
-) -> dict[str, Any]:
-    """幂等 produce 与请求会话解耦：独立事务执行，成功提交、异常回滚。"""
-    session = session_factory()
-    try:
-        body = work(session)
-        session.commit()
-        return body
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
-
-
 @router.post("", response_model=TaskRun, status_code=201)
 def create_task_run(
     payload: CreateTaskRunInput,
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_session),
 ) -> JSONResponse:
-    session_factory = request.app.state.db.session_factory
-
     def _create(session: Session) -> dict[str, Any]:
         project = session.get(ProjectRow, payload.project_id)
         if project is None or project.owner != ctx.user.id:
@@ -123,6 +106,13 @@ def create_task_run(
         elif params["device_first_run"] is False:
             # Resolve the preference once, so future account changes cannot reroute the run.
             params = {key: value for key, value in params.items() if key != "device_first_run"}
+        if params and "experiment_study" in params:
+            if "device_first_run" in params:
+                raise ApiError(422, "INVALID_EXPERIMENT_STUDY", "自动参数实验需要本地 Python 沙盒，请设置 device_first_run=false")
+            try:
+                params = {**params, "experiment_study": study_plan(params["experiment_study"])}
+            except ValueError as exc:
+                raise ApiError(422, "INVALID_EXPERIMENT_STUDY", str(exc)) from exc
         if params and "device_replay" in params:
             replay = params["device_replay"]
             if not isinstance(replay, bool) and replay != "cuda":
@@ -150,10 +140,12 @@ def create_task_run(
         return task_run_to_contract(row).model_dump(mode="json")
 
     status_code, body = with_idempotency(
-        session_factory,
+        db,
         request.headers.get("Idempotency-Key"),
         {"op": "create_task_run", "body": payload.model_dump(mode="json")},
-        lambda: (201, _run_in_tx(session_factory, _create)),
+        _create,
+        owner=ctx.user.id,
+        status_code=201,
     )
     return JSONResponse(status_code=status_code, content=body)
 
@@ -284,9 +276,8 @@ def post_task_run_action(
     payload: TaskRunActionInput,
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_session),
 ) -> JSONResponse:
-    session_factory = request.app.state.db.session_factory
-
     def _act(session: Session) -> dict[str, Any]:
         get_owned_run(session, ctx, run_id)
         run = execute_action(session, run_id, payload, actor=ctx.user.email)
@@ -294,13 +285,15 @@ def post_task_run_action(
         return task_run_to_contract(run).model_dump(mode="json")
 
     status_code, body = with_idempotency(
-        session_factory,
+        db,
         request.headers.get("Idempotency-Key"),
         {
             "op": "task_run_action",
             "run_id": run_id,
             "body": payload.model_dump(mode="json"),
         },
-        lambda: (200, _run_in_tx(session_factory, _act)),
+        _act,
+        owner=ctx.user.id,
+        status_code=200,
     )
     return JSONResponse(status_code=status_code, content=body)

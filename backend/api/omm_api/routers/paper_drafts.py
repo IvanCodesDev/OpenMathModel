@@ -51,10 +51,15 @@ def get_draft(
 def save_draft(
     project_id: str,
     payload: PaperEditorSave,
+    response: Response,
     ctx: Annotated[AuthContext, Depends(get_auth_context)],
     session: Annotated[Session, Depends(get_session)],
 ) -> PaperEditorDraft:
     get_owned_project(session, ctx, project_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    # SQL Integer stores revisions. Never send a larger client cursor to the driver.
+    if payload.base_revision > 2**31 - 1:
+        raise ConflictError("草稿版本超出范围，请重新读取当前版本。", _current(session, project_id).model_dump())
     table = PaperEditorDraftRow.__table__
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     # Two devices can both obtain revision zero before either one creates the row.
@@ -68,12 +73,15 @@ def save_draft(
         .where(
             table.c.project_id == project_id,
             table.c.revision == payload.base_revision,
+            table.c.revision < 2**31 - 1,
             table.c.html.is_distinct_from(payload.html),
         )
         .values(revision=table.c.revision + 1, html=payload.html)
     )
     result = _current(session, project_id)
     # A retried save can have an older revision and still match the stored document.
-    if result.html != payload.html:
+    if payload.base_revision > result.revision or result.html != payload.html:
         raise ConflictError("另一台设备已更新草稿，请选择要保留的版本。", result.model_dump())
+    # The editor only acknowledges a saved revision after its transaction is durable.
+    session.commit()
     return result
