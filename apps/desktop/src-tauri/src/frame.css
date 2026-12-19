@@ -1,0 +1,61 @@
+/* Only the Windows shell installs this stylesheet. Paint the grey surround
+   once, letting WebView2 composite it over the real Windows backdrop. */
+html[data-omm-desktop] {
+  --shell-top-inset: 32px;
+  --desktop-tint: rgba(243, 245, 248, .83);
+  background: transparent;
+}
+html:root[data-omm-desktop] body { background: var(--desktop-tint); }
+html[data-omm-desktop] :is(#root, #app, .app-shell, .sidebar, .modeling-clone-shell,
+  .focused-modeling-split, .focused-agent-pane, .focused-agent-chat) {
+  background: transparent;
+}
+html[data-omm-desktop] .app-shell > .main,
+html[data-omm-desktop] .focused-stage-pane {
+  background-color: #fff;
+}
+
+/* WebView2 handles dragging, double-clicking and Windows snap natively.
+   The left titles and the workspace splitter keep their original hit areas. */
+#omm-caption {
+  position: fixed;
+  inset: 0 0 auto auto;
+  z-index: 2147483646;
+  width: 56%;
+  height: var(--shell-top-inset);
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+#omm-caption button {
+  -webkit-app-region: no-drag;
+  width: 45px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #202832;
+  border: none;
+  border-radius: 0;
+  cursor: default;
+  transition: background-color 100ms;
+}
+#omm-caption svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  pointer-events: none;
+}
+#omm-caption button:hover { background: rgb(25 38 54 / 8%); }
+#omm-caption button:active { background: rgb(25 38 54 / 15%); }
+#omm-caption button[data-window-action="close"]:hover { color: white; background: #c42b1c; }
+#omm-caption button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active), (prefers-contrast: more) {
+  html[data-omm-desktop] { --desktop-tint: var(--soft); }
+}

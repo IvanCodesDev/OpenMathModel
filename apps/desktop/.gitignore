@@ -1,0 +1,10 @@
+/resources/
+/target/
+/.artifacts/
+/src-tauri/gen/
+/src-tauri/.generated*.json
+*.sig
+*.key.pub
+*.dmg
+*.exe
+*.msi

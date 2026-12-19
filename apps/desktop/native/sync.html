@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>项目同步</title><link rel="stylesheet" href="native.css"><script defer src="sync.js"></script></head>
+<body><main>
+<h1>项目同步</h1>
+<p>本地项目默认保存在这台电脑。只有在确认后，才会传输项目附件和已采用的交付文件。</p>
+<label>云端地址<input type="url" id="origin" placeholder="https://model.example.org" autocomplete="off" required></label>
+<section><small>当前本地项目</small><br><code id="project">正在读取…</code>
+<label>云端项目 ID<input id="target" placeholder="proj_…" autocomplete="off"></label>
+<div class="actions"><button data-action="pull">从云端下载</button><button data-action="push" class="primary">上传到云端</button></div>
+</section>
+<details open><summary>连接云端账号</summary>
+<label>邮箱<input type="email" id="email" autocomplete="off"></label>
+<label>密码<input type="password" id="password" autocomplete="off"></label>
+<label>两步验证码（如已开启）<input id="code" inputmode="numeric" autocomplete="off"></label>
+<div class="actions"><button data-action="forget">移除本机凭据</button><button class="primary" data-action="login">登录并保存会话</button></div>
+</details>
+<p id="feedback" role="status"></p>
+</main></body></html>

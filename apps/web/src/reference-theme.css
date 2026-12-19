@@ -33,6 +33,12 @@ html:root {
   --ax-radius-container: var(--shell-radius);
 }
 
+/* The desktop document meets both window edges at the bottom right. */
+html[data-omm-desktop] .app-shell > .main,
+html[data-omm-desktop] .focused-stage-pane {
+  border-bottom-right-radius: 0;
+}
+
 .modeling-clone-shell .focused-modeling-split {
   padding-top: var(--shell-top-inset);
 }
