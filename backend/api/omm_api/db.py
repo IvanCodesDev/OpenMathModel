@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import Request
 from sqlalchemy import create_engine, event, inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.schema import CreateColumn
@@ -112,6 +114,50 @@ class Database:
 
     def dispose(self) -> None:
         self.engine.dispose()
+
+
+@contextmanager
+def readonly_report_session(database_url: str) -> Iterator[Session]:
+    """A consistent snapshot for offline reports, without server startup or schema changes."""
+    url = make_url(database_url)
+    dialect = url.get_backend_name()
+    if dialect == "sqlite":
+        # The application connection enables WAL and can create missing files.
+        # A report on a misspelled database must do neither.
+        if not url.database or url.database == ":memory:":
+            raise ValueError("只读报告需要已有的 SQLite 数据库文件")
+        name = url.database
+        if name.startswith("file:") and url.query.get("uri") == "true":
+            from urllib.parse import unquote
+            from urllib.request import url2pathname
+
+            name = url2pathname(name[5:]) if name.startswith("file:///") else unquote(name[5:])
+        path = Path(name).resolve()
+        if not path.is_file():
+            raise ValueError("未找到 SQLite 数据库文件，请检查 OMM_DATABASE_URL")
+        uri = path.as_uri() + "?mode=ro"
+        engine = create_engine(
+            "sqlite://", creator=lambda: sqlite3.connect(
+                uri, uri=True, isolation_level=None, timeout=30.0,
+            ),
+        )
+    elif dialect == "postgresql":
+        engine = create_engine(
+            database_url, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        )
+    else:
+        raise ValueError("只读报告支持 SQLite 和 PostgreSQL")
+    try:
+        with Session(engine, autoflush=False, expire_on_commit=False) as session:
+            if dialect == "sqlite":
+                connection = session.connection()
+                connection.exec_driver_sql("PRAGMA query_only=ON")
+                connection.exec_driver_sql("BEGIN")
+            else:
+                session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            yield session
+    finally:
+        engine.dispose()
 
 
 def get_session(request: Request) -> Iterator[Session]:

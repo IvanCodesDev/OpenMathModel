@@ -16,25 +16,89 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+UTC = timezone.utc  # noqa: UP017 (Python 3.10)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _since(value: str) -> datetime:
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError
+        return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("请使用有效的 UTC 日期 YYYY-MM-DD") from exc
+
+
+def _unique_keys(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(items) != len(result):
+        raise ValueError("JSON 对象存在重复字段")
+    return result
+
+
+def _finite(value: Any) -> None:
+    if isinstance(value, dict):
+        for child in value.values():
+            _finite(child)
+    elif isinstance(value, list):
+        for child in value:
+            _finite(child)
+    elif isinstance(value, (float, int)) and not math.isfinite(value):
+        raise ValueError("指标须为有限数值")
+
+
+def _load_baseline(path: Path) -> dict[str, Any]:
+    """Accept older batch reports without review or timing fields."""
+    try:
+        batch = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+        _finite(batch)
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        raise ValueError(f"无法读取基线 {path.name}，请提供有效的 batch.json（{exc}）") from exc
+    if not isinstance(batch, dict) or type(batch.get("runs")) is not int or batch["runs"] < 0:
+        raise ValueError("基线需要批次报告 batch.json，runs 须为非负整数")
+    outcomes = batch.get("outcomes")
+    if (not isinstance(outcomes, dict)
+            or any(type(n) is not int or n < 0 for n in outcomes.values())
+            or sum(outcomes.values()) != batch["runs"]):
+        raise ValueError("基线 outcomes 须为各状态的非负整数计数，合计应等于 runs")
+    for key in ("totals", "rates", "means"):
+        if key != "totals" and key not in batch:
+            continue
+        metrics = batch.get(key)
+        if not isinstance(metrics, dict) or any(
+            n is not None and (type(n) not in (int, float) or n < 0) for n in metrics.values()
+        ):
+            raise ValueError(f"基线 {key} 须为非负指标或 null 组成的对象")
+    return batch
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Export E6 run reports into a runs/ partition.")
     parser.add_argument("--run", action="append", default=[], help="运行 id，可重复")
-    parser.add_argument("--since", help="只取该日期（UTC，YYYY-MM-DD）之后创建的运行")
+    parser.add_argument("--since", type=_since, help="从该日零时起（含，UTC，YYYY-MM-DD）")
     parser.add_argument("--all", action="store_true", help="库里全部运行")
-    parser.add_argument("--out", type=Path, help="输出目录，缺省 runs/e6/<UTC 时间戳>")
+    parser.add_argument("--out", type=Path, help="新批次目录，缺省 runs/e6/<UTC 时间戳>")
     parser.add_argument("--baseline", type=Path, help="上一批次的 batch.json，给了就写 drift.json")
     args = parser.parse_args(argv)
     if not (args.run or args.since or args.all):
         parser.error("至少给一个 --run、--since 或 --all")
+    if any(not run.strip() for run in args.run):
+        parser.error("--run 不能为空")
+    try:
+        args.baseline = _load_baseline(args.baseline) if args.baseline else None
+    except ValueError as exc:
+        parser.error(f"--baseline {exc}")
     return args
 
 
@@ -42,26 +106,23 @@ def main(argv: list[str]) -> int:
     args = _parse_args(argv)
     from omm_api import model_catalog
     from omm_api.config import get_settings
-    from omm_api.db import Database
+    from omm_api.db import readonly_report_session
     from omm_api.orm import TaskRunRow
     from omm_api.run_metrics import export_run_reports, runs_without_events
 
     settings = get_settings()
     # 只读缓存文件拿单价，不起后台同步线程、不出网
     model_catalog.set_current(model_catalog.ModelCatalog(settings))
-    baseline = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     out_dir = args.out or REPO_ROOT / "runs" / "e6" / stamp
 
-    database = Database(settings.database_url)
     try:
-        with database.session_factory() as session:
-            query = select(TaskRunRow).order_by(TaskRunRow.created_at.asc())
+        with readonly_report_session(settings.database_url) as session:
+            query = select(TaskRunRow).order_by(TaskRunRow.created_at.asc(), TaskRunRow.id.asc())
             if args.run:
-                query = query.where(TaskRunRow.id.in_(args.run))
+                query = query.where(TaskRunRow.id.in_(sorted(set(args.run))))
             if args.since:
-                since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-                query = query.where(TaskRunRow.created_at >= since)
+                query = query.where(TaskRunRow.created_at >= args.since)
             runs = list(session.execute(query).scalars())
             missing = sorted(set(args.run) - {run.id for run in runs})
             if missing:
@@ -73,15 +134,24 @@ def main(argv: list[str]) -> int:
             if not runs:
                 print("E6_REPORT_EMPTY 没有符合条件的运行", file=sys.stderr)
                 return 2
-            batch = export_run_reports(session, runs, out_dir, baseline=baseline)
-    finally:
-        database.dispose()
+            batch = export_run_reports(session, runs, out_dir, baseline=args.baseline)
+    except SQLAlchemyError:
+        print("E6_REPORT_ERROR 无法读取运行记录，请检查数据库连接和迁移版本", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, OverflowError) as exc:
+        print(f"E6_REPORT_ERROR {exc}", file=sys.stderr)
+        return 2
+    timing = batch["llm_latency"]["overall"]
     summary = {
         "out": out_dir.as_posix(),
         "runs": batch["runs"],
         "outcomes": batch["outcomes"],
         "total_tokens": batch["totals"]["total_tokens"],
         "cost_usd": batch["totals"]["cost_usd"],
+        "review_quality": batch["review_quality"]["counts"],
+        "review_clear_rate": batch["rates"]["review_clear_rate"],
+        "completed_review_clear_rate": batch["rates"]["completed_review_clear_rate"],
+        "llm_latency": {k: timing[k] for k in ("calls", "timed_calls", "p50_ms", "p95_ms")},
     }
     print(f"E6_REPORT_OK {json.dumps(summary, ensure_ascii=False)}")
     return 0

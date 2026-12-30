@@ -21,14 +21,19 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from omm_agent_core import INTERRUPTED_STEP_ERROR, WORK_SEQUENCE, AgentEvent, EventType
 from omm_agent_core.errors import CATALOG, ErrorCode
+
+from .llm_timing import batch_timing, run_timing
+from .review_quality import QUALITY_LABELS, REASON_LABELS, batch_review_quality, review_quality
 
 __all__ = [
     "REPORT_VERSION",
@@ -119,7 +124,7 @@ def _float(value: Any) -> float | None:
         if value is None or isinstance(value, bool):
             return None
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -243,9 +248,38 @@ def _state_of(steps: Mapping[str, _Step], step_id: Any) -> str:
 # -- 各节 ------------------------------------------------------------------------------------
 
 
-def _run_section(events: Sequence[_Ev]) -> dict[str, Any]:
+def _cancelled_endings(events: Sequence[_Ev]) -> set[int]:
+    """The engine records cancellation as a request followed by RUN_FAILED.
+
+    A tool can finish before the engine sees the request. Match its explicit
+    acknowledgement, never an unrelated failure or an error message alone.
+    Use positions, since older exports may lack a unique sequence number.
+    """
+    pending = None
+    endings: set[int] = set()
+    for index, event in enumerate(events):
+        if event.type == EventType.RUN_CANCELLED.value:
+            pending = index
+        elif event.type == EventType.RUN_FAILED.value:
+            reason = event.payload.get("error")
+            if (pending is not None and not event.payload.get("error_code")
+                    and not event.payload.get("failure_class") and (
+                        reason == "cancelled by user"
+                        or (index == pending + 1 and reason in (None, "", "cancelled"))
+                    )):
+                endings.add(index)
+            pending = None
+        elif event.type in (
+            EventType.RUN_CREATED.value, EventType.RUN_COMPLETED.value, EventType.RUN_RETRIED.value,
+            EventType.RUN_REDO.value, EventType.REVISION_REQUESTED.value,
+        ):
+            pending = None
+    return endings
+
+
+def _run_section(events: Sequence[_Ev], cancelled_endings: set[int]) -> dict[str, Any]:
     """运行面：结果 = 最后一个终态事件（RUN_COMPLETED → completed；RUN_FAILED → failed，
-    紧跟 RUN_CANCELLED 之后的 RUN_FAILED → cancelled）；终态之后又有推进（修订轮开步）→
+    确认取消的 RUN_FAILED → cancelled）；终态之后又有推进（修订轮开步）→
     in_progress。闸门被拒与 reducer 同口径：REVISION_REQUESTED 打开的修订门被拒 = 撤回修订，
     运行回到 completed；节点自提的闸门被拒 = failed（失败阶段 = 提门阶段，控制面随后 retry）。
     ``graph`` 取任一许可字段里的图 id（v1 图不带 → None）。时长 = 首尾事件时间差。"""
@@ -254,9 +288,8 @@ def _run_section(events: Sequence[_Ev]) -> dict[str, Any]:
     final_state: str | None = None
     failed_state: str | None = None
     graph: str | None = None
-    previous_type: str | None = None
     revision_gate = False  # 当前待决的闸门是不是修订门（reducer 的 review.revision_round > 0）
-    for event in events:
+    for index, event in enumerate(events):
         payload = event.payload
         if event.type == EventType.RUN_CREATED.value:
             project_id = payload.get("project_id")
@@ -290,12 +323,11 @@ def _run_section(events: Sequence[_Ev]) -> dict[str, Any]:
         elif event.type == EventType.RUN_COMPLETED.value:
             outcome, final_state = "completed", "COMPLETED"
         elif event.type == EventType.RUN_FAILED.value:
-            outcome = "cancelled" if previous_type == EventType.RUN_CANCELLED.value else "failed"
+            outcome = "cancelled" if index in cancelled_endings else "failed"
             final_state = "FAILED"
             failed_state = str(payload.get("failed_state") or "") or None
         if graph is None and isinstance(payload.get("graph"), str) and payload.get("via_edge"):
             graph = str(payload["graph"])
-        previous_type = event.type
     started_at = events[0].created_at if events else None
     ended_at = events[-1].created_at if events else None
     return {
@@ -406,7 +438,12 @@ def _lane_samples(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str
                 orders[key] = order
                 previous = event.payload.get("resume_lanes_from")
                 if isinstance(previous, str) and orders.get(previous) == order:
-                    activity[key] = [e for e in activity.get(previous, []) if e.type == EventType.LANE_SUCCEEDED.value]
+                    selected = event.payload.get("resume_lane_ids", order)
+                    activity[key] = [
+                        e for e in activity.get(previous, [])
+                        if e.type == EventType.LANE_SUCCEEDED.value
+                        and isinstance(selected, list) and e.payload.get("lane_id") in selected
+                    ]
                     carried[key] = [e.payload["lane_id"] for e in activity[key]]
         elif event.type in (EventType.LANE_STARTED.value, EventType.LANE_SUCCEEDED.value):
             activity.setdefault(key, []).append(event)
@@ -573,12 +610,15 @@ def _iteration_section(events: Sequence[_Ev], gates: Mapping[str, Any]) -> dict[
     }
 
 
-def _failure_section(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[str, Any]:
+def _failure_section(
+    events: Sequence[_Ev], steps: Mapping[str, _Step], cancelled_endings: set[int],
+) -> dict[str, Any]:
     """失败面：STEP_FAILED 逐条计数并按错误码 / 阶段归类；RUN_FAILED 只在**不是**紧随
     STEP_FAILED（fail_run / 取消）时另计一条码，避免同一失败重复归码。码来自 ``error_code``
     或文案 ``[Exxx]``，经 CATALOG 映射 owner / disposition；``uncoded`` = 没有码的失败；
     ``interrupted`` = 进程重启留下的悬挂步骤（``INTERRUPTED_STEP_ERROR``）；``by_class``
-    只在载荷自带 ``failure_class`` 时出现。"""
+    只在载荷自带 ``failure_class`` 时出现。保留原始 RUN_FAILED 事件数，
+    确认取消的结束记录不参与故障归因。"""
     steps_failed = run_failed = cancelled = interrupted = uncoded = 0
     by_code: dict[str, dict[str, Any]] = {}
     by_state: dict[str, int] = {}
@@ -605,7 +645,7 @@ def _failure_section(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[
         if isinstance(error, str) and error:
             last_error = error[:_LAST_ERROR_LIMIT]
 
-    for event in events:
+    for index, event in enumerate(events):
         payload = event.payload
         if event.type == EventType.STEP_FAILED.value:
             steps_failed += 1
@@ -614,7 +654,7 @@ def _failure_section(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[
             classify(payload, _state_of(steps, payload.get("step_id")))
         elif event.type == EventType.RUN_FAILED.value:
             run_failed += 1
-            if previous_type != EventType.STEP_FAILED.value:
+            if index not in cancelled_endings and previous_type != EventType.STEP_FAILED.value:
                 classify(payload, str(payload.get("failed_state") or "UNKNOWN"))
         elif event.type == EventType.RUN_CANCELLED.value:
             cancelled += 1
@@ -622,6 +662,8 @@ def _failure_section(events: Sequence[_Ev], steps: Mapping[str, _Step]) -> dict[
     return {
         "steps_failed": steps_failed,
         "run_failed": run_failed,
+        "cancelled_endings": len(cancelled_endings),
+        "run_failures": run_failed - len(cancelled_endings),
         "cancelled": cancelled,
         "interrupted": interrupted,
         "by_code": _sorted_dict(by_code),
@@ -811,6 +853,11 @@ def _succeeded_steps(steps: Mapping[str, _Step], state: str) -> list[_Step]:
     return [step for step in steps.values() if step.state == state and step.status == "SUCCEEDED"]
 
 
+def _count_or_none(value: Any) -> int | None:
+    """A missing counter is distinct from a recorded zero."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def _robustness_section(steps: Mapping[str, _Step]) -> dict[str, Any]:
     """稳健性面：取最后一个成功的 VALIDATING 步骤的 ``outputs.robustness``——复跑是否执行、
     检查通过率、``round_comparison`` 三桶计数（回退重做后的复检才有，否则 None）；``rounds`` =
@@ -823,13 +870,25 @@ def _robustness_section(steps: Mapping[str, _Step]) -> dict[str, Any]:
     }
     if not validating:
         return empty
-    robustness = _mapping((validating[-1].outputs or {}).get("robustness"))
+    step = validating[-1]
+    outputs, metrics = step.outputs or {}, step.metrics or {}
+    robustness = _mapping(outputs.get("robustness"))
+    # A successful replay can still leave unresolved concerns.
+    verdicts = ("pass", "concerns", "fail")
+    status = metrics.get("observation_review_status")
+    judgement = {
+        "verdict": outputs.get("verdict") if outputs.get("verdict") in verdicts else None,
+        "observation_review_status": status if status in (*verdicts, "incomplete") else None,
+        "observation_review_attempts": _count_or_none(metrics.get("observation_review_attempts")),
+    }
     if not robustness:
-        return empty
+        return {**empty, **judgement}
     total = _int(robustness.get("checks_total"))
     failed = _int(robustness.get("checks_failed"))
     comparison = _mapping(robustness.get("round_comparison"))
     return {
+        **judgement,
+        "verification_method": robustness.get("verification_method"),
         "executed": bool(robustness.get("executed")),
         "status": str(robustness.get("status")) if robustness.get("status") is not None else None,
         "checks_total": total,
@@ -853,15 +912,20 @@ def _audit_section(steps: Mapping[str, _Step]) -> dict[str, Any]:
     """终稿审计面（§8.4 审计者链、F9）：取最后一个成功的 PAPER_WRITING 步骤——
     ``audit_findings`` 总数与按 ``kind`` 分布（目标 0）、冻结清单条数、图件清单 / 已插入、
     引用库 / 已引用 / 已验证（``verification ∈ {source_verified, title_matched}``）。
-    没有论文步骤 → ``available: False``。"""
+    仅在本轮确有可读的发现列表时计入零发现率。语义核查状态单独报告。"""
     papers = _succeeded_steps(steps, "PAPER_WRITING")
     if not papers:
         return {
-            "available": False, "findings_total": 0, "by_kind": {}, "frozen_numbers": 0,
+            "available": False, "record_status": "no_paper", "findings_total": 0,
+            "by_kind": {}, "frozen_numbers": 0,
             "figures_total": 0, "figures_inserted": 0, "references_total": 0,
             "references_cited": 0, "references_verified": 0,
         }
-    outputs = papers[-1].outputs or {}
+    outputs, metrics = papers[-1].outputs or {}, papers[-1].metrics or {}
+    raw = outputs.get("audit_findings")
+    valid = isinstance(raw, list) and all(isinstance(row, Mapping) for row in raw)
+    record = "recorded" if valid else "invalid" if "audit_findings" in outputs else "missing"
+    status = metrics.get("semantic_review_status")
     findings = _mappings(outputs.get("audit_findings"))
     by_kind: dict[str, int] = {}
     for finding in findings:
@@ -871,8 +935,17 @@ def _audit_section(steps: Mapping[str, _Step]) -> dict[str, Any]:
     references = _mappings(outputs.get("references"))
     verified = ("source_verified", "title_matched")
     return {
-        "available": True,
-        "findings_total": len(findings),
+        "available": valid,
+        "record_status": record,
+        "semantic_review_status": (
+            status if status in ("checked", "findings", "incomplete") else None
+        ),
+        **{key: _count_or_none(metrics.get(key)) for key in (
+            "semantic_review_calls", "semantic_table_windows", "semantic_table_reader_calls",
+            "semantic_table_prefetched_windows", "semantic_table_reopened_windows",
+            "semantic_review_chapters_reused", "semantic_review_claims_reused",
+        )},
+        "findings_total": len(findings) if valid else None,
         "by_kind": _sorted_dict(by_kind),
         "frozen_numbers": len(_sequence(outputs.get("frozen_numbers"))),
         "figures_total": len(figures),
@@ -892,6 +965,24 @@ def _prompt_row() -> dict[str, int]:
     }
 
 
+def _cost_usd(amount: Decimal | None) -> float | None:
+    """Convert only after summing. A small positive price must not look like free usage."""
+    if amount is None:
+        return None
+    value = float(amount)
+    return value if math.isfinite(value) and (value > 0 or amount == 0) else None
+
+
+def _unit_price(price: Any) -> tuple[Decimal, Decimal] | None:
+    """Both prices are required. Explicit zero is valid, absent is not free."""
+    units = _mapping(price)
+    incoming, outgoing = _float(units.get("input")), _float(units.get("output"))
+    if (incoming is None or outgoing is None or min(incoming, outgoing) < 0
+            or not math.isfinite(incoming) or not math.isfinite(outgoing)):
+        return None
+    return Decimal(str(incoming)), Decimal(str(outgoing))
+
+
 def _llm_section(
     process_events: Sequence[Mapping[str, Any]],
     schema_failures: int,
@@ -906,8 +997,14 @@ def _llm_section(
     费用只在给了单价（USD / 1M tokens，``{model: {input, output}}``）且型号匹配时计算；没定价的型号
     如实列出，不用别的型号的价格替。"""
     by_prompt: dict[str, dict[str, int]] = {}
+    starts: dict[str, int] = {}
     by_model: dict[str, dict[str, int]] = {}
     by_task_kind: dict[str, int] = {}
+    # Keep the original by_prompt shape for clients. Accounting is separate:
+    # failures and incomplete token pairs have no known price for this call.
+    metering: dict[str, dict[str, Any]] = {}
+    charges: dict[str, Decimal] = {}
+    unpriced: set[str] = set()
     started = calls = failed = repair_calls = estimated = from_reasoning = 0
     prompt_tokens = completion_tokens = elapsed_ms = 0
     for payload in process_events:
@@ -918,6 +1015,7 @@ def _llm_section(
         row = by_prompt.setdefault(prompt_id, _prompt_row())
         if kind == "llm_call_started":
             started += 1
+            starts[prompt_id] = starts.get(prompt_id, 0) + 1
             if payload.get("repair"):
                 repair_calls += 1
                 row["repair_calls"] += 1
@@ -926,9 +1024,10 @@ def _llm_section(
             row["failed"] += 1
         else:
             calls += 1
-            p_tokens = _int(payload.get("prompt_tokens"))
-            c_tokens = _int(payload.get("completion_tokens"))
-            ms = _int(payload.get("elapsed_ms"))
+            incoming = _count_or_none(payload.get("prompt_tokens"))
+            outgoing = _count_or_none(payload.get("completion_tokens"))
+            p_tokens, c_tokens = incoming or 0, outgoing or 0
+            ms = _count_or_none(payload.get("elapsed_ms")) or 0
             row["calls"] += 1
             row["prompt_tokens"] += p_tokens
             row["completion_tokens"] += c_tokens
@@ -939,6 +1038,20 @@ def _llm_section(
             estimated += int(bool(payload.get("tokens_estimated")))
             from_reasoning += int(bool(payload.get("answer_from_reasoning")))
             model = str(payload.get("model") or "unknown")
+            usage = metering.setdefault(prompt_id, {
+                "token_calls": 0, "estimated_token_calls": 0, "priced_calls": 0, "cost_usd": None,
+            })
+            rate = _unit_price(prices.get(model)) if prices is not None else None
+            if prices is not None and rate is None:
+                unpriced.add(model)
+            if incoming is not None and outgoing is not None:
+                usage["token_calls"] += 1
+                usage["estimated_token_calls"] += int(bool(payload.get("tokens_estimated")))
+                if rate is not None:
+                    spent = (p_tokens * rate[0] + c_tokens * rate[1]) / 1_000_000
+                    if _cost_usd(spent) is not None:
+                        usage["priced_calls"] += 1
+                        charges[prompt_id] = charges.get(prompt_id, Decimal(0)) + spent
             model_row = by_model.setdefault(
                 model, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
             )
@@ -948,24 +1061,21 @@ def _llm_section(
             task_kind = payload.get("task_kind")
             if isinstance(task_kind, str) and task_kind:
                 by_task_kind[task_kind] = by_task_kind.get(task_kind, 0) + 1
+    # There is no call id in historical event streams. Only report the
+    # excess for a given prompt, never infer a failure, a cause or its cost.
+    unmatched = {}
+    for name, count in starts.items():
+        missing = count - by_prompt[name]["calls"] - by_prompt[name]["failed"]
+        if missing > 0:
+            unmatched[name] = missing
     if started == 0:
         started = calls
-    cost: float | None = None
-    unpriced: list[str] = []
-    if prices is not None and by_model:
-        cost = 0.0
-        for model, row in by_model.items():
-            price = _mapping(prices.get(model))
-            unit_in, unit_out = _float(price.get("input")), _float(price.get("output"))
-            if unit_in is None or unit_out is None:
-                unpriced.append(model)
-                continue
-            spent = row["prompt_tokens"] * unit_in + row["completion_tokens"] * unit_out
-            cost += spent / 1_000_000
-        cost = round(cost, 6)
+    for prompt_id, amount in charges.items():
+        metering[prompt_id]["cost_usd"] = _cost_usd(amount)
     return {
         "available": bool(by_prompt),
         "started": started,
+        "unmatched_starts_by_prompt": _sorted_dict(unmatched) if starts else None,
         "calls": calls,
         "failed_calls": failed,
         "repair_calls": repair_calls,
@@ -981,7 +1091,11 @@ def _llm_section(
         "by_prompt": _sorted_dict(by_prompt),
         "by_model": _sorted_dict(by_model),
         "by_task_kind": _sorted_dict(by_task_kind),
-        "cost_usd": cost,
+        "metering_by_prompt": _sorted_dict(metering),
+        "latency": run_timing(process_events),
+        "token_calls": sum(m["token_calls"] for m in metering.values()),
+        "priced_calls": sum(m["priced_calls"] for m in metering.values()),
+        "cost_usd": _cost_usd(sum(charges.values(), Decimal(0))) if charges else None,
         "unpriced_models": sorted(unpriced),
     }
 
@@ -1068,15 +1182,18 @@ def aggregate_run(
     process = [item for item in process_events if isinstance(item, Mapping)]
     steps = _index_steps(normalized)
     gates = _gate_section(normalized)
-    failures = _failure_section(normalized, steps)
+    cancelled_endings = _cancelled_endings(normalized)
+    failures = _failure_section(normalized, steps, cancelled_endings)
     schema_row = _mapping(failures["by_code"].get(ErrorCode.LLM_SCHEMA_VIOLATION.value))
     schema_failures = _int(schema_row.get("count"))
     stages = _stage_section(steps)
     for stage, samples in _lane_samples(normalized, steps).items():
         stages[stage]["lane_execution"] = samples
+    run = _run_section(normalized, cancelled_endings)
+    run["review_quality"] = review_quality(run["outcome"], list(steps.values()))
     return {
         "version": REPORT_VERSION,
-        "run": _run_section(normalized),
+        "run": run,
         "stages": stages,
         "gates": gates,
         "iterations": _iteration_section(normalized, gates),
@@ -1098,6 +1215,45 @@ def _mean(values: Sequence[float]) -> float | None:
     if not values:
         return None
     return round(sum(values) / len(values), 6)
+
+
+def _batch_prompts(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Sum actual events. Never assign a run's unknown model mix to a prompt."""
+    prompts: dict[str, dict[str, Any]] = {}
+    charges: dict[str, Decimal] = {}
+    for report in reports:
+        llm = _mapping(report.get("llm"))
+        metering = _mapping(llm.get("metering_by_prompt"))
+        for name, row in _mapping(llm.get("by_prompt")).items():
+            if not isinstance(row, Mapping) or not isinstance(name, str):
+                continue
+            merged = prompts.setdefault(name, {
+                **_prompt_row(), "runs": 0, "token_calls": 0, "estimated_token_calls": 0,
+                "priced_calls": 0, "cost_usd": None,
+            })
+            merged["runs"] += 1
+            for key in _prompt_row():
+                merged[key] += _count_or_none(row.get(key)) or 0
+            # Older E6 reports have totals, but no call-level coverage.
+            sample = _mapping(metering.get(name))
+            calls = _count_or_none(row.get("calls")) or 0
+            recorded = _count_or_none(sample.get("token_calls"))
+            if recorded is None or recorded > calls:
+                continue
+            merged["token_calls"] += recorded
+            estimated = _count_or_none(sample.get("estimated_token_calls"))
+            if estimated is not None and estimated <= recorded:
+                merged["estimated_token_calls"] += estimated
+            priced = _count_or_none(sample.get("priced_calls"))
+            cost = _float(sample.get("cost_usd"))
+            if (priced and priced <= recorded and cost is not None
+                    and math.isfinite(cost) and cost >= 0):
+                merged["priced_calls"] += priced
+                charges[name] = charges.get(name, Decimal(0)) + Decimal(str(cost))
+    for name, row in prompts.items():
+        row["total_tokens"] = row["prompt_tokens"] + row["completion_tokens"]
+        row["cost_usd"] = _cost_usd(charges.get(name))
+    return _sorted_dict(prompts)
 
 
 def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1126,12 +1282,19 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     recommended_followed = recommended_available = 0
     started = repair_calls = schema_failures = 0
     audits = audits_clean = 0
+    papers = semantic_complete = semantic_clean = 0
+    validation_verdicts: dict[str, int] = {}
+    audit_findings: dict[str, int] = {}
     failures_by_code: dict[str, int] = {}
     tools_by_tool: dict[str, int] = {}
     durations: list[float] = []
-    costs: list[float] = []
+    costs: list[Decimal] = []
     tokens: list[float] = []
     llm_calls: list[float] = []
+    metered_runs: list[float] = []
+    prompt_usage = _batch_prompts(reports)
+    runs_with_starts = 0
+    unmatched: dict[str, int] = {}
     for report in reports:
         device = _mapping(_mapping(report.get("tools")).get("device_experiments"))
         if device:
@@ -1161,18 +1324,27 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if duration is not None:
             durations.append(duration)
         llm = _mapping(report.get("llm"))
+        missing = llm.get("unmatched_starts_by_prompt")
+        if isinstance(missing, Mapping):
+            runs_with_starts += 1
+            for name, count in missing.items():
+                if isinstance(name, str) and _count_or_none(count):
+                    unmatched[name] = unmatched.get(name, 0) + count
         totals["llm_calls"] += _int(llm.get("calls"))
         totals["prompt_tokens"] += _int(llm.get("prompt_tokens"))
         totals["completion_tokens"] += _int(llm.get("completion_tokens"))
         totals["total_tokens"] += _int(llm.get("total_tokens"))
         tokens.append(float(_int(llm.get("total_tokens"))))
         llm_calls.append(float(_int(llm.get("calls"))))
+        if (llm.get("available") and llm.get("calls")
+                and llm.get("token_calls") == llm.get("calls")):
+            metered_runs.append(float(_int(llm.get("total_tokens"))))
         started += _int(llm.get("started"))
         repair_calls += _int(llm.get("repair_calls"))
         schema_failures += _int(llm.get("schema_failures"))
         cost = _float(llm.get("cost_usd"))
-        if cost is not None:
-            costs.append(cost)
+        if cost is not None and math.isfinite(cost) and cost >= 0:
+            costs.append(Decimal(str(cost)))
         tools = _mapping(report.get("tools"))
         sandbox = _mapping(tools.get("sandbox"))
         totals["sandbox_runs"] += _int(sandbox.get("runs"))
@@ -1201,17 +1373,41 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         totals["review_executed"] += _int(reviews.get("executed"))
         totals["review_first_round_accept"] += _int(reviews.get("first_round_accept"))
         totals["review_stalemates"] += _int(reviews.get("stalemates"))
+        verdict = _mapping(report.get("robustness")).get("verdict")
+        if verdict in ("pass", "concerns", "fail"):
+            validation_verdicts[verdict] = validation_verdicts.get(verdict, 0) + 1
         audit = _mapping(report.get("audit"))
-        if audit.get("available"):
+        total = _count_or_none(audit.get("findings_total"))
+        # Older reports lack record_status and semantic_review_status.
+        # A reported zero alone cannot establish that a review finished.
+        available = audit.get("available") is True and audit.get("record_status") in (
+            None, "recorded",
+        )
+        if available or audit.get("record_status") in ("missing", "invalid", "recorded"):
+            papers += 1
+            status = audit.get("semantic_review_status")
+            semantic_complete += int(status in ("checked", "findings"))
+            semantic_clean += int(available and status == "checked" and total == 0)
+        if available and total is not None:
             audits += 1
-            audits_clean += int(_int(audit.get("findings_total")) == 0)
-        totals["audit_findings_total"] += _int(audit.get("findings_total"))
+            audits_clean += int(total == 0)
+            totals["audit_findings_total"] += total
+            for kind, count in _mapping(audit.get("by_kind")).items():
+                audit_findings[kind] = audit_findings.get(kind, 0) + (_count_or_none(count) or 0)
         for row in _mapping(report.get("stages")).values():
             totals["quality_warnings"] += _int(_mapping(row).get("quality_warnings"))
         code_versions = _mapping(report.get("code"))
         totals["stale_steps"] += _int(code_versions.get("stale_steps"))
         totals["unstamped_steps"] += _int(code_versions.get("unstamped_steps"))
-    totals["cost_usd"] = round(sum(costs), 6) if costs else None
+    totals.update(papers=papers, audit_records=audits, audit_zero_findings=audits_clean,
+                  semantic_complete=semantic_complete, semantic_clean=semantic_clean)
+    total_cost = sum(costs, Decimal(0))
+    totals["cost_usd"] = _cost_usd(total_cost) if costs else None
+    totals["metered_runs"] = len(metered_runs)
+    totals["runs_with_starts"] = runs_with_starts
+    totals["unmatched_starts"] = sum(unmatched.values()) if runs_with_starts else None
+    totals["token_calls"] = sum(row["token_calls"] for row in prompt_usage.values())
+    totals["priced_calls"] = sum(row["priced_calls"] for row in prompt_usage.values())
     totals["duration_s"] = round(sum(durations), 3) if durations else None
     totals.update(timed_lane_steps=parallel_samples, untimed_lane_steps=partial_lane_steps,
                   lane_work_ms=round(parallel_work_ms, 3) if parallel_samples else None,
@@ -1221,11 +1417,14 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                       device_expired_attempts=device_expired, device_checked_attempts=device_checks,
                       device_failed_checks=device_failed_checks)
     runs = len(reports)
+    quality = batch_review_quality(reports)
+    clear = quality["counts"]["clear"]
     return {
         "version": REPORT_VERSION,
         "runs": runs,
         "outcomes": outcomes,
         "completion_rate": _rate(outcomes["completed"], runs),
+        "review_quality": quality,
         "totals": totals,
         "rates": {
             "first_round_accept_rate": _rate(
@@ -1234,30 +1433,43 @@ def aggregate_batch(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "stalemate_rate": _rate(totals["review_stalemates"], totals["review_executed"]),
             "recommended_followed_rate": _rate(recommended_followed, recommended_available),
             "violation_rate": _rate(repair_calls, started),
+            "token_coverage": _rate(totals["token_calls"], totals["llm_calls"]),
+            "price_coverage": _rate(totals["priced_calls"], totals["llm_calls"]),
             "repair_success_rate": _rate(max(repair_calls - schema_failures, 0), repair_calls),
             "sandbox_failure_rate": _rate(
                 totals["sandbox_failed"], totals["sandbox_runs"] - totals["sandbox_interrupted"]
             ),
             "audit_clean_rate": _rate(audits_clean, audits),
+            "audit_record_rate": _rate(audits, papers),
+            "semantic_complete_rate": _rate(semantic_complete, papers),
+            "semantic_clean_rate": _rate(semantic_clean, papers),
+            "review_clear_rate": _rate(clear, runs),
+            "completed_review_clear_rate": _rate(clear, outcomes["completed"]),
             "observed_lane_parallelism": _rate(parallel_work_ms, parallel_wall_ms),
         },
         "failures_by_code": _sorted_dict(failures_by_code),
+        "validation_verdicts": _sorted_dict(validation_verdicts),
+        "audit_findings_by_kind": _sorted_dict(audit_findings),
         "tools_by_tool": _sorted_dict(tools_by_tool),
+        "llm_by_prompt": prompt_usage,
+        "llm_latency": batch_timing(reports),
+        "unmatched_starts_by_prompt": _sorted_dict(unmatched) if runs_with_starts else None,
         "means": {
             **({"device_lease_wall_s": _rate(device_wall, device_timed),
                 "device_first_recorded_claim_wait_s": _rate(device_wait, device_claims)}
                if device_runs else {}),
             "duration_s": _mean(durations),
             "total_tokens": _mean(tokens),
+            "tokens_per_metered_run": _mean(metered_runs),
             "llm_calls": _mean(llm_calls),
-            "cost_usd": _mean(costs),
+            "cost_usd": _cost_usd(total_cost / len(costs)) if costs else None,
         },
     }
 
 
-def _numeric_leaves(data: Any, prefix: str = "") -> dict[str, float]:
-    """报告里所有数值叶子（int / float，不含 bool）→ ``{"a.b.c": value}``。"""
-    leaves: dict[str, float] = {}
+def _numeric_leaves(data: Any, prefix: str = "") -> dict[str, float | None]:
+    """Retain explicit nulls so an unobserved count cannot become a measured zero."""
+    leaves: dict[str, float | None] = {}
     if isinstance(data, Mapping):
         for key, value in data.items():
             path = f"{prefix}.{key}" if prefix else str(key)
@@ -1266,21 +1478,61 @@ def _numeric_leaves(data: Any, prefix: str = "") -> dict[str, float]:
             leaves.update(_numeric_leaves(value, path))
     elif isinstance(data, bool):
         return leaves
-    elif isinstance(data, (int, float)):
+    elif data is None or isinstance(data, (int, float)):
         leaves[prefix] = data
     return leaves
 
 
+def _needs_observation(path: str) -> bool:
+    """An absent count bucket is zero. A missing measurement has no numeric value."""
+    leaf = path.rsplit(".", 1)[-1]
+    if path.startswith(("llm.latency.", "llm_latency.")):
+        return leaf.endswith("_ms") or leaf in ("retry_returns", "repair_returns", "repair_tokens")
+    return (path.startswith(("rates.", "means."))
+            or leaf.endswith(("_rate", "_coverage"))
+            or leaf in (
+                "cost_usd", "duration_s", "duration_ms", "elapsed_ms", "wait_s",
+                "lane_work_ms", "stage_wall_ms", "mapped_stage_wall_ms",
+                "peak_concurrency", "observed_parallelism", "lease_wall_s",
+                "first_recorded_claim_wait_s",
+            )
+            or path in ("audit.findings_total", "totals.unmatched_starts", "code.dirty"))
+
+
+def _missing_observation(
+    path: str, leaves: Mapping[str, float | None], report: Mapping[str, Any],
+) -> bool:
+    if path in leaves:
+        return leaves[path] is None
+    # No start events means we cannot measure unmatched requests. Once the
+    # map exists, an absent prompt really is a zero bucket.
+    scope = _mapping(report.get("llm")) if path.startswith("llm.") else report
+    if path.removeprefix("llm.").startswith("unmatched_starts_by_prompt."):
+        return not isinstance(scope.get("unmatched_starts_by_prompt"), Mapping)
+    return _needs_observation(path)
+
+
 def compare_reports(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> dict[str, Any]:
     """两份报告（运行级或批次级）的数值漂移：每个数值叶子给 baseline / current / delta / ratio
-    （ratio = delta / baseline，基线为 0 或缺键 → None）；只列有变化的项，按路径排序。
+    （ratio = delta / baseline，基线为 0 或缺键 → None）。一侧缺少实测值时单列 unavailable，
+    不计入变化数，缺少计数桶仍按零对照。只列有变化的项，按路径排序。
     「tokens / 时长 / 费用批次漂移」（§14.2）就是把两批的 ``aggregate_batch`` 喂进来。"""
     before = _numeric_leaves(baseline)
     after = _numeric_leaves(current)
     entries: list[dict[str, Any]] = []
+    unavailable: list[dict[str, Any]] = []
     for path in sorted(set(before) | set(after)):
+        if before.get(path) is None and after.get(path) is None:
+            continue
+        if (_missing_observation(path, before, baseline)
+                or _missing_observation(path, after, current)):
+            unavailable.append({
+                "path": path, "baseline": before.get(path), "current": after.get(path),
+            })
+            continue
         old = before.get(path, 0)
         new = after.get(path, 0)
+        assert old is not None and new is not None
         if old == new:
             continue
         delta = new - old
@@ -1291,7 +1543,8 @@ def compare_reports(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> 
             "delta": round(delta, 6) if isinstance(delta, float) else delta,
             "ratio": round(delta / old, 6) if old else None,
         })
-    return {"changed": len(entries), "entries": entries}
+    return {"changed": len(entries), "entries": entries,
+            **({"unavailable": unavailable} if unavailable else {})}
 
 
 # -- Markdown 渲染 --------------------------------------------------------------------------------
@@ -1301,6 +1554,8 @@ def _fmt(value: Any, unit: str = "") -> str:
     if value is None:
         return "—"
     if isinstance(value, float):
+        if 0 < abs(value) < 0.0001:
+            return f"{value:.6g}{unit}"
         text = f"{value:.4f}".rstrip("0").rstrip(".")
         return f"{text or '0'}{unit}"
     return f"{value}{unit}"
@@ -1330,17 +1585,19 @@ def _bullet(*parts: str) -> str:
 
 
 def _md_run(run: Mapping[str, Any]) -> list[str]:
+    cancelled = run.get("outcome") == "cancelled"
     lines = [
         _bullet(
             f"结果：{run.get('outcome')}",
-            f"最终状态 {run.get('final_state') or '—'}",
+            "最终状态 CANCELLED" if cancelled else f"最终状态 {run.get('final_state') or '—'}",
             f"图 {run.get('graph') or '—'}",
             f"事件 {run.get('events')}",
             f"时长 {_fmt(run.get('duration_s'), ' s')}",
         )
     ]
     if run.get("failed_state"):
-        lines.append(f"- 失败阶段：{run['failed_state']}")
+        stage = "取消时所在阶段" if cancelled else "失败阶段"
+        lines.append(f"- {stage}：{run['failed_state']}")
     return lines
 
 
@@ -1408,12 +1665,15 @@ def _md_iterations(iterations: Mapping[str, Any]) -> list[str]:
 
 
 def _md_failures(failures: Mapping[str, Any]) -> list[str]:
-    if not failures.get("steps_failed") and not failures.get("run_failed"):
+    run_failures = failures.get("run_failures", failures.get("run_failed"))
+    if not failures.get("steps_failed") and not run_failures:
+        if failures.get("cancelled_endings"):
+            return [f"已取消 {failures['cancelled_endings']} 次，无运行故障。"]
         return ["无失败。"]
     lines = [
         _bullet(
             f"步骤失败 {failures.get('steps_failed')}",
-            f"运行失败 {failures.get('run_failed')}",
+            f"运行失败 {run_failures}",
             f"取消 {failures.get('cancelled')}",
             f"进程中断 {failures.get('interrupted')}",
             f"无错误码 {failures.get('uncoded')}",
@@ -1495,11 +1755,20 @@ def _md_reviews(reviews: Mapping[str, Any]) -> list[str]:
 
 def _md_quality(robustness: Mapping[str, Any], audit: Mapping[str, Any]) -> list[str]:
     lines: list[str] = []
+    if verdict := robustness.get("verdict"):
+        parts = [f"检验结论 {verdict}"]
+        if status := robustness.get("observation_review_status"):
+            parts.append(f"补充复核 {status}")
+            if (attempts := robustness.get("observation_review_attempts")) is not None:
+                parts.append(f"复核调用 {attempts} 次")
+        lines.append(_bullet(*parts))
     if robustness.get("executed"):
         total = _int(robustness.get("checks_total"))
         passed = total - _int(robustness.get("checks_failed"))
+        raw = robustness.get("verification_method") == "raw_table_recalculation"
+        label = "原表独立复算" if raw else "稳健性"
         parts = [
-            f"稳健性：{robustness.get('status')}",
+            f"{label} {robustness.get('status')}",
             f"通过 {passed}/{total}（{_pct(robustness.get('pass_rate'))}）",
             f"检验 {robustness.get('rounds')} 趟",
             f"未覆盖须检验假设 {robustness.get('uncovered_focus')}",
@@ -1514,6 +1783,16 @@ def _md_quality(robustness: Mapping[str, Any], audit: Mapping[str, Any]) -> list
         lines.append(_bullet(*parts))
     else:
         lines.append("- 稳健性：复跑未执行")
+    if audit.get("available") or audit.get("record_status") in ("missing", "invalid"):
+        parts = [f"终稿事实核对 {audit.get('semantic_review_status') or '未记录'}"]
+        for key, label in (
+            ("semantic_review_calls", "核对调用"), ("semantic_table_windows", "查询窗口"),
+            ("semantic_table_reader_calls", "实际读表"),
+            ("semantic_review_claims_reused", "复用原句"),
+        ):
+            if audit.get(key) is not None:
+                parts.append(f"{label} {audit[key]}")
+        lines.append(_bullet(*parts))
     if audit.get("available"):
         by_kind = _mapping(audit.get("by_kind"))
         kinds = "、".join(f"{kind} {count}" for kind, count in by_kind.items()) or "无"
@@ -1526,9 +1805,58 @@ def _md_quality(robustness: Mapping[str, Any], audit: Mapping[str, Any]) -> list
                 f"，{audit.get('references_verified')} 已验证",
             )
         )
+    elif audit.get("record_status") in ("missing", "invalid"):
+        lines.append("- 终稿审计清单缺失或格式无效，无法统计发现数")
     else:
-        lines.append("- 终稿审计：无论文步骤")
+        lines.append("- 尚无成功的论文步骤")
     return lines
+
+
+def _unmatched_note(data: Mapping[str, Any]) -> str:
+    counts = _mapping(data.get("unmatched_starts_by_prompt"))
+    if not counts:
+        return ""
+    items = "、".join(f"{name} {count}" for name, count in counts.items())
+    return f"有发起记录但缺少返回记录（{items}）。这些调用的结果和用量未知。"
+
+
+def _md_latency(data: Any) -> list[str]:
+    timing = _mapping(data)
+    overall = _mapping(timing.get("overall"))
+    items = _mapping(timing.get("by_prompt"))
+    if not items or not overall:
+        return []
+
+    def order(item: tuple[str, Any]) -> tuple[int, str]:
+        name, row = item
+        return -(_count_or_none(_mapping(row).get("elapsed_ms")) or 0), name
+
+    rows = []
+    for name, row in [("合计", overall), *sorted(items.items(), key=order)]:
+        if not isinstance(row, Mapping):
+            continue
+        rows.append([
+            name, f"{row['timed_calls']}/{row['calls']}", row["elapsed_ms"],
+            row["p50_ms"], row["p95_ms"], row["max_ms"],
+            f"{_fmt(row['repair_returns'])}/{row['repair_known']}",
+            row["timed_repairs"], row["repair_ms"], row["repair_tokens"],
+            f"{_fmt(row['retry_returns'])}/{row['attempt_known']}",
+            f"{row['timed_failures']}/{row['failed']}", row["failed_ms"],
+        ])
+    return [
+        "", "### 模型响应耗时与修复", "",
+        "按成功返回的累计耗时排序，单位为毫秒。P50 和 P95 按实际计时的调用取最近秩。"
+        "并发调用的耗时可重叠。失败耗时单列，不含重试前的等待。", "",
+        "修复与重试的分母为有对应标记的成功返回次数，两者可重叠。"
+        "修复仅统计带校验反馈的调用。旧日志缺少标记时不推断。"
+        f"修复用量完整 {overall['metered_repairs']} 次，"
+        f"其中估算 {overall['estimated_repairs']} 次。", "",
+        *_table(
+            ["微技能", "计时/成功", "累计", "P50", "P95", "最长", "修复/已标",
+             "修复计时次数", "修复耗时", "修复 tokens", "传输重试/已标", "计时/失败", "失败耗时"],
+            rows,
+        ),
+    ]
 
 
 def _md_llm(llm: Mapping[str, Any], process: Mapping[str, Any]) -> list[str]:
@@ -1539,12 +1867,15 @@ def _md_llm(llm: Mapping[str, Any], process: Mapping[str, Any]) -> list[str]:
         cost = _fmt(llm.get("cost_usd"), " USD")
         if unpriced:
             cost += f"（未定价：{', '.join(unpriced)}）"
+        if "priced_calls" in llm:
+            cost += f"（有单价且用量完整 {llm['priced_calls']}/{llm['calls']} 次）"
         repair_rate = _pct(llm.get("repair_success_rate"))
         lines = [
             _bullet(
                 f"发起 {llm.get('started')}",
                 f"成功 {llm.get('calls')}",
                 f"传输失败 {llm.get('failed_calls')}",
+                _unmatched_note(llm),
                 f"结构修复 {llm.get('repair_calls')}",
                 f"违约率 {_pct(llm.get('violation_rate'))}",
                 f"修复成功率 {repair_rate}（E120 {llm.get('schema_failures')}）",
@@ -1571,6 +1902,7 @@ def _md_llm(llm: Mapping[str, Any], process: Mapping[str, Any]) -> list[str]:
                 _rows(_mapping(llm.get("by_model")), "calls", "prompt_tokens", "completion_tokens"),
             ),
         ]
+    lines += _md_latency(llm.get("latency"))
     if process.get("events"):
         lines += [
             "",
@@ -1631,6 +1963,13 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         ("代码版本", _md_code(part("code"))),
     ]
     lines = [f"# E6 看板 · {run.get('run_id') or '(unknown run)'}", "", *_md_run(run)]
+    quality = _mapping(run.get("review_quality"))
+    if quality:
+        label = QUALITY_LABELS.get(str(quality.get("status")), "未知")
+        reasons = [
+            REASON_LABELS.get(str(key), "记录缺失") for key in _sequence(quality.get("reasons"))
+        ]
+        lines.append(_bullet(f"联合核对 {label}", *reasons))
     for title, body in sections:
         lines += ["", f"## {title}", "", *body]
     return "\n".join(lines) + "\n"
@@ -1654,6 +1993,53 @@ def render_batch_markdown(batch: Mapping[str, Any]) -> str:
         "", "## 均值（每运行）", "",
         *_table(["指标", "均值"], [[key, value] for key, value in means.items()]),
     ]
+    quality = _mapping(batch.get("review_quality"))
+    if quality:
+        counts, reasons = _mapping(quality.get("counts")), _mapping(quality.get("reasons"))
+        lines += [
+            "", "## 同次运行的联合核对", "",
+            _bullet(f"全部运行中通过 {_pct(rates.get('review_clear_rate'))}",
+                    f"已完成运行中通过 {_pct(rates.get('completed_review_clear_rate'))}"),
+            "按运行日志核对实验、检验和终稿。交付包完整性须另行验证。",
+            "", *_table(["核对结果", "运行数"], [
+                [label, counts.get(key, 0)] for key, label in QUALITY_LABELS.items()
+            ]),
+        ]
+        if reasons:
+            lines += ["", *_table(["未通过原因（可多选）", "运行数"], [
+                [REASON_LABELS.get(str(key), "记录缺失"), count] for key, count in reasons.items()
+            ])]
+    prompts = _mapping(batch.get("llm_by_prompt"))
+    if prompts:
+        usage = sorted(prompts.items(), key=lambda p: (-p[1]["total_tokens"], p[0]))
+        lines += [
+            "", "## 各微技能的模型用量", "",
+            "按已记录的输入和输出量排序。费用只含用量完整且有单价的调用。"
+            "覆盖次数按成功返回计，旧报告未记录的覆盖情况不计入分子。", "",
+            *_table(
+                ["微技能", "运行", "成功", "失败", "修复", "输入", "输出", "耗时 ms",
+                 "用量完整", "含估算", "已计价", "费用 USD"],
+                _rows(dict(usage), "runs", "calls", "failed", "repair_calls",
+                      "prompt_tokens", "completion_tokens", "elapsed_ms", "token_calls",
+                      "estimated_token_calls", "priced_calls", "cost_usd"),
+            ),
+        ]
+    lines += _md_latency(batch.get("llm_latency"))
+    if note := _unmatched_note(batch):
+        lines += ["", note]
+    if totals.get("papers"):
+        lines += [
+            "", "## 检验与终稿", "",
+            _bullet(f"有论文的运行 {totals['papers']}", f"有效清单 {totals['audit_records']}",
+                    f"零发现 {totals['audit_zero_findings']}",
+                    f"事实核对完成 {totals['semantic_complete']}",
+                    f"核对通过且零发现 {totals['semantic_clean']}"),
+        ]
+    for key, title in (("validation_verdicts", "检验判定"),
+                       ("audit_findings_by_kind", "终稿发现类别")):
+        values = _mapping(batch.get(key))
+        if values:
+            lines += ["", *_table([title, "数量"], list(values.items()))]
     by_code = _mapping(batch.get("failures_by_code"))
     if by_code:
         rows = [[code, count, *_catalog_entry(code).values()] for code, count in by_code.items()]

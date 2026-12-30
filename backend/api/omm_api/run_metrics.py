@@ -13,6 +13,9 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -80,10 +83,11 @@ def catalog_prices(
     if catalog is None:
         return None
     models = {
-        payload.get("model") for payload in process_events if payload.get("kind") == "llm_call"
+        model for payload in process_events if payload.get("kind") == "llm_call"
+        and isinstance(model := payload.get("model"), str) and model
     }
     prices: dict[str, dict[str, float]] = {}
-    for model in sorted(item for item in models if isinstance(item, str) and item):
+    for model in sorted(models):
         priced = catalog.pricing_usd(model)
         if priced is not None:
             prices[model] = {"input": priced[0], "output": priced[1]}
@@ -192,7 +196,8 @@ def runs_without_events(session: Session, run_ids: Iterable[str]) -> set[str]:
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -208,16 +213,39 @@ def export_run_reports(
     给了上一批次的 ``batch.json`` 内容时再写 ``drift.json``
     （``compare_reports`` 数值叶子逐路径对照，即 §14.2 的 tokens / 时长 / 费用批次漂移）。
     返回批次汇总。"""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    reports: list[dict[str, Any]] = []
+    names = {"batch", "drift"}
     for run in runs:
-        report = run_metrics_report(session, run)
-        reports.append(report)
-        _write_json(out_dir / f"{run.id}.json", report)
-        (out_dir / f"{run.id}.md").write_text(render_markdown(report), encoding="utf-8")
-    batch = aggregate_batch(reports)
-    _write_json(out_dir / "batch.json", batch)
-    (out_dir / "batch.md").write_text(render_batch_markdown(batch), encoding="utf-8")
-    if baseline is not None:
-        _write_json(out_dir / "drift.json", compare_reports(baseline, batch))
+        if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", run.id)
+                or run.id.casefold() in names):
+            raise ValueError("运行编号重复或不能作为报告文件名")
+        names.add(run.id.casefold())
+    # Never mix a new report with an old drift.json or overwrite its baseline.
+    if out_dir.exists() and (not out_dir.is_dir() or any(
+        item.stem.casefold() in names and item.suffix.lower() in {".json", ".md"}
+        for item in out_dir.iterdir()
+    )):
+        raise FileExistsError("报告目录已含同名文件，请用 --out 指定新的批次目录")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_dir.parent, prefix=".e6-") as scratch:
+        stage = Path(scratch) / "reports"
+        stage.mkdir()
+        reports: list[dict[str, Any]] = []
+        for run in runs:
+            report = run_metrics_report(session, run)
+            reports.append(report)
+            _write_json(stage / f"{run.id}.json", report)
+            (stage / f"{run.id}.md").write_text(render_markdown(report), encoding="utf-8")
+        batch = aggregate_batch(reports)
+        (stage / "batch.md").write_text(render_batch_markdown(batch), encoding="utf-8")
+        if baseline is not None:
+            _write_json(stage / "drift.json", compare_reports(baseline, batch))
+        _write_json(stage / "batch.json", batch)
+        if not out_dir.exists():
+            stage.rename(out_dir)
+        else:
+            # Support pre-created folders. Publish the index last, never
+            # following an existing file or overwriting another export.
+            for path in sorted(stage.iterdir(), key=lambda p: p.name == "batch.json"):
+                with path.open("rb") as source, (out_dir / path.name).open("xb") as target:
+                    shutil.copyfileobj(source, target)
     return batch

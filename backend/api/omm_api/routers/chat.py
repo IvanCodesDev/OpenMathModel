@@ -48,7 +48,9 @@ from ..llm import (
     stream_events,
     test_endpoint,
 )
+from ..metric_queries import metric_command, metric_reply
 from ..models import User
+from ..orm import TaskRunRow
 from ..privacy import privacy_settings_of
 from ..run_control import (
     JUDGE_HISTORY_TURNS,
@@ -57,6 +59,7 @@ from ..run_control import (
     execute_control_plan,
     plan_control_step,
 )
+from ..run_metrics import run_metrics_report
 from ..schemas import (
     ChatIntakeModel,
     ChatRequest,
@@ -458,10 +461,11 @@ def _hub(request: Request) -> ChatTurnHub:
     return request.app.state.chat_turns
 
 
-def _ensure_scope_owned(db: Session, ctx: AuthContext, scope_id: str) -> None:
+def _ensure_scope_owned(db: Session, ctx: AuthContext, scope_id: str) -> TaskRunRow | None:
     """任务归属经项目 owner 校验；首页对话（chat_…）没有服务端实体，按 user_id 隔离。"""
     if scope_id.startswith("run_"):
-        get_owned_run(db, ctx, scope_id)
+        return get_owned_run(db, ctx, scope_id)
+    return None
 
 
 def _turn_or_404(view: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -483,15 +487,19 @@ def start_chat_turn(
     判定与上游调用都在后台线程里，页面此刻关掉也不影响。同一 scope 同时只允许
     一轮在生成（409）。
     """
-    _ensure_scope_owned(db, ctx, body.scope_id)
+    run = _ensure_scope_owned(db, ctx, body.scope_id)
     hub = _hub(request)
     if hub.has_running(ctx.user.id, body.scope_id):
         raise ApiError(409, "CHAT_TURN_IN_PROGRESS", "上一轮回复还在生成中，请等它结束或先暂停")
-    if (body.scope_id.startswith("run_") and not body.opening and not body.client_tools
+    if (run is not None and not body.opening and not body.client_tools
             and not body.images and not body.attachments):
         command = annotation_command(body.text)
         template = template_command(body.text)
-        reply = None if command or template else version_reply(db, body.scope_id, body.text)
+        metric = metric_command(body.text)
+        if metric:
+            reply = metric_reply(run_metrics_report(db, run), metric)
+        else:
+            reply = None if command or template else version_reply(db, body.scope_id, body.text)
         if command is not None or template is not None or reply is not None:
             actor = ctx.user.id
             sessions = request.app.state.db.session_factory
@@ -511,7 +519,7 @@ def start_chat_turn(
                     source = "method_templates"
                 else:
                     answer = reply
-                    source = "stage_versions"
+                    source = "run_metrics" if metric else "stage_versions"
                 yield {"type": "meta", "source": source}
                 yield {"type": "delta", "text": answer}
                 yield {"type": "done", "usage": {}, "elapsed_ms": 0}
