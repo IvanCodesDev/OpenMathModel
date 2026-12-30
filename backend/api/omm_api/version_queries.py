@@ -18,8 +18,8 @@ _STAGES = {
     "VALIDATING": ("检验", "验证", "模型检验"),
     "PAPER_WRITING": ("论文", "论文写作", "论文草稿"),
 }
-_ALIASES = {label: node for node, labels in _STAGES.items() for label in labels}
-_STAGE = "(?P<stage>" + "|".join(_ALIASES) + ")"
+STAGE_ALIASES = {label: node for node, labels in _STAGES.items() for label in labels}
+_STAGE = "(?P<stage>" + "|".join(STAGE_ALIASES) + ")"
 _PREFIX = r"(?:请)?(?:帮我)?"
 _LIST = re.compile(
     _PREFIX + r"(?:查看|列出|看看|查询)?" + _STAGE + r"的?(?:版本历史|历史版本|版本列表|有哪些版本)"
@@ -144,7 +144,7 @@ def version_reply(session: Session, run_id: str, text: str) -> str | None:
     if not match:
         return None
     stage = match["stage"]
-    node = _ALIASES[stage]
+    node = STAGE_ALIASES[stage]
     if listing:
         page = history(session, run_id, node, limit=10)
         if not page.versions:

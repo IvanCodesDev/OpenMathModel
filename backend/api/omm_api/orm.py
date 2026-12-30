@@ -346,6 +346,31 @@ class StageOutputRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class StageAnnotationRow(Base):
+    """A private note pinned to a saved stage version."""
+
+    __tablename__ = "stage_annotations"
+    __table_args__ = (
+        Index("ix_annotation_stage", "stage_output_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    stage_output_id: Mapped[str] = mapped_column(ForeignKey("stage_outputs.id", ondelete="CASCADE"))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(512))
+    text: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer)
+    resolved: Mapped[bool] = mapped_column(Boolean)
+    # Older SQLite workspaces require a non-null replies column. Preserve the
+    # original value without fetching it for new personal-note operations.
+    legacy_replies: Mapped[list[dict[str, Any]]] = mapped_column(
+        "replies", JSON, default=list, deferred=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ReplayVerificationRow(Base):
     __tablename__ = "experiment_replay_verifications"
 

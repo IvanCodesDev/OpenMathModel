@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from ..annotation_queries import annotation_command, annotation_reply
 from ..chat_turns import ChatTurnHub, sse_line, terminal_event_for
 from ..client_actions import ClientActionResult, ClientActionSession
 from ..conversation_agent import prepare_reply
@@ -487,12 +488,24 @@ def start_chat_turn(
         raise ApiError(409, "CHAT_TURN_IN_PROGRESS", "上一轮回复还在生成中，请等它结束或先暂停")
     if (body.scope_id.startswith("run_") and not body.opening and not body.client_tools
             and not body.images and not body.attachments):
-        reply = version_reply(db, body.scope_id, body.text)
-        if reply is not None:
-            # This local lookup has no upstream usage or deferred run-control action.
+        command = annotation_command(body.text)
+        reply = None if command else version_reply(db, body.scope_id, body.text)
+        if command is not None or reply is not None:
+            actor = ctx.user.id
+            sessions = request.app.state.db.session_factory
+
+            # The turn is created in a separate transaction. Start any annotation
+            # write afterwards, and commit it before emitting a success message.
             def local_events() -> Iterator[dict[str, Any]]:
-                yield {"type": "meta", "source": "stage_versions"}
-                yield {"type": "delta", "text": reply}
+                if command is not None:
+                    with sessions.begin() as session:
+                        answer = annotation_reply(session, actor, body.scope_id, command)
+                    source = "stage_annotations"
+                else:
+                    answer = reply
+                    source = "stage_versions"
+                yield {"type": "meta", "source": source}
+                yield {"type": "delta", "text": answer}
                 yield {"type": "done", "usage": {}, "elapsed_ms": 0}
 
             return {"turn": hub.start(

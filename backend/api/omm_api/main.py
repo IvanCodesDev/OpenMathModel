@@ -36,6 +36,7 @@ from .routers import (
     paper_exports,
     projects,
     run_metrics,
+    stage_annotations,
     stage_outputs,
     task_runs,
     usage,
@@ -168,6 +169,7 @@ def create_app(
     app.include_router(device_replays.router, prefix="/api")
     app.include_router(workspace.router, prefix="/api")
     app.include_router(stage_outputs.router, prefix="/api")
+    app.include_router(stage_annotations.router, prefix="/api")
     app.include_router(run_metrics.router, prefix="/api")
     app.include_router(delivery.router, prefix="/api")
     app.include_router(events.router, prefix="/api")

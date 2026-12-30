@@ -185,6 +185,41 @@ export interface StageVersionComparison {
   next_offset: number | null;
 }
 
+export interface StageAnnotationInput {
+  version: number;
+  path?: string;
+  text: string;
+}
+
+export interface StageAnnotation {
+  id: string;
+  node: string;
+  version: number;
+  run_id: string;
+  path: string;
+  content_hash: string;
+  text: string;
+  revision: number;
+  resolved: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StageAnnotationAction {
+  action: "resolve" | "reopen";
+  revision: number;
+}
+
+export interface StageAnnotationQuery {
+  project_id?: string;
+  run_id?: string;
+  node?: string;
+  version?: number;
+  resolved?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
 interface StageOutputVersion {
   run_id: string;
   node: string;
@@ -279,6 +314,42 @@ export const modelingWorkspaceApi = {
       `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs/${encodeURIComponent(node)}/compare?${params}`,
       { signal },
     );
+  },
+
+  createStageAnnotation(runId: string, node: string, input: StageAnnotationInput,
+    idempotencyKey: string, signal?: AbortSignal) {
+    return request<StageAnnotation>(
+      `/api/v1/task-runs/${encodeURIComponent(runId)}/stage-outputs/${encodeURIComponent(node)}/annotations`,
+      {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  listStageAnnotations(options: StageAnnotationQuery = {}, signal?: AbortSignal) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    return request<{ items: StageAnnotation[]; next_offset: number | null }>(
+      `/api/v1/stage-annotations?${params}`, { signal },
+    );
+  },
+
+  getStageAnnotation(id: string, signal?: AbortSignal) {
+    return request<StageAnnotation>(`/api/v1/stage-annotations/${encodeURIComponent(id)}`, { signal });
+  },
+
+  updateStageAnnotation(id: string, input: StageAnnotationAction, signal?: AbortSignal) {
+    return request<StageAnnotation>(`/api/v1/stage-annotations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal,
+    });
   },
 
   getStageOutputVersion(runId: string, node: string, version: number, signal?: AbortSignal): Promise<StageOutputVersion> {

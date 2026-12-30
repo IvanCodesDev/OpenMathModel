@@ -55,6 +55,7 @@ from .orm import (
     ReplayVerificationRow,
     ProjectRow,
     RunNoteRow,
+    StageAnnotationRow,
     StageOutputRow,
     StepRunRow,
     TaskRunRow,
@@ -183,6 +184,7 @@ def _delete_runs(session: Session, run_ids: list[str], blobs: Optional[LocalCont
     for dependent in (DeviceOutputChunkRow, DeviceExperimentAttemptRow):
         session.execute(delete(dependent).where(dependent.job_id.in_(jobs)))
     stage_ids = select(StageOutputRow.id).where(StageOutputRow.run_id.in_(run_ids))
+    session.execute(delete(StageAnnotationRow).where(StageAnnotationRow.stage_output_id.in_(stage_ids)))
     session.execute(delete(DeviceReplayAttemptRow).where(DeviceReplayAttemptRow.job_id.in_(replay_jobs)))
     session.execute(delete(DeviceReplayJobRow).where(DeviceReplayJobRow.run_id.in_(run_ids)))
     session.execute(delete(ReplayVerificationRow).where(ReplayVerificationRow.stage_output_id.in_(stage_ids)))

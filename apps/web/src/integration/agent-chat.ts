@@ -314,6 +314,12 @@ export async function sendConversationTurn(
 ): Promise<ChatTurnResult> {
   const turnScope = scopeRunId;
   const epoch = conversationEpoch;
+  // Do not forward account identifiers or discussion text pasted from old builds to a model.
+  if (!options.openingAnalysis && /^\s*团队(?:帮助\s*$|[:：])/.test(text)) {
+    const answer = "此版本仅支持个人批注。请在已有任务中输入「批注帮助」。";
+    handlers.onDelta?.(answer, answer);
+    return { text: answer, reasoning: "", meta: {}, turnId: null };
+  }
   const goal = history.length === 0 ? taskGoal() : "";
   // 任务附件（首页上传的项目产物）与随消息附件（对话框托盘）是互补的两条来源：
   // 前者按解析就绪进度逐轮并入，后者由调用方通过 attachmentContext 传入。
