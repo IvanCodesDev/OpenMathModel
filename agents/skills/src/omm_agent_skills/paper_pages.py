@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 import math
 from collections.abc import Mapping
+from typing import Any
+
+from .validation_scope import additional_study
 
 
 def page_policy(inputs: Mapping, notes=()) -> dict:
@@ -106,6 +109,89 @@ def compact_statistic_chapters(
     ]
 
 
+def compact_statistic_outline(
+    outline: dict[str, Any], requirements: str, plan: str, *,
+    feedback: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A discretionary bar chart of the sole results table need not expand a short report."""
+    figures = outline.get("figures_wanted")
+    if figures:
+        if (not isinstance(figures, list) or len(figures) != 1
+                or not isinstance(figures[0], Mapping)
+                or figures[0].get("source") not in ("results.csv", "./results.csv")):
+            return outline
+        visual = str(figures[0].get("title") or "") + str(figures[0].get("spec") or "")
+        if not re.search(r"柱状图|条形图|\bbar (?:plot|chart)\b", visual, re.I):
+            return outline
+        if re.search(
+            r"图|可视化|绘制|画出|配色|visuali[sz]|chart|plot|figure|diagram|\.png|\.svg",
+            requirements + "\n" + plan, re.I,
+        ):
+            return outline
+    planned = compact_statistic_chapters(outline["chapters"], requirements, feedback=feedback)
+    if planned is outline["chapters"]:
+        return outline
+    result = {**outline, "chapters": planned}
+    if figures:
+        result.pop("figures_wanted")
+    return result
+
+
+def default_calculation_layout(requirements: str) -> bool:
+    """Do not substitute the standard short structure for a user-defined one."""
+    return not additional_study(requirements) and not re.search(
+        r"章|目录|附录|大纲|模板|格式|篇幅分配|结构要求|参考文献|引文|分节|小节|"
+        r"图|绘制|可视化|多表|表格|不要表|不用表|字数|chart|plot|figure|diagram|"
+        r"[一二三四五六七八九十百千万\d]\s*(?:个?字|词|words?|characters?)",
+        requirements, re.I,
+    )
+
+
+def compact_calculation_outline(outline: dict[str, Any], requirements: str) -> dict[str, Any]:
+    """Reserve a single summary table for a short, fully specified calculation."""
+    if not default_calculation_layout(requirements):
+        return outline
+    if any(row.get("evidence_gaps") or re.search(
+        r"文献|附录|致谢|声明", row.get("heading", "")
+    ) for row in outline["chapters"]):
+        return outline
+    if outline.get("evidence_gaps"):
+        return outline
+    # A single editor-proposed plot of the delivered table can move with the
+    # results chapter. Preserve custom layouts and never silently drop a plot.
+    figures = outline.get("figures_wanted")
+    if figures:
+        if (not isinstance(figures, list) or len(figures) != 1
+                or not isinstance(figures[0], Mapping)
+                or figures[0].get("source") not in ("results.csv", "./results.csv")
+                or not figures[0].get("file") or not figures[0].get("title")):
+            return outline
+        heading = str(figures[0].get("chapter") or "")
+        headings = [row.get("heading") for row in outline["chapters"]]
+        if headings.count(heading) != 1 or "结果" not in heading:
+            return outline
+    result = {**outline, "chapters": [
+        {"heading": "1 问题与数据", "target_pages": 0.22,
+         "source_keys": ["problem_analysis", "data_preparation"],
+         "brief": "用两段说明所求量、单位、输入字段和样本范围。只写实际执行的数据处理。"},
+        {"heading": "2 计算方法与假设", "target_pages": 0.36, "registered_method": True,
+         "source_keys": ["problem_analysis", "chosen_plan", "model_assumptions", "model_symbols"],
+         "brief": "说明题面约束和实际算法，给出必要的公式，首次使用时行内定义符号。"
+                  "不讨论未采用的备选方案或结果。"},
+        {"heading": "3 结果、复核与局限", "target_pages": 0.42,
+         "compact_calculation": True, "compact_results": True,
+         "source_keys": ["problem_analysis", "experiment_summary", "validation_summary"],
+         "brief": "只在表 1 给出所求汇总指标、单位和指定精度，正文引用并解释差异。"
+                  "逐行明细见交付表，不虚构示例。说明实际复核范围、失败项和未证实假设，"
+                  "将结论限定在本次数据与题面假设下。"},
+    ]}
+    if figures:
+        chapter = result["chapters"][-1]
+        result["figures_wanted"] = [{**figures[0], "chapter": chapter["heading"]}]
+        chapter["brief"] += "若图件清单已有结果图，仅在本章引用并简述，不逐点复述。"
+    return result
+
+
 def single_results_chapter(chapters, requirements):
     """Return a one-based destination only for an unambiguous one-table brief."""
     compact = [i for i, row in enumerate(chapters, 1) if row.get("compact_results")]
@@ -148,10 +234,21 @@ def measure_pages(paginate, draft, figures, artifacts, policy):
     return evaluate_pages(report, policy), pdf
 
 
+def new_layout_issue(original: Mapping[str, Any], candidate: Mapping[str, Any]) -> str:
+    """A closer page count must not hide a newly clipped table or broken formula."""
+    previous = (original.get("layout") or {}).get("issues", [])
+    current = (candidate.get("layout") or {}).get("issues", [])
+    return next((str(note) for note in current if note not in previous), "")
+
+
 def page_finding(report: Mapping) -> list[dict]:
     status = report.get("status")
+    layout = [
+        {"scope": "论文排版", "kind": "page_review_incomplete", "numbers": [], "detail": note}
+        for note in (report.get("layout") or {}).get("issues", [])
+    ]
     if status == "within_range":
-        return []
+        return layout
     policy = report["policy"]
     if status in ("below_minimum", "above_reference"):
         detail = (f"PDF 共 {report['total_pages']} 页，正文 {report['body_pages']} 页，附录 {report['appendix_pages']} 页；"
@@ -163,7 +260,7 @@ def page_finding(report: Mapping) -> list[dict]:
     else:
         detail = str(report.get("detail") or "PDF 页数核验未完成")
         kind = "page_review_incomplete"
-    return [{"scope": "论文篇幅", "kind": kind, "numbers": [], "detail": detail}]
+    return [{"scope": "论文篇幅", "kind": kind, "numbers": [], "detail": detail}, *layout]
 
 
 def plan_page_budgets(chapters: list[dict], policy: Mapping) -> list[dict]:

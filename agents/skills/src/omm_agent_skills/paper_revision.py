@@ -7,7 +7,7 @@ from copy import deepcopy
 PREFIX = "/paper-review-existing "
 
 
-def draft_fingerprint(previous):
+def draft_fingerprint(previous: object) -> str:
     return hashlib.sha256(
         json.dumps(previous, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
     ).hexdigest()

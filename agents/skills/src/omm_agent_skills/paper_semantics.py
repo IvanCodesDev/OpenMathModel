@@ -73,7 +73,8 @@ def semantic_sources(
         summary = materials.get("experiment_summary")
     entries = (
         ("problem_analysis", "题目分析", materials.get("problem_analysis")),
-        ("data_preparation", "数据准备", materials.get("data_preparation")),
+        ("data_preparation", "数据准备",
+         materials.get("data_preparation_evidence", materials.get("data_preparation"))),
         ("chosen_plan", "方案", materials.get("chosen_plan")),
         ("model_assumptions", "模型假设", materials.get("model_assumptions")),
         ("experiment_summary", "实验过程摘要", summary),
@@ -140,6 +141,26 @@ class SemanticReview:
 def correction_key(item):
     return (item["scope_id"], _compact(item["claim_quote"]), item["source_id"],
             _compact(item["source_quote"]))
+
+
+def merge_review_claims(claims: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep each cited record once. Conflicting fixes must not win by arrival order."""
+    unique: dict[tuple[str, str, str, str], dict[str, str]] = {}
+    proposals: dict[tuple[str, str], set[str]] = {}
+    for row in claims:
+        anchor = (row["scope_id"], row["claim_quote"])
+        # Whitespace inside an observation can distinguish two different cells.
+        key = (*anchor, row["source_id"], row["source_quote"].strip())
+        replacement = (row.get("replacement") or "").strip()
+        if replacement:
+            proposals.setdefault(anchor, set()).add(replacement)
+        if key not in unique or (replacement and not unique[key].get("replacement")):
+            unique[key] = dict(row)
+    for row in unique.values():
+        if len(proposals.get((row["scope_id"], row["claim_quote"]), ())) > 1:
+            row.pop("replacement", None)
+            row["suggestion"] = "同一原句有不同的修改建议，需按所引记录核对后再改。"
+    return list(unique.values())
 
 
 def _edit_locations(previous, edits):
@@ -612,10 +633,16 @@ def grounding_problems(
     corrections: Sequence[Mapping[str, str]] = (),
     *,
     retained_corrections: dict | None = None,
+    method_claims: Sequence[Mapping[str, str]] = (),
 ) -> list[str]:
     """在 JSON Schema 通过后调用：意见必须引用真实原句与材料，且声明覆盖全部章节。"""
     papers = {scope["id"]: scope["text"] for scope in scopes}
     evidence = {source["id"]: source["text"] for source in sources}
+    procedures = {
+        (entry["scope_id"], _compact(entry["claim_quote"]).rstrip("。；"))
+        for entry in method_claims
+        if entry["source"] == "EXPERIMENTING.calculation_rule" and entry["source"] in evidence
+    }
     reference_numbers = {
         source["id"]: source["citation_number"] for source in sources if source.get("citation_number")
     }
@@ -646,6 +673,13 @@ def grounding_problems(
         if source_id not in evidence or len(quote) < 4 or not matches:
             errors.append(
                 f"findings[{index}].source_quote 必须逐字摘录 source_id 对应材料（至少四个非空白字符）"
+            )
+        elif ((scope_id, claim.rstrip("。；")) in procedures
+              and any(marker in source_id for marker in ("#row=", "#count=", "#sum="))):
+            errors.append(
+                f"findings[{index}] 引用的是计算方法。结果表的数值或计数不能证明算法不同。"
+                "请对照 EXPERIMENTING.calculation_rule 和所指脚本重新核实，"
+                "有冲突则引用对应规则或代码，另有结果分歧请引用对应的结果原句。"
             )
         if not finding["explanation"].strip() or not finding["suggestion"].strip():
             errors.append(f"findings[{index}] 必须说明事实冲突及修改建议")
@@ -694,7 +728,8 @@ def semantic_findings(
     findings = []
     seen = set()
     for item in review["findings"]:
-        key = (item["scope_id"], _compact(item["claim_quote"]), item["source_id"])
+        key = (item["scope_id"], _compact(item["claim_quote"]), item["source_id"],
+               item["source_quote"].strip())
         if key in seen:
             continue
         seen.add(key)

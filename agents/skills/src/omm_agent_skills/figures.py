@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from .paper_audit import figure_link_name, image_urls
+from .stage_inputs import planned_figure_name
 
 __all__ = [
     "FIGURE_KIND",
@@ -26,6 +27,7 @@ __all__ = [
     "figure_manifest",
     "mark_inserted",
     "parse_figure_notes",
+    "planned_figure_name",
     "render_figure_material",
     "renderable_data_files",
     "stage_figure_names",
@@ -52,6 +54,12 @@ _DATA_EXCLUDED_PREFIXES = ("steps/", "artifacts/", "figures/")
 _NOTE_LINE = re.compile(
     r"^\s*(?:[-*•]\s*)?`?(?P<name>[^`\s—–:：]+?\.[A-Za-z0-9]{1,5})`?\s*(?:[—–\-:：]+|\s)\s*(?P<note>.+?)\s*$"
 )
+# Preserve caption clauses and citations such as “；results.csv 中…”.
+# Split only before a new image name with an explicit caption separator.
+_NEXT_NOTE = re.compile(
+    r"[;；](?=[ \t]*(?:[-*•][ \t]*)?`?[^`\s;；—–:：]{1,255}\.(?:svg|png|jpe?g|gif)"
+    r"`?[ \t]*[—–\-:：]+[ \t]*\S)", re.I,
+)
 #: 说明的长度上限：一句结论 + 样本量 / 种子数 + 不确定性定义 + 数据来源（出图规范要求的图注
 #: 四要素）放得下，一段实验报告放不下。
 _NOTE_MAX_CHARS = 400
@@ -68,7 +76,7 @@ def parse_figure_notes(text: Any) -> dict[str, str]:
     分隔图注要素的写手偶尔会打成 ``|``，这里统一归一为全角。
     """
     notes: dict[str, str] = {}
-    for line in str(text or "").splitlines():
+    for line in _NEXT_NOTE.sub("\n", str(text or "")).splitlines():
         match = _NOTE_LINE.match(line)
         if not match:
             continue
