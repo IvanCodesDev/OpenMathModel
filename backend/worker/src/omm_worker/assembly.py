@@ -78,14 +78,16 @@ class GoalProblemAnalysisNode(ProblemAnalysisNode):
 
     控制面发布的任务输入形状是 ``{"goal": ..., "params": ...}``（见
     engine_glue.create_run_events 播种的 RUN_CREATED），而分析提示词的变量名
-    是 problem_statement；显式给出的 problem_statement 优先。
+    是 problem_statement。两项同时提供时保留各自的要求，与 API 入口一致。
     """
 
     def build_variables(self, ctx: NodeContext) -> dict[str, Any]:
         statement = ctx.inputs.get("problem_statement") or ctx.inputs.get("goal") or ""
         summary = str(ctx.inputs.get("attachments_summary") or "").strip()
         return {
-            "problem_statement": str(statement),
+            "problem_statement": ProblemAnalysisNode.statement_for_prompt(
+                str(statement), goal=ctx.inputs.get("goal"),
+            ),
             "attachments_summary": summary or "无",
         }
 

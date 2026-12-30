@@ -29,16 +29,53 @@ import sys
 from collections import Counter
 from copy import copy
 from .model_selection import selection_problem
+from .calculation_judgement import (
+    OBSERVATION_CLAIM_ERROR, OBSERVATION_KEYS_ERROR, OBSERVATION_PROMPT,
+    SCOPE_PROMPT, SCOPE_QUOTE_ERROR,
+    resolve_scope_quotes,
+    scope_passages, scope_repair_hint,
+)
+from .calculation_planning import (
+    calculation_views,
+    daily_input_risk,
+    fixed_vote_comparison,
+    inferred_input_claims,
+    input_quality_scope,
+    ranking_identifier_note,
+    ranking_input_risk,
+    split_quality_premise,
+)
+from .calculation_protocol import (
+    align_vote_tie,
+    declared_vote_roles,
+    planning_scope,
+)
+from .csv_selection import (
+    declared_outcome_assumptions, first_record_key,
+)
 from .rate_checks import (
-    inconsistent_sample_size, population_evidence, rate_comparison_problem, rate_decimal_places, rate_format_problem,
+    aggregate_scopes, inconsistent_sample_size, population_evidence, rate_comparison_problem, rate_decimal_places, rate_format_problem,
 )
 from .experiment_study import (
     robustness_summary, study_brief, study_excerpt, study_plan, study_source, verify_study,
 )
 from .prediction_tables import composite_merge_keys, coverage_summary_note, monthly_coverage_note, prediction_key_problem
-from .paper_pages import single_results_chapter, compact_statistic_chapters, page_policy, policy_text, measure_pages, page_finding, plan_page_budgets
-from .paper_revision import existing_draft
-from .criteria import CriterionLedger, check_criteria, copied_observations, independent_check_problem, python_criteria
+from .paper_pages import (
+    compact_statistic_chapters,
+    measure_pages,
+    page_finding,
+    page_policy,
+    plan_page_budgets,
+    policy_text,
+    single_results_chapter,
+)
+from .paper_revision import (
+    existing_draft,
+)
+from .criteria import (
+    CriterionLedger, check_criteria, copied_observations, independent_check_problem,
+    python_criteria,
+)
 from .criterion_sources import historical_criterion_material
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -58,7 +95,9 @@ from omm_agent_core.modeling_lanes import LANE_TABLE_SUFFIXES
 from omm_agent_core.models import ToolResult
 from omm_agent_core.review_patch import DELETION_THRESHOLD, PIN, ROLES
 from omm_agent_core.nodes import knowledge_retrieval_enabled
-from omm_agent_core.validation import validation_decision
+from omm_agent_core.validation import (
+    validation_decision,
+)
 from omm_agent_harness import (
     LoopBudget,
     LoopTask,
@@ -101,7 +140,12 @@ from .frozen_numbers import (
     unsourced_numbers,
 )
 from .plan_tournament import PROMPT_ID as TOURNAMENT_PROMPT_ID, compare_plans
-from .paper_assumptions import assumption_evidence, review_assumptions
+from .paper_assumptions import (
+    assumption_evidence, review_assumptions,
+)
+from .validation_scope import (
+    additional_study, formalization_problems, output_requirements, planning_requirements, shared_computation, shared_pipeline,
+)
 from .paper_audit import (
     FINDING_PHANTOM_FIGURE,
     FINDING_PHANTOM_TABLE,
@@ -113,6 +157,7 @@ from .paper_audit import (
     defined_table_numbers,
     table_placement_problem,
     descriptive_summary,
+    restore_math_commands,
     figure_link_name,
     image_urls,
     is_reference_heading,
@@ -122,11 +167,15 @@ from .paper_audit import (
 from .prompt_registry import PromptRegistry, PromptTemplate
 from .paper_evidence import delivery_repair_target, paper_evidence_note, source_repair_note, source_repair_plan, paper_repair_plan, section_requests, retain_requests, request_findings, paper_requests
 from .paper_table_review import PaperTableReview
-from .paper_chapter_review import CHAPTER_REVIEW_PROMPT, PREMISE_REVIEW_ERROR, ChapterTableReview, chapter_catalog, uncovered_group_claims, validation_only_claims
+from .paper_chapter_review import (
+    CHAPTER_REVIEW_PROMPT, PREMISE_REVIEW_ERROR,
+    ChapterTableReview, chapter_catalog, uncovered_group_claims, validation_only_claims,
+)
 from .paper_audit_report import paper_audit_report
 from .paper_semantics import (
     FINDING_INCOMPLETE, FINDING_SEMANTIC, SEMANTIC_REVIEW_PROMPT, correction_checks, grounding_problems, incomplete_finding,
-    SemanticReview, paper_scopes, propose_semantic_edits, semantic_findings, semantic_rewrite_detail, semantic_sources,
+    SemanticReview, paper_scopes, propose_semantic_edits,
+    semantic_findings, semantic_rewrite_detail, semantic_sources,
     attach_disputed_records, correction_key, edit_verification_problems,
     REVIEW_LOG_ERROR, review_log_only, surviving_edits,
 )
@@ -148,7 +197,12 @@ from .references import (
     selected_method_cards,
     verified_reference_ids,
 )
-from .review_panel import merge_verdicts, panel_enabled, select_specialist, ungrounded_veto
+from .review_panel import (
+    merge_verdicts,
+    panel_enabled,
+    select_specialist,
+    ungrounded_veto,
+)
 from .review import (
     blocking_findings,
     CLEANING_REVIEW_FOCUS,
@@ -174,6 +228,11 @@ from .review import (
     verdict_summary_text,
 )
 from .schema import validate
+from .stage_inputs import (
+    ADOPT_OPTION_PREFIX,
+    adopted_table,
+    selected_plan,
+)
 from .static_checks import (
     CLEANING_STATIC_PROFILE,
     EXPERIMENT_STATIC_PROFILE,
@@ -260,8 +319,8 @@ def extract_json(raw: str) -> Any:
     raise json.JSONDecodeError("no JSON object found", raw, 0)
 
 
-def _paper_section_json(raw: str) -> Any:
-    r"""Preserve TeX punctuation such as \_ in a chapter emitted with one JSON slash."""
+def _tex_json(raw: str) -> Any:
+    r"""Preserve TeX punctuation such as \_ in math-bearing template outputs."""
     try:
         return extract_json(raw)
     except json.JSONDecodeError as exc:
@@ -277,6 +336,15 @@ def _paper_section_json(raw: str) -> Any:
         if repaired == exc.doc:
             raise
         return json.loads(repaired)
+
+
+def _paper_section_json(raw: str) -> Any:
+    result = _tex_json(raw)
+    if isinstance(result, dict):
+        for field in ("content", "digest"):
+            if isinstance(result.get(field), str):
+                result[field] = restore_math_commands(result[field])
+    return result
 
 
 #: Extracts the error block the loop engine writes into its repair message
@@ -298,6 +366,8 @@ def _port_chat(llm: Any, template: PromptTemplate, variables: dict[str, Any]):
 
     def chat(messages: Sequence[Message]) -> Reply:
         payload = dict(variables)
+        if template.id == SCOPE_PROMPT:
+            payload["goal"] = json.dumps(scope_passages(variables["goal"]), ensure_ascii=False)
         last = messages[-1]
         if last.role == "user":
             match = _REPAIR_ERROR_BLOCK.search(last.content)
@@ -310,6 +380,32 @@ def _port_chat(llm: Any, template: PromptTemplate, variables: dict[str, Any]):
                     for message in reversed(messages):
                         if message.role == "assistant":
                             payload["__previous_output"] = message.content[:2000]
+                            if (template.id in (OBSERVATION_PROMPT, SCOPE_PROMPT)
+                                    and OBSERVATION_KEYS_ERROR in match.group(1)):
+                                payload["__previous_output"] = (
+                                    "已省略编号错误的答卷。"
+                                    "请按本轮待核清单重新判断，返回完整 JSON。"
+                                )
+                            if (template.id in (OBSERVATION_PROMPT, SCOPE_PROMPT)
+                                    and OBSERVATION_CLAIM_ERROR in match.group(1)):
+                                payload["__previous_output"] = (
+                                    "已省略含无依据断言的答卷。"
+                                    "各项只陈述确有观测的量，未测性质明确写成未知。"
+                                    "分别判断对本题规定的计算和题外用途的影响。返回完整 JSON。"
+                                )
+                            if template.id == SCOPE_PROMPT and any(
+                                code in match.group(1)
+                                for code in (
+                                    "not in enum", "missing required property", SCOPE_QUOTE_ERROR,
+                                )
+                            ):
+                                # A schema error means the same parser already succeeded.
+                                hint = scope_repair_hint(
+                                    match.group(1), extract_json(message.content),
+                                    goal=str(variables.get("goal") or ""),
+                                )
+                                if hint:
+                                    payload["__previous_output"] = hint
                             if template.id == SEMANTIC_REVIEW_PROMPT and REVIEW_LOG_ERROR in match.group(1):
                                 payload["__previous_output"] = "上轮误填了核对日志，请按原始材料重新核查。"
                             if template.id == CHAPTER_REVIEW_PROMPT and PREMISE_REVIEW_ERROR in match.group(1):
@@ -358,6 +454,9 @@ def complete_validated(
                 section["content"] = rest.lstrip("\r\n")
         return section
 
+    def parse_scope(raw: str) -> Any:
+        return resolve_scope_quotes(extract_json(raw), variables["goal"])
+
     task = LoopTask(
         task_id=template.id,
         # The port protocol renders the template itself at transport time;
@@ -365,7 +464,10 @@ def complete_validated(
         # its repair increment to — the adapter never reads it.
         messages=(Message(role="user", content=f"[template:{template.id}]"),),
         validator=validate_reply,
-        parser=parse_section if template.id == PAPER_SECTION_PROMPT else extract_json,
+        parser={
+            PAPER_SECTION_PROMPT: parse_section,
+            FORMALIZE_PROMPT_ID: _tex_json, SCOPE_PROMPT: parse_scope,
+        }.get(template.id, extract_json),
         budget=LoopBudget(max_turns=1, repairs=1),
     )
     port_chat = _port_chat(services.llm, template, variables)
@@ -433,6 +535,195 @@ class LlmSkillNode:
         return complete_validated(services, template, variables)
 
 
+def _summary_export(text: str, cleaned: str, *, already_cleaned: bool) -> bool:
+    """Recognise file roles, allowing the action before or after the object."""
+    action = r"(?:写入|输出|保存|导出)(?:到|至|为)?"
+    result = r"(?:统计|计算|汇总)?结果(?:数据)?(?:表|文件)?"
+    data = r"清洗后(?:的)?数据(?:文件|表)?"
+    # Consume only file-writing instructions. Never fold extra processing or
+    # accept a different path just because it has the same basename.
+    words = re.sub(r"\s+", "", text).removeprefix("将")
+    words = re.sub(r"[，,]格式符合要求$", "", words)
+    if not re.search(action, words):
+        return False
+    if re.fullmatch(
+        rf"{data}[和与及、]{result}分别{action}{re.escape(cleaned)}[和与及、]results\.csv",
+        words,
+    ):
+        return True
+    output = rf"(?:{action})?(?:{result})?(?:{action})?results\.csv(?:文件)?"
+    if already_cleaned and re.fullmatch(output, words):
+        return True
+    return bool(re.fullmatch(
+        rf"(?:{action})?(?:{data})?(?:{action})?{re.escape(cleaned)}(?:文件)?"
+        rf"(?:[和与及、并]|[，,]并?)(?:将)?{output}", words,
+    ))
+
+
+def _shared_summary_steps(goal: str, steps: list[Any]) -> bool:
+    """A cleaning step and one grouped count, optionally followed by their shared export."""
+    if len(steps) not in (2, 3) or not (scopes := _summary_scopes(goal)):
+        return False
+    explicit = first_record_key(goal)
+    key = explicit
+    source = re.search(r"仅用\s*([\w.-]+\.csv)\b", goal, re.I)
+    requests = re.findall(r"分别(?:统计|计算|汇总)[^。；\n]+?的([\w、 ]+率)(?=[。，；,\n]|$)", goal)
+    # Grouping the workflow does not choose which duplicate wins. Without
+    # an explicit first-row rule, require a literal copy of the deduplication
+    # step and both file names. Never issue a first-record receipt for it.
+    if not key and source and goal.count("去重") == 1:
+        dedup = re.search(r"(?:^|[，。；,])\s*按\s*([A-Za-z_]\w*)\s*去重(?=[，。；,])", goal)
+        if dedup:
+            key = dedup[1]
+    if not key or not source or len(requests) != 1:
+        return False
+    ids: list[str] = []
+    texts: list[str] = []
+    for step in steps:
+        if not isinstance(step, dict) or set(step) != {"id", "text", "depends_on"}:
+            return False
+        ident, deps = step["id"], step["depends_on"]
+        if (not isinstance(ident, str) or not ident.strip() or ident in ids
+                or not isinstance(step["text"], str) or not isinstance(deps, list)
+                or any(dep not in ids for dep in deps) or len(deps) != len(set(deps))):
+            return False
+        ids.append(ident)
+        texts.append(step["text"].strip().rstrip("。"))
+    file, field = re.escape(source[1]), re.escape(key)
+    first = rf"保留(?:首次|首条|第一次)(?:出现的(?:\s*{field}\s*)?)?记录"
+    named_source = rf"(?:对|将)?\s*{file}\s*(?:文件|数据)?(?:进行)?"
+    clean_action = r"清洗(?:原始|样本|原始样本)?数据"
+    by_key = (
+        rf"按\s*{field}\s*去重(?:并清洗(?:(?:原始)?数据)?"
+        rf"|[，,并]\s*{first}(?:[，,并]{clean_action})?)?"
+    )
+    cleaned = rf"(?:清洗后(?:的)?数据(?:文件|表)?(?:\s*cleaned/{file})?|cleaned/{file})"
+    named_cleaning = re.fullmatch(
+        rf"按\s*{field}\s*去重[，,并]\s*清洗\s*{file}\s*(?:文件)?"
+        rf"(?:并(?:输出|导出|保存)\s*cleaned/{file})?",
+        texts[0],
+    )
+    # Without an explicit first-record rule the shared export must still
+    # account for both files. Never infer a duplicate-selection policy.
+    if named_cleaning and len(steps) == 2 and all("cleaned/" not in t for t in texts):
+        return False
+    # A column-preservation clause adds no operation when the user already
+    # requires it for this exact cleaned file. Keep other schema changes separate.
+    same_columns = explicit and re.fullmatch(
+        rf"{named_source}去重(?:处理)?[并，,]\s*清洗保留原列", texts[0],
+    ) and re.search(
+        rf"(?:^|[，,。；])\s*清洗保留原列输出\s*cleaned/{file}(?=[，,。；]|$)", goal,
+    )
+    if not named_cleaning and not same_columns and (not explicit or not re.fullmatch(
+        rf"(?:{named_source}去重(?:处理)?(?:[，,]\s*{first}|并保留清洗后(?:的)?数据)|"
+        rf"(?:{named_source}|{clean_action}[，,]\s*)?{by_key})"
+        rf"(?:(?:[，,并]|(?<=清洗))\s*(?:清洗后|{clean_action})?(?:输出|导出|保存|写入)"
+        rf"(?:到|至|为)?\s*{cleaned})?", texts[0],
+    )):
+        return False
+    path = "cleaned/" + source[1]
+    # The planner may attach the export to the calculation instead of
+    # making it a separate step. Check the same file contract in either case.
+    calculation, *exports = re.split(r"[，,；;]\s*|并(?=输出|写入|导出|保存)", texts[1], maxsplit=1)
+    if exports and (len(steps) != 2 or not _summary_export(
+        exports[0], path, already_cleaned=path in texts[0],
+    )):
+        return False
+    metric = re.fullmatch(
+        r"(?:分别)?(?:统计|计算|汇总)([\w、 （）()=]+)的([\w、 ]+率)", calculation,
+    )
+    if not metric:
+        return False
+
+    def labels(s: str) -> list[str]:
+        return re.split("[、和及与]", s.replace(" ", ""))
+
+    # Keep every explicit field/value selector. A correct label with the wrong
+    # filter is not equivalent to the requested breakdown.
+    if "(" in metric[1] or "（" in metric[1]:
+        if aggregate_scopes("分别统计" + metric[1] + "的" + requests[0]) != scopes:
+            return False
+    elif labels(metric[1]) != [s.split("（")[0].split("(")[0] for s in scopes]:
+        return False
+    if labels(metric[2]) != labels(requests[0]):
+        return False
+    if len(steps) == 2:
+        return bool(steps[1]["depends_on"] == [ids[0]] or _stdlib_csv_summary(goal, scopes))
+    return _summary_export(texts[2], path, already_cleaned=path in texts[0])
+
+
+def _grouped_csv_recipe(goal: str, questions: list[Any]) -> list[dict[str, Any]] | None:
+    """Recognize one explicitly enumerated breakdown with a shared input and export.
+
+    A planner may list each group, cleaning and export as independent questions.
+    Require a one-to-one match to the user's groups and identical metric wording.
+    """
+    if re.search(
+        r"(?:独立|分别|各自|单独)(?:建模|输出|导出|实验|保存)|分开|并行"
+        r"|\.(?:xlsx?|tsv|jsonl?|parquet|zip|dta|sav|ods|txt)\b", goal, re.I
+    ):
+        return None
+    files = re.findall(r"[\w./-]+\.csv\b", goal, re.I)
+    if len(set(files)) != 3:
+        return None
+    if _shared_summary_steps(goal, questions):
+        return [{"id": questions[0]["id"], "text": goal, "depends_on": []}]
+    # Ignore simple field=value annotations only for comparing group labels.
+    # The original task, including those filters, remains the source of truth.
+    plain = re.sub(r"[（(]\s*\w+\s*(?:为|=)\s*\w+\s*[）)]", "", goal)
+    requests = re.findall(
+        r"分别(?:统计|计算|汇总)([\w、]+)的([\w、]+)(?=[。；，,\n]|$)", plain
+    )
+    if len(requests) != 1:
+        return None
+    groups, metrics = requests[0]
+    labels = re.split(r"[、和及与]", groups)
+    if (len(labels) < 2 or len(labels) != len(set(labels)) or not all(labels)
+            or not re.search(r"[、和及与]", metrics)):
+        return None
+    seen: set[str] = set()
+    scopes: list[str] = []
+    cleaning = export = ""
+    for item in questions:
+        if (not isinstance(item, dict) or set(item) != {"id", "text", "depends_on"}
+                or item["depends_on"] != [] or not isinstance(item["id"], str)
+                or not item["id"].strip() or item["id"] in seen
+                or not isinstance(item["text"], str)):
+            return None
+        seen.add(item["id"])
+        text = item["text"].strip().rstrip("。")
+        if match := re.fullmatch(r"(?:统计|计算|汇总)(\w+)的" + re.escape(metrics), text):
+            scopes.append(match[1])
+        elif match := re.fullmatch(r"按(\w+)(?:统计|计算|汇总)(\w*)的" + re.escape(metrics), text):
+            scopes.append(match[2] + match[1])
+        elif not cleaning and (match := re.fullmatch(
+            r"清洗\s*([\w.-]+\.csv)\s*并(?:输出|保存|导出)\s*cleaned/\1", text
+        )):
+            cleaning = match[1]
+        elif not export and (match := re.fullmatch(
+            r"(?:将)?(?:统计|计算)?结果(?:输出|保存|导出)(?:为|到|至)?\s*([\w.-]+\.csv)", text
+        )):
+            export = match[1]
+        else:
+            return None
+    if cleaning or export:
+        if not cleaning or not export or set(files) != {cleaning, "cleaned/" + cleaning, export}:
+            return None
+    elif not _summary_scopes(goal):
+        return None
+    if len(scopes) != len(labels) or not scopes[1].endswith(labels[1]):
+        return None
+    prefix = scopes[1].removesuffix(labels[1])
+    subject = re.sub(r"^(?:各|每[个支家座条]?)", "", prefix)
+    if not labels[0].startswith(subject):
+        return None
+    labels[0] = labels[0].removeprefix(subject)
+    if not labels[0] or scopes != [prefix + label for label in labels]:
+        return None
+    # Use the requested scope and order, not a generated "each team" or other extra qualifier.
+    return [{"id": questions[0]["id"], "text": goal, "depends_on": []}]
+
+
 def _single_statistic_steps(goal: str, questions: Any) -> list[dict[str, Any]] | None:
     """A single statistic with shared I/O needs one experiment and one validation.
 
@@ -442,6 +733,8 @@ def _single_statistic_steps(goal: str, questions: Any) -> list[dict[str, Any]] |
         return None
     if re.search(r"第[一二三四五六七八九十0-9]+问|问题[一二三四五六七八九十0-9]|分别作答", goal):
         return None
+    if combined := _grouped_csv_recipe(goal, questions):
+        return combined
     seen: set[str] = set()
     steps: list[str] = []
     has_statistic = False
@@ -498,14 +791,53 @@ def _single_statistic_steps(goal: str, questions: Any) -> list[dict[str, Any]] |
 
 
 def _descriptive_only(goal: str) -> bool:
-    return bool(re.search(r"(?<![不非])(?:只|仅)(?:做|进行|要求)描述统计", goal))
+    return bool(re.search(r"(?<![不非])(?:只|仅)(?:做|进行|要求)描述统计", goal)
+                and not additional_study(goal))
+
+
+def _summary_scopes(goal: str) -> tuple[str, ...]:
+    source = re.search(r"(?<![不非])仅用\s*([\w.-]+\.csv)\b", goal, re.I)
+    if not _descriptive_only(goal) or not source:
+        return ()
+    files = set(re.findall(r"[\w./-]+\.csv\b", goal, re.I))
+    if len(files) != 3 or files != {source[1], "cleaned/" + source[1], "results.csv"}:
+        return ()
+    return aggregate_scopes(goal)
+
+
+def _stdlib_csv_summary(goal: str, scopes: tuple[str, ...]) -> bool:
+    """Use the same narrow CSV-only request for preparation and experimentation."""
+    return bool(
+        scopes and not re.search(
+            r"图|可视化|绘制|第三方|pandas|numpy|scipy|polars|另用|还用|"
+            r"plot|chart|figure|\.png|\.svg|\.jpg", goal, re.I,
+        )
+        and re.search(
+            r"(?:^|[。；，,\n])\s*(?:只|仅)?使?用\s*Python\s*标准库\s*csv\s*(?:[。；，,\n]|$)",
+            goal, re.I,
+        )
+    )
+
+
+def _scope_note(scopes: tuple[str, ...]) -> str:
+    if not scopes:
+        return ""
+    return (
+        f"\n整张表只有一个统计对象。按用户列举的 {len(scopes)} 个范围汇总：" + "、".join(scopes)
+        + "。第一项用全部有效记录，其余项只按括号内条件筛选。"
+        f"results.csv 首列为范围，每个范围一行，共 {len(scopes)} 行，其他列为各项计数和比例。"
+        "去重键仅用于去重，不额外按实体编号分组，不用记录编号或其他对象的编号构造分组。"
+    )
 
 
 def _independent_descriptive_check(goal: str) -> bool:
     if not _descriptive_only(goal):
         return False
     return any(
-        re.search(r"(?:从|用|根据|基于)原始?(?:数据|表)(?:重新)?独立(?:复核|复算|核对|验算)", clause)
+        re.search(
+            r"(?:从|用|根据|基于)(?:上传的?)?原始?(?:数据|表)(?:重新)?独立(?:复核|复算|核对|验算)",
+            clause,
+        )
         and not re.search(r"无需|不用|不必|不要|不需要|禁止|不得", clause)
         for clause in re.split(r"[。！？；，,\n]", goal)
     )
@@ -542,6 +874,19 @@ def _checks_only_from_cleaned_table(source: str) -> bool:
     return cleaned and checks
 
 
+def _verification_problem(
+    source: str, goal: str, originals: Sequence[str], observed_counts: Sequence[int]
+) -> str:
+    if issue := independent_check_problem(source, goal=goal, observed_counts=observed_counts):
+        return "独立复核脚本未执行：" + issue
+    if originals and _checks_only_from_cleaned_table(source):
+        return (
+            "独立复核脚本只打开了清洗表及结果，未读取原表。请直接从原始文件重新计算再比较："
+            + "、".join(originals)
+        )
+    return ""
+
+
 class ProblemAnalysisNode(LlmSkillNode):
     prompt_id = "problem_analysis.default"
     state = TaskState.PROBLEM_ANALYSIS
@@ -571,9 +916,24 @@ class ProblemAnalysisNode(LlmSkillNode):
         # This reserved field is supplied exclusively by the reader, even with a permissive model schema.
         result.outputs.pop("web_research", None)
         if result.status == NodeResult.SUCCEEDED:
-            combined = _single_statistic_steps(_user_goal(ctx), result.outputs.get("subquestions"))
+            goal_text = _user_goal(ctx)
+            assumptions = result.outputs.get("key_assumptions")
+            if isinstance(assumptions, list) and _summary_scopes(goal_text):
+                result.outputs["key_assumptions"] = declared_outcome_assumptions(
+                    goal_text, assumptions
+                )
+            elif isinstance(assumptions, list):
+                if roles := declared_vote_roles(goal_text):
+                    assumptions = align_vote_tie(roles, assumptions)
+                result.outputs["key_assumptions"] = output_requirements(goal_text, assumptions)
+            combined = _single_statistic_steps(goal_text, result.outputs.get("subquestions"))
+            if not combined and not _descriptive_only(goal_text):
+                combined = shared_pipeline(goal_text, result.outputs.get("subquestions"))
             if combined:
                 result.outputs["subquestions"] = combined
+                if _summary_scopes(_user_goal(ctx)) and combined[0]["text"] == _user_goal(ctx):
+                    # Keep invented per-entity qualifiers out of subsequent planning prompts.
+                    result.outputs["objectives"] = [_user_goal(ctx)]
         if report is None:
             return result
         artifacts = result.artifacts
@@ -583,9 +943,62 @@ class ProblemAnalysisNode(LlmSkillNode):
             artifacts = (*artifacts, ref)
         return replace(result, outputs={**result.outputs, "web_research": report}, artifacts=artifacts)
 
+    @staticmethod
+    def statement_for_prompt(statement: str, *, goal: object = "") -> str:
+        if isinstance(statement, str):
+            statement = _task_statement(statement, goal)
+        if isinstance(statement, str) and (scopes := _summary_scopes(statement)):
+            statement += _scope_note(scopes)
+            statement += (
+                "各范围是同一汇总表中的行。subquestions 只填一个对象，depends_on 为空数组，"
+                "text 同时概括清洗、汇总、导出与复核。不得为处理步骤、文件或分组另建子问题。"
+                "题面只说明命中值时，只记录该判定。其他取值保持原样，不猜测完整编码或追加有效值限制。"
+            )
+        elif (isinstance(statement, str) and not _descriptive_only(statement)
+              and shared_computation(statement)):
+            if "保留全部记录" in statement and "results.csv" in statement:
+                tied_arrivals = "先到先服务" in statement and "同刻按" in statement
+                roles = declared_vote_roles(statement)
+                statement += (
+                    "\n【解析提示】若只要求执行指定算法，key_assumptions 每项只写一个必要前提。"
+                    "用原字段名分别写取值范围、唯一性等待查条件。题面约定与待查条件分开。"
+                    "每项只写一句可单独核对的陈述。可解析只说明格式。"
+                    "数据质量疑问和未定义判据的风险只写在 progress_note 内。"
+                    "保留题面要求的所有核验、现实主张和敏感性分析。"
+                )
+                if tied_arrivals:
+                    statement += (
+                        "同刻处理顺序属于模拟规则，不能据此推断到达时刻严格递增。"
+                        "初始状态、编号规则、到达和耗时取值分别说明。"
+                    )
+                if roles:
+                    feature, target = roles
+                    statement += (
+                        f"票数相同时预测的是 {target}=1，不能将输入 {feature} 改为 1。"
+                        "整组划分本身要求训练集和测试集不共用组号，不要求组号逐行唯一。"
+                        "分组计票只需分别计数，不预设统计独立。题面另有要求时须单列并核验。"
+                    )
+                    statement += (
+                        "整组留出属于划分规则。分组是否重叠、训练字段是否有值、测试字段是否有值"
+                        "分开核对。原表核对范围限于已提供的行，原始采集范围另列局限。"
+                    )
+                if "极差标准化" in statement and "排名" in statement:
+                    statement += (
+                        "编号用于识别对象。除非题面明确要求整数编号，否则不预设编号类型。"
+                        "将编号非空且唯一、两项指标可解析、两项极差非零分别列为待查条件。"
+                    )
+            statement += (
+                "\n若各步骤共同计算一张结果表，请用一个 subquestions 对象概括整项任务。"
+                "数据划分、候选方法、指标计算和导出作为实施步骤，不单列实验。"
+                "题面明确分问时仍须分别列出。"
+            )
+        return statement
+
     def build_variables(self, ctx: NodeContext) -> dict[str, Any]:
         return {
-            "problem_statement": ctx.inputs["problem_statement"],
+            "problem_statement": self.statement_for_prompt(
+                ctx.inputs["problem_statement"], goal=ctx.inputs.get("goal"),
+            ),
             "attachments_summary": str(ctx.inputs.get("attachments_summary", "无")),
         }
 
@@ -702,11 +1115,20 @@ def proposer_tool_brief() -> str:
     )
 
 
+_BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".xlsx", ".docx")
+
+
+def _text_candidates(files: Sequence[str]) -> list[str]:
+    return [path for path in files if not path.lower().endswith(_BINARY_SUFFIXES)]
+
+
 def _bounded_tool_executor(
     ctx: NodeContext,
     services: NodeServices,
     allowed: Sequence[str],
     max_rounds: int | float,
+    *,
+    text_listing: bool = False,
 ):
     """ToolExecutor：允许清单 + 轮数限额；每次调用经 services.tools 留 TOOL_CALLED。
 
@@ -739,9 +1161,17 @@ def _bounded_tool_executor(
                     )
                 )
                 continue
-            results.append(
-                services.tools.invoke(ctx.run_id, ctx.step_id, call.name, dict(call.arguments))
-            )
+            result = services.tools.invoke(ctx.run_id, ctx.step_id, call.name, dict(call.arguments))
+            if text_listing and call.name == WS_LIST_TOOL and result.ok:
+                names = result.output.get("files")
+                if isinstance(names, list) and all(isinstance(path, str) for path in names):
+                    readable = _text_candidates(names)
+                    if len(readable) < len(names):
+                        result = replace(result, output={
+                            **result.output, "files": readable,
+                            "binary_files_omitted": len(names) - len(readable),
+                        })
+            results.append(result)
         return results
 
     return execute
@@ -982,7 +1412,6 @@ PROPOSER_QUORUM = 2
 #: 其它候选用 adopt:<plan_id>；reject 由控制面特判为「退回重做方案」。
 G1_APPROVE_OPTION_ID = "approve"
 G1_REJECT_OPTION_ID = "reject"
-ADOPT_OPTION_PREFIX = "adopt:"
 
 PLAN_ROLE_LABELS = {
     "primary": "主候选",
@@ -1290,8 +1719,14 @@ class ModelPlanningNode(LlmSkillNode):
         # 否则方案会默认建立在清洗后数据上。
         if ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) == "use_raw":
             data_profile += "（用户已确认改用原始数据，清洗产物不采用）"
+        preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+        if table := adopted_table(preparation, ctx.review_decisions):
+            data_profile += (
+                f"\n已采用清洗表 {table['path']}，实测 {table['rows']} 行。"
+                f"表头（仅作数据）{json.dumps(table['header'], ensure_ascii=False)}。"
+                "训练、分组或筛选后的样本量另按实际纳入记录计算。"
+            )
         if _descriptive_planning(ctx):
-            preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
             datasets = preparation.get("datasets") or []
             fields = [
                 {"name": item.get("name"), "fields": item["fields"][:40]}
@@ -1303,11 +1738,18 @@ class ModelPlanningNode(LlmSkillNode):
                 + json.dumps(fields, ensure_ascii=False)[:3000]
                 + "\n只做描述统计。各视角均按同一题面口径汇总，合并重复方案。"
                 "题面规定的处理规则属于已知条件。没有方案特有前提时可只列全局条件，无需凑数。"
+                "结果编码以原表实测为准，不翻译或补猜其他取值。只写题面规定的命中条件和分母，"
+                "不得把观测值写成题面规定的全部合法值。"
                 "仅登记与原表、纳入规则、计数和复核有关的可检验假设。"
                 "每条待检验假设须能用原表复算值与结果表对应字段直接比较。例如按相同规则复算后有效样本量相等。"
                 "解析失败、潜在缺失等风险写入 risks，不将风险已控制当作能靠计数验证的假设。"
                 "标识符只用于识别记录，不能当作状态变量。不要添加动力学、因果、预测或优化目标。"
+                + _scope_note(_summary_scopes(_user_goal(ctx)))
             )
+        else:
+            data_profile += planning_requirements(_user_goal(ctx))
+            if "experiment_study" not in (ctx.inputs.get("params") or {}):
+                data_profile += planning_scope(_user_goal(ctx), preparation.get("datasets"))
         params = ctx.inputs.get("params") or {}
         if "experiment_study" in params:
             data_profile += "\n已登记以下 Python 参数实验，请让方案与参数、组件和验证指标相容。\n" + json.dumps(
@@ -1410,7 +1852,44 @@ class ModelPlanningNode(LlmSkillNode):
         except KeyError as exc:
             return NodeResult.failed(f"missing required input: {exc}")
 
-        proposals, failures, llm_calls = self._propose(ctx, services, supervisor, variables)
+        extras = services.extras or {}
+        initial_plan = (
+            ctx.attempt == 1 and not ctx.iteration_feedback and not extras.get("memo_user_notes")
+            and not extras.get("device_experiment_files")
+            and not (ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}).get("lane_id")
+            and "experiment_study" not in (ctx.inputs.get("params") or {})
+        )
+        briefs = {}
+        textual_identifier = False
+        quality_scope = None
+        if initial_plan and self._views == PROPOSER_VIEWS and not _descriptive_planning(ctx):
+            preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+            briefs = calculation_views(
+                _user_goal(ctx), preparation, ctx.review_decisions,
+            )
+            if briefs and services.tools:
+                analysis = ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}
+                quality_scope = input_quality_scope(
+                    _user_goal(ctx), preparation, ctx.review_decisions, analysis,
+                    _workspace_reader(ctx, services, require_complete=True),
+                )
+                if quality_scope:
+                    variables = {
+                        **variables,
+                        "problem_analysis": json.dumps(
+                            quality_scope.for_proposal(analysis), ensure_ascii=False,
+                        ),
+                        "data_profile": variables["data_profile"] + "\n" + quality_scope.note,
+                    }
+            if briefs and services.tools and (note := ranking_identifier_note(
+                _user_goal(ctx), preparation, ctx.review_decisions,
+                _workspace_reader(ctx, services, require_complete=True),
+            )):
+                textual_identifier = True
+                variables = {**variables, "data_profile": variables["data_profile"] + "\n" + note}
+        proposals, failures, llm_calls = self._propose(
+            ctx, services, supervisor, variables, briefs=briefs,
+        )
         if not proposals:
             return NodeResult.failed(
                 "全部视角的方案提议都未成功：" + "；".join(failures),
@@ -1418,6 +1897,12 @@ class ModelPlanningNode(LlmSkillNode):
             )
 
         warnings = list(failures)
+        if briefs:
+            variables = {**variables, "data_profile": variables["data_profile"] + (
+                "\n各视角针对题面指定的同一套计算补充实现与复核细节。"
+                "若计算规则等价，合为一张卡，列明来源视角，保留各步条件和风险。"
+                "不同的核对方式不构成不同模型。确有实质差异时逐项说明。"
+            )}
         reduced: dict[str, Any] | None = None
         if len(proposals) >= PROPOSER_QUORUM:
             reduced, attempts, error = self._reduce(services, variables, proposals, failures)
@@ -1442,12 +1927,89 @@ class ModelPlanningNode(LlmSkillNode):
         warnings.extend(normalize_plan_languages(plans, self._languages))
         reduced = {**reduced, "plans": plans}
 
+        # When both classifiers and their only permitted rules are explicit,
+        # show the same computation to the formalizer and at the approval gate.
+        # Revisions and alternative plans retain their own instructions.
+        comparison = None
+        if initial_plan:
+            comparison = fixed_vote_comparison(
+                _user_goal(ctx), ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                ctx.review_decisions, plans,
+            )
+        if comparison:
+            reduced = comparison.align(reduced)
+            variables = {**variables, "data_profile": variables["data_profile"] + (
+                "\n以下输入条件将单独登记为待核对，保留其他真实前提和题设。"
+                "切勿将风险原句作为前提重复登记。\n" + "\n".join(comparison.requirements)
+            )}
+
         # 归约 → 假设表 + 符号表 → 决策卡（§9.1）。两表是方案页与论文的材料，
         # 不是闸门依据：生成失败只记警告、字段留 null，G1 照常挂出。
-        assumptions, symbols, attempts, error = self._formalize(services, variables, reduced)
+        assumptions, symbols, attempts, error = self._formalize(
+            services, variables, reduced, goal=_user_goal(ctx),
+        )
         llm_calls += attempts
         if error:
             warnings.append(f"模型假设表与符号表未生成（{error}）")
+        if comparison and assumptions is not None:
+            card = reduced["plans"][0]
+            quality = comparison.separate_quality_risk(
+                assumptions, card, _user_goal(ctx), ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {},
+            )
+            if quality:
+                card, assumptions = quality
+                reduced = {**reduced, "plans": [card]}
+                warnings.append("分组标识与分类编码待逐行核对，未指定判据的离群检查保留为方案风险。")
+            assumptions = normalize_assumptions(
+                comparison.assumptions(assumptions, card, _user_goal(ctx), MAX_ASSUMPTIONS),
+                [card["id"]],
+            )
+        elif initial_plan and assumptions:
+            separated = daily_input_risk(
+                _user_goal(ctx), ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                ctx.review_decisions, plans, ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {},
+                assumptions,
+            )
+            if separated:
+                cards, assumptions = separated
+                reduced = {**reduced, "plans": cards}
+                warnings.append("逐日记录完整性待按原表检验。未给离群判据，原假设已列入各方案风险。")
+            elif ranking := ranking_input_risk(
+                _user_goal(ctx), ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                ctx.review_decisions, plans, assumptions,
+            ):
+                cards, assumptions = ranking
+                reduced = {**reduced, "plans": cards}
+                warnings.append("原表两项指标将逐行核对。画像未给离群判据，原表述保留在方案风险中。")
+        if briefs and assumptions:
+            analysis = ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}
+            split = split_quality_premise(
+                _user_goal(ctx), preparation, ctx.review_decisions, reduced["plans"],
+                analysis, assumptions,
+            )
+            if split:
+                cards, assumptions, note = split
+                reduced = {**reduced, "plans": cards}
+                warnings.append(note)
+            assumptions, inferred = inferred_input_claims(
+                _user_goal(ctx), preparation, ctx.review_decisions, analysis, assumptions,
+                textual_identifier=textual_identifier,
+            )
+            warnings.extend(inferred)
+
+        if quality_scope:
+            # The proposal sees only the measured scope. Each candidate
+            # retains the full, unverified concern at the approval gate.
+            reduced = {**reduced, "plans": [
+                {**card, "risks": [*card.get("risks", []), quality_scope.risk]}
+                for card in reduced["plans"]
+            ]}
+            warnings.append(quality_scope.note)
+            if assumptions is not None:
+                assumptions = normalize_assumptions(
+                    quality_scope.with_check(assumptions, MAX_ASSUMPTIONS),
+                    [card["id"] for card in reduced["plans"]],
+                )
 
         # 引用库结算（refs/ 第一步）：方案卡文本里标出处的知识库卡片 + 用户提供的资料，
         # 解析成带出处 URL 的条目；论文阶段按 G1 选中的方案取子集当参考文献。出处多半是
@@ -1574,6 +2136,8 @@ class ModelPlanningNode(LlmSkillNode):
         services: NodeServices,
         supervisor: Any,
         variables: Mapping[str, str],
+        *,
+        briefs: Mapping[str, str],
     ) -> tuple[list[dict[str, Any]], list[str], int]:
         """三路视角并行提议（每路一个子代理），按视角顺序返回成功的提案。"""
         governor = (services.extras or {}).get("budget_governor")
@@ -1593,7 +2157,7 @@ class ModelPlanningNode(LlmSkillNode):
             view: ProposerView,
         ) -> tuple[ProposerView, ResultEnvelope | None, int, str, AgentError | None]:
             trace: dict[str, Any] = {"attempts": 0, "error": "", "agent_error": None}
-            brief = view.brief
+            brief = briefs.get(view.id, view.brief)
             if _descriptive_planning(ctx) and view in PROPOSER_VIEWS:
                 brief = "本题只做描述统计。" + _DESCRIPTIVE_BRIEFS[view.id]
             view_variables = {**variables, "view_name": view.name, "view_brief": brief}
@@ -1726,7 +2290,7 @@ class ModelPlanningNode(LlmSkillNode):
         )
         if outcome.ok:
             return outcome.value, outcome.llm_calls, None
-        format_stalled = outcome.exit_reason == "no_progress" and str(outcome.last_error).startswith("连续多轮输出")
+        format_stalled = outcome.stall_kind == "invalid_answer"
         if (outcome.exit_reason == "schema_violation" or format_stalled) and last_answer:
             # Tool history can distract the model during format repair. Preserve the
             # proposal, but give serialization a fresh, tool-free context.
@@ -1784,6 +2348,8 @@ class ModelPlanningNode(LlmSkillNode):
         services: NodeServices,
         variables: Mapping[str, str],
         reduced: Mapping[str, Any],
+        *,
+        goal: str = "",
     ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]] | None, int, str | None]:
         """一次规范化调用：为归约后的方案卡整理假设表与符号表。
 
@@ -1793,14 +2359,20 @@ class ModelPlanningNode(LlmSkillNode):
         """
         template = self._registry.get(FORMALIZE_PROMPT_ID)
         plans = [dict(plan) for plan in reduced["plans"]]
+        # The model tends to copy failure scenarios verbatim as obligations.
+        # Separate them only in this prompt. Reviewers and the experiment
+        # still receive every risk on the unmodified, approved plan.
+        risks = {plan["id"]: plan.pop("risks") for plan in plans if "risks" in plan}
         parsed, attempts, error = complete_validated(
             services,
             template,
             {
                 "plans": json.dumps(plans, ensure_ascii=False),
+                "risk_context": json.dumps(risks, ensure_ascii=False),
                 "problem_analysis": variables["problem_analysis"],
                 "data_profile": variables["data_profile"],
             },
+            extra_validator=lambda value: formalization_problems(goal, value),
         )
         if parsed is None:
             return None, None, attempts, str(error or "模型输出未通过校验")
@@ -1917,20 +2489,10 @@ def chosen_plan(
     或没有台账（无人值守 / 旧运行）回到 recommended；都没有则取第一案。下游各阶段
     与审批卡呈现的是同一套选择规则。
     """
-    plans = [plan for plan in planning.get("plans") or [] if isinstance(plan, Mapping)]
-    decision = str((review_decisions or {}).get(TaskState.MODEL_PLANNING.value) or "")
-    if decision.startswith(ADOPT_OPTION_PREFIX):
-        wanted = decision[len(ADOPT_OPTION_PREFIX):]
-        for plan in plans:
-            if plan.get("id") == wanted:
-                return dict(plan)
-    recommended = planning.get("recommended_plan_id")
-    for plan in plans:
-        if plan.get("id") == recommended:
-            return dict(plan)
-    if plans:
-        return dict(plans[0])
-    raise KeyError("'MODEL_PLANNING outputs.plans'")
+    plan = selected_plan(planning, review_decisions)
+    if plan is None:
+        raise KeyError("'MODEL_PLANNING outputs.plans'")
+    return dict(plan)
 
 
 # ── 假设表的下游消费（实验 / 验证 / 论文材料共用） ──────────────────────────────
@@ -3099,9 +3661,18 @@ def _cleaning_impact(
     }
 
 
+def _task_statement(statement: str, goal: object) -> str:
+    """Keep both user fields through execution. Never promote attachment text to instructions."""
+    if not isinstance(goal, str) or not goal.strip() or goal.strip() in statement:
+        return statement
+    if statement.strip() in goal:
+        return goal
+    return statement + "\n" + goal
+
+
 def _user_goal(ctx: NodeContext) -> str:
     inputs = getattr(ctx, "inputs", None) or {}
-    return str(inputs.get("goal") or inputs.get("problem_statement") or "")
+    return _task_statement(str(inputs.get("problem_statement") or ""), inputs.get("goal"))
 
 
 def _stdlib_only(ctx: NodeContext) -> bool:

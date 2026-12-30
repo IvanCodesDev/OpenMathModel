@@ -478,7 +478,9 @@ class _GoalProblemAnalysisNode(ProblemAnalysisNode):
         if not summary:
             summary = _attachments_summary(dict(ctx.inputs.get("params") or {}))
         return {
-            "problem_statement": str(statement),
+            "problem_statement": ProblemAnalysisNode.statement_for_prompt(
+                str(statement), goal=ctx.inputs.get("goal"),
+            ),
             "attachments_summary": summary or "无",
         }
 
