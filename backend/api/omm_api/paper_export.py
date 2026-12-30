@@ -252,7 +252,14 @@ class _DevTools:
             return message.get("result") or {}
 
 
-def print_html_with_devtools(devtools: Callable[[str, Optional[dict[str, Any]]], dict[str, Any]], html: str) -> bytes:
+DevtoolsCall = Callable[[str, dict[str, Any] | None], dict[str, Any]]
+
+
+def print_html_with_devtools(
+    devtools: DevtoolsCall, html: str,
+    *, before_print: Callable[[DevtoolsCall], None] | None = None,
+    balance: dict[str, Any] | None = None,
+) -> bytes:
     """在已连上的页面里完成「写入 HTML → 等字体与图片 → 打印」，返回 PDF 字节（与浏览器进程解耦，便于测试）。"""
     devtools("Page.enable", None)
     frame_id = devtools("Page.getFrameTree", None)["frameTree"]["frame"]["id"]
@@ -263,6 +270,30 @@ def print_html_with_devtools(devtools: Callable[[str, Optional[dict[str, Any]]],
         raise ValueError("浏览器未能核验打印稿图片")
     if failures:
         raise ValueError("打印稿插图无法解码：" + "、".join(str(label) for label in failures))
+    editor_document = (
+        "@page { size: A4; margin: 25mm 25mm 24mm;" in html
+        and "h2.appendix-heading { break-before: page;" in html
+    )
+    if before_print is not None:
+        before_print(devtools)
+    elif editor_document:
+        from .paper_balance import inspect_print_layout
+
+        inspect_print_layout(devtools)
+    pdf = _print_ready_page(devtools)
+    if balance is not None or editor_document:
+        # Optional second pass on the same DOM. A failed improvement must
+        # never invalidate the first, already printable PDF.
+        try:
+            from .paper_balance import balance_last_page
+
+            return balance_last_page(pdf, devtools, _print_ready_page, balance)
+        except Exception:
+            logger.warning("末页分页优化未完成，保留首次打印结果", exc_info=True)
+    return pdf
+
+
+def _print_ready_page(devtools: DevtoolsCall) -> bytes:
     options: dict[str, Any] = {
         "printBackground": True,
         # 纸张与页边距听 HTML 里的 @page（A4、页码在页脚的 @bottom-center）
@@ -279,7 +310,12 @@ def print_html_with_devtools(devtools: Callable[[str, Optional[dict[str, Any]]],
     return base64.b64decode(result["data"])
 
 
-def run_chromium(chromium: str, html: str, timeout_seconds: float, *, prepare_html: Callable | None = None) -> CompileResult:
+def run_chromium(
+    chromium: str, html: str, timeout_seconds: float, *,
+    prepare_html: Callable[[DevtoolsCall], str] | None = None,
+    before_print: Callable[[DevtoolsCall], None] | None = None,
+    balance: dict[str, Any] | None = None,
+) -> CompileResult:
     """起一个一次性的无头浏览器把 HTML 打印成 PDF；任何环节失败都落 CompileResult(ok=False)。"""
     try:
         from websockets.sync.client import connect
@@ -303,7 +339,9 @@ def run_chromium(chromium: str, html: str, timeout_seconds: float, *, prepare_ht
                 client = _DevTools(socket, deadline)
                 if prepare_html is not None:
                     html = prepare_html(client.call)
-                pdf = print_html_with_devtools(client.call, html)
+                pdf = print_html_with_devtools(
+                    client.call, html, before_print=before_print, balance=balance,
+                )
         except TimeoutError as exc:
             return CompileResult(ok=False, log_tail=f"打印超时（{timeout_seconds:.0f} 秒），已终止：{exc}")
         except Exception as exc:  # 浏览器崩溃、协议报错：如实落失败，不拖垮消费线程
