@@ -1,4 +1,4 @@
-"""Publish a workbook and its CSV worksheets together in the run's data directory."""
+"""Identify tabular inputs and publish workbooks alongside their CSV worksheets."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import io
 import json
 import re
 import zipfile
+from collections.abc import Iterator
 from contextlib import closing
 from functools import lru_cache
 from itertools import islice
@@ -16,6 +17,18 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from omm_agent_tools import TaskWorkspace
+
+TABLE_FILE_LIMIT = 5
+TABLE_BYTES_LIMIT = 10 * 1024 * 1024
+
+
+def table_attachments(entries: Any) -> Iterator[tuple[dict[str, Any], str]]:
+    """Keep task creation, read-only checks and staging on the same file selection."""
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if name.lower().endswith((".csv", ".xlsx")):
+                yield entry, name
 
 
 def checked_workbook_size(content: bytes) -> int:

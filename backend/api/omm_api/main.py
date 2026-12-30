@@ -32,6 +32,7 @@ from .routers import (
     device_replays,
     events,
     intake,
+    method_templates,
     paper_drafts,
     paper_exports,
     projects,
@@ -162,6 +163,7 @@ def create_app(
     app.include_router(projects.router, prefix="/api")
     app.include_router(paper_drafts.router, prefix="/api")
     app.include_router(intake.router, prefix="/api")
+    app.include_router(method_templates.router, prefix="/api")
     app.include_router(task_runs.router, prefix="/api")
     app.include_router(device_probes.router, prefix="/api")
     app.include_router(device_experiments.router, prefix="/api")

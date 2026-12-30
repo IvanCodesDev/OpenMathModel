@@ -87,6 +87,17 @@ class ExecutorDeviceRow(Base):
     first_run_probe_at: Mapped[Optional[int]] = mapped_column(BigInteger)
 
 
+class MethodTemplateRow(Base):
+    """Immutable private input rules. A task keeps its own checked snapshot."""
+
+    __tablename__ = "method_templates"
+    owner: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    definition: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    guide_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class ExperimentDeviceDefaultRow(Base):
     __tablename__ = "experiment_device_defaults"
 

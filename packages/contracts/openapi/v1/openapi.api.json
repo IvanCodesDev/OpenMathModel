@@ -1329,6 +1329,20 @@
         "title": "Body_upload_project_artifact_api_v1_projects__project_id__artifacts_post",
         "type": "object"
       },
+      "Body_upload_template_api_v1_method_templates_import_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_template_api_v1_method_templates_import_post",
+        "type": "object"
+      },
       "Budget": {
         "additionalProperties": false,
         "properties": {
@@ -2470,6 +2484,101 @@
           "code"
         ],
         "title": "CodeRequest",
+        "type": "object"
+      },
+      "ColumnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_blank": {
+            "default": false,
+            "title": "Allow Blank",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "number",
+              "integer",
+              "category",
+              "date"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "max_distinct": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Distinct"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "min_distinct": {
+            "default": 1,
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Min Distinct",
+            "type": "integer"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          },
+          "regular_dates": {
+            "default": false,
+            "title": "Regular Dates",
+            "type": "boolean"
+          },
+          "role": {
+            "maxLength": 32,
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Role",
+            "type": "string"
+          },
+          "unique": {
+            "default": false,
+            "title": "Unique",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role",
+          "label",
+          "kind"
+        ],
+        "title": "ColumnRule",
         "type": "object"
       },
       "Comparison": {
@@ -5293,6 +5402,57 @@
         "title": "Impact",
         "type": "string"
       },
+      "InputReport": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/Measurement"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "mismatch"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "rows",
+          "sheet",
+          "columns",
+          "problems"
+        ],
+        "title": "InputReport",
+        "type": "object"
+      },
       "InputVerified": {
         "additionalProperties": false,
         "properties": {
@@ -5794,6 +5954,63 @@
         "title": "MeasuredCuda",
         "type": "object"
       },
+      "Measurement": {
+        "additionalProperties": false,
+        "properties": {
+          "blank": {
+            "title": "Blank",
+            "type": "integer"
+          },
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "distinct": {
+            "title": "Distinct",
+            "type": "integer"
+          },
+          "duplicates": {
+            "title": "Duplicates",
+            "type": "integer"
+          },
+          "invalid": {
+            "title": "Invalid",
+            "type": "integer"
+          },
+          "irregular": {
+            "title": "Irregular",
+            "type": "integer"
+          },
+          "outside_bounds": {
+            "title": "Outside Bounds",
+            "type": "integer"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "column",
+          "distinct",
+          "blank",
+          "invalid",
+          "outside_bounds",
+          "duplicates",
+          "irregular",
+          "problems"
+        ],
+        "title": "Measurement",
+        "type": "object"
+      },
       "MethodClaimTarget": {
         "additionalProperties": false,
         "properties": {
@@ -5940,6 +6157,57 @@
           "observations"
         ],
         "title": "MethodExternalReview",
+        "type": "object"
+      },
+      "MethodGuide": {
+        "additionalProperties": false,
+        "properties": {
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Assumptions",
+            "type": "array"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "method_id": {
+            "title": "Method Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "validation": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Validation",
+            "type": "array"
+          },
+          "workflow": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workflow",
+            "type": "array"
+          }
+        },
+        "required": [
+          "method_id",
+          "title",
+          "assumptions",
+          "limitations",
+          "workflow",
+          "validation"
+        ],
+        "title": "MethodGuide",
         "type": "object"
       },
       "MethodReviewStatus": {
@@ -10059,6 +10327,53 @@
         "title": "Symbol",
         "type": "object"
       },
+      "TableBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "columns": {
+            "maxProperties": 16,
+            "minProperties": 1,
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,31}$": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 32
+            },
+            "title": "Columns",
+            "type": "object"
+          },
+          "sheet": {
+            "anyOf": [
+              {
+                "maxLength": 31,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "columns"
+        ],
+        "title": "TableBinding",
+        "type": "object"
+      },
       "TableView": {
         "additionalProperties": false,
         "properties": {
@@ -10684,6 +10999,292 @@
           "total"
         ],
         "title": "TaskRunList",
+        "type": "object"
+      },
+      "TemplateCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "report": {
+            "$ref": "#/components/schemas/InputReport"
+          },
+          "review_required": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Review Required",
+            "type": "array"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/TemplateSelection"
+          }
+        },
+        "required": [
+          "selection",
+          "filename",
+          "report",
+          "review_required"
+        ],
+        "title": "TemplateCheck",
+        "type": "object"
+      },
+      "TemplateDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnRule"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "method_id": {
+            "maxLength": 80,
+            "pattern": "^method:[a-z0-9]+(-[a-z0-9]+)*$",
+            "title": "Method Id",
+            "type": "string"
+          },
+          "min_rows": {
+            "default": 1,
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Min Rows",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "method_id",
+          "columns"
+        ],
+        "title": "TemplateDefinition",
+        "type": "object"
+      },
+      "TemplateFile": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/TemplateDefinition"
+          },
+          "format": {
+            "const": "openmathmodel.method-template.v1",
+            "title": "Format",
+            "type": "string"
+          },
+          "guide_sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Guide Sha256",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "definition",
+          "guide_sha256",
+          "sha256"
+        ],
+        "title": "TemplateFile",
+        "type": "object"
+      },
+      "TemplateInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/TemplateDefinition"
+          },
+          "guide": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MethodGuide"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guide_sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Guide Sha256",
+            "type": "string"
+          },
+          "guide_status": {
+            "enum": [
+              "current",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Guide Status",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "builtin",
+              "personal"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "definition",
+          "sha256",
+          "guide_sha256",
+          "guide_status",
+          "guide"
+        ],
+        "title": "TemplateInfo",
+        "type": "object"
+      },
+      "TemplatePage": {
+        "additionalProperties": false,
+        "properties": {
+          "guide_available": {
+            "title": "Guide Available",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit",
+          "guide_available"
+        ],
+        "title": "TemplatePage",
+        "type": "object"
+      },
+      "TemplateSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Artifact Sha256",
+            "type": "string"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/TableBinding"
+          },
+          "template_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Template Id",
+            "type": "string"
+          },
+          "template_sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Template Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_id",
+          "template_sha256",
+          "artifact_sha256",
+          "binding"
+        ],
+        "title": "TemplateSelection",
+        "type": "object"
+      },
+      "TemplateSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "guide_status": {
+            "enum": [
+              "current",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Guide Status",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "method_id": {
+            "title": "Method Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "builtin",
+              "personal"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "name",
+          "method_id",
+          "sha256",
+          "guide_status"
+        ],
+        "title": "TemplateSummary",
         "type": "object"
       },
       "Timestamp": {
@@ -15048,6 +15649,317 @@
         "summary": "Set Default Device",
         "tags": [
           "device-execution"
+        ]
+      }
+    },
+    "/api/v1/method-templates": {
+      "get": {
+        "description": "列出本机可用的内置模板和当前用户的个人模板。",
+        "operationId": "templates_api_v1_method_templates_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplatePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Templates",
+        "tags": [
+          "method-templates"
+        ]
+      },
+      "post": {
+        "description": "按字段条件创建个人模板。相同定义和方法版本复用同一条记录。",
+        "operationId": "create_template_api_v1_method_templates_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateDefinition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Template",
+        "tags": [
+          "method-templates"
+        ]
+      }
+    },
+    "/api/v1/method-templates/import": {
+      "post": {
+        "description": "导入本地 JSON 文件，核验格式、内容摘要和方法卡版本。",
+        "operationId": "upload_template_api_v1_method_templates_import_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_template_api_v1_method_templates_import_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Template",
+        "tags": [
+          "method-templates"
+        ]
+      }
+    },
+    "/api/v1/method-templates/{template_id}": {
+      "delete": {
+        "operationId": "delete_template_api_v1_method_templates__template_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Template",
+        "tags": [
+          "method-templates"
+        ]
+      },
+      "get": {
+        "operationId": "template_details_api_v1_method_templates__template_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Template Details",
+        "tags": [
+          "method-templates"
+        ]
+      }
+    },
+    "/api/v1/method-templates/{template_id}/check": {
+      "post": {
+        "description": "按角色绑定数据列。整表检查通过后仍需判断方法假设。",
+        "operationId": "check_template_input_api_v1_method_templates__template_id__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableBinding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Template Input",
+        "tags": [
+          "method-templates"
+        ]
+      }
+    },
+    "/api/v1/method-templates/{template_id}/export": {
+      "get": {
+        "description": "仅导出模板定义与版本摘要，文件不含源数据或项目绑定。",
+        "operationId": "download_template_api_v1_method_templates__template_id__export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Template",
+        "tags": [
+          "method-templates"
         ]
       }
     },

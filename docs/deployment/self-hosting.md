@@ -2,6 +2,25 @@
 
 安装基础服务和数据库见[快速开始](../../README.md#快速开始)。
 
+## 从安装包迁移数据库
+
+源码部署可在仓库根目录执行 `python -m alembic -c backend/api/alembic.ini heads`。用 wheel 安装 API 时，配置与迁移脚本位于该 Python 环境的 `share/openmathmodel/api/`。用同一环境的 Python 定位配置文件。
+
+```sh
+python -c "import sysconfig, pathlib; print(pathlib.Path(sysconfig.get_path('data')) / 'share/openmathmodel/api/alembic.ini')"
+```
+
+把下面的路径替换为打印出的绝对路径。先设置 `OMM_DATABASE_URL` 指向目标 PostgreSQL 实例，核对当前版本并备份已有数据库，再在维护窗口执行升级。第一条命令只读安装包内的迁移记录，`current` 连接目标数据库。
+
+```sh
+python -m alembic -c "/path/to/alembic.ini" heads
+python -m alembic -c "/path/to/alembic.ini" current
+python -m alembic -c "/path/to/alembic.ini" upgrade head
+python -m alembic -c "/path/to/alembic.ini" current
+```
+
+确认 `current` 和 `heads` 的版本一致后再启动 API 和 Worker。个人模板从 `0043_method_templates` 起可用，回退到前一版本会删除模板表。独立部署时还需提供[方法库数据快照](../development/method-templates.md#独立部署)。
+
 ## Agent 联网查证
 
 | 用户操作 | 部署要求 | 可以看到的结果 |

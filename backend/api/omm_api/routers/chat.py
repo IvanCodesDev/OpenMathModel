@@ -66,6 +66,7 @@ from ..schemas import (
     ChatTurnTraceRequest,
     LlmTestRequest,
 )
+from ..template_queries import template_command, template_reply
 from ..usage import enforce_budget, record_stream_usage, record_usage
 from ..version_queries import version_reply
 from .task_runs import get_owned_run
@@ -489,8 +490,9 @@ def start_chat_turn(
     if (body.scope_id.startswith("run_") and not body.opening and not body.client_tools
             and not body.images and not body.attachments):
         command = annotation_command(body.text)
-        reply = None if command else version_reply(db, body.scope_id, body.text)
-        if command is not None or reply is not None:
+        template = template_command(body.text)
+        reply = None if command or template else version_reply(db, body.scope_id, body.text)
+        if command is not None or template is not None or reply is not None:
             actor = ctx.user.id
             sessions = request.app.state.db.session_factory
 
@@ -501,6 +503,12 @@ def start_chat_turn(
                     with sessions.begin() as session:
                         answer = annotation_reply(session, actor, body.scope_id, command)
                     source = "stage_annotations"
+                elif template is not None:
+                    with sessions.begin() as session:
+                        answer = template_reply(
+                            session, request.app.state.blobs, actor, body.scope_id, template,
+                        )
+                    source = "method_templates"
                 else:
                     answer = reply
                     source = "stage_versions"

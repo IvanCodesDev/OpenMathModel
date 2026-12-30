@@ -43,6 +43,7 @@ from ..serialize import (
     task_run_to_contract,
     utcnow,
 )
+from ..template_inputs import pin_template
 from ..workflow import NODE_CREATED
 
 router = APIRouter(prefix="/v1/task-runs", tags=["task-runs"])
@@ -96,6 +97,11 @@ def create_task_run(
                 )
 
         params = payload.params
+        if params and "method_template" in params:
+            snapshot = pin_template(
+                session, request.app.state.blobs, ctx.user.id, project.id, params,
+            )
+            params = {**params, "method_template": snapshot}
         if "device_first_run" not in (params or {}):
             default = default_experiment_device(session, ctx.user.id)
             if default:

@@ -139,7 +139,14 @@ from .reload_guard import RECOMMENDED_COMMAND, RECOMMENDED_FLAGS, current_reload
 from .serialize import contract_artifact_kind, iso_z, utcnow
 from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS, invalidated_stages
 from .usage import budget_exhausted, is_free_endpoint, record_usage
-from .workbook_input import stage_workbook, workbook_source_notes
+from .template_inputs import planning_template
+from .workbook_input import (
+    TABLE_BYTES_LIMIT,
+    TABLE_FILE_LIMIT,
+    stage_workbook,
+    table_attachments,
+    workbook_source_notes,
+)
 from .paper_pagination import PaperPaginator
 from .lane_checkpoints import LaneCheckpoints
 from .stage_evidence import StageEvidenceReader
@@ -2380,10 +2387,6 @@ def _build_engine(
     return engine, services, sink
 
 
-_TABLE_FILE_LIMIT = 5
-_TABLE_BYTES_LIMIT = 10 * 1024 * 1024
-
-
 def _csv_first_record(content: bytes) -> list[str] | None:
     """Bound the preview and never pass a partial field or a second row to analysis."""
     first, sep, _ = content[:1200].partition(b"\n")
@@ -2412,24 +2415,19 @@ def _stage_attachment_tables(
     seen_ids: set[str] = set()
     csv_names: set[str] = set()
     first_rows: dict[str, list[str]] = {}
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1]
-        if not name.lower().endswith((".csv", ".xlsx")):
-            continue
+    for entry, name in table_attachments(entries):
         artifact_id = str(entry.get("artifact_id") or "")
         if artifact_id and artifact_id in seen_ids:
             continue
         seen_ids.add(artifact_id)
-        if len(staged) >= _TABLE_FILE_LIMIT:
-            issues.append(f"{name}：超过每次任务的 {_TABLE_FILE_LIMIT} 个数据附件上限")
+        if len(staged) >= TABLE_FILE_LIMIT:
+            issues.append(f"{name}：超过每次任务的 {TABLE_FILE_LIMIT} 个数据附件上限")
             continue
         row = session.execute(
             select(ArtifactRow).where(ArtifactRow.id == artifact_id, ArtifactRow.project_id == run.project_id)
         ).scalar_one_or_none()
         digest = local_content_digest(row.uri, row.sha256) if row and row.status == "READY" else None
-        if not digest or (row.size_bytes or 0) > _TABLE_BYTES_LIMIT:
+        if not digest or (row.size_bytes or 0) > TABLE_BYTES_LIMIT:
             issues.append(f"{name}：原件不可用或超过 10 MB")
             continue
         try:
@@ -2437,8 +2435,8 @@ def _stage_attachment_tables(
             if handle is None:
                 raise ValueError("缺少上传的原文件")
             with handle:
-                content = handle.read(_TABLE_BYTES_LIMIT + 1)
-            if len(content) > _TABLE_BYTES_LIMIT or hashlib.sha256(content).hexdigest() != digest:
+                content = handle.read(TABLE_BYTES_LIMIT + 1)
+            if len(content) > TABLE_BYTES_LIMIT or hashlib.sha256(content).hexdigest() != digest:
                 raise ValueError("原文件大小或摘要与上传记录不符")
             if name.lower().endswith(".xlsx"):
                 sheet_paths = stage_workbook(workspace, artifact_id, name, content, digest)
@@ -2543,6 +2541,10 @@ def _build_tool_invoker(
     if stage_inputs:
         staged = _stage_attachment_tables(session, run, workspace)
         if extras is not None:
+            if "method_template" in (run.params or {}):
+                extras["method_template_note"] = planning_template(
+                    (run.params or {})["method_template"], staged["sources"],
+                )
             extras["experiment_inputs"] = {"attachments": staged.pop("sources"), "dependencies": []}
             extras["table_staging"] = staged
     if extras is not None and (device := extras.get("device_experiment")):
