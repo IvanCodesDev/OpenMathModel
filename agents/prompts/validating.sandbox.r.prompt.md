@@ -2,7 +2,7 @@
 id: validating.sandbox.r
 stage: VALIDATING
 variant: sandbox.r
-version: 12
+version: 13
 input_schema: {"type": "object", "required": ["chosen_plan", "experiment_summary", "metrics", "experiment_code", "risk_points", "model_assumptions"], "properties": {"chosen_plan": {"type": "string"}, "experiment_summary": {"type": "string"}, "metrics": {"type": "string"}, "experiment_code": {"type": "string"}, "risk_points": {"type": "string"}, "model_assumptions": {"type": "string"}, "data_files": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 ---
@@ -22,7 +22,7 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 {{metrics}}
 
-## 实验脚本正文（工作区文件 experiment.R，可 ws_read 重读；不得改写该文件）
+## 实验脚本正文（默认 experiment.R，若风险点注明本轮入口，以该路径为准。可用 ws_read 重读，禁止改写）
 
 ```r
 {{experiment_code}}
@@ -46,16 +46,16 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 ## 检验硬性要求
 
-1. 用 `code_run` 工具执行**检验脚本**，参数 `language` 固定为 `"r"`（不要换用其它语言）。复用 experiment.R 的核心逻辑：把关键函数复制进检验脚本，或把 experiment.R 里的函数定义抽出来 `source()`——注意直接 `source("experiment.R")` 会把整套实验（含图表与指标行）重跑一遍，只在你确认它不会覆盖结果文件、且能在时限内完成时才这么做。原始 experiment.R 与 data/、cleaned/ 下的数据文件不得改写。
-2. 至少设计 3 项检查，须覆盖三类中的至少两类，并与上面的风险点一一对应：
-   - 参数/输入扰动敏感性（关键参数 ±10%~20%、需求率/系数扰动等）；
-   - 数据噪声或重采样稳定性（加噪、bootstrap 重采样、不同训练/验证切分）；
-   - 与基线对比的显著性或退化基线（结论是否只在特定样本上成立）。
+1. 用 `code_run` 工具执行**检验脚本**，参数 `language` 固定为 `"r"`（不要换用其它语言）。复用本轮实验入口的核心逻辑，把关键函数复制进检验脚本，或抽出函数定义后用 `source()` 加载。直接加载入口可能重跑整套实验（含图表与指标行），仅在确认不会覆盖结果文件、且能在时限内完成时使用。实验入口、依赖和 data/、cleaned/ 下的数据文件不得改写。
+2. 至少设计 3 项实测检查，覆盖至少两类不同风险。先满足题面、已选方案及已登记标准，不能用简单检查替代明确要求。
+   - 固定规则下的确定性计算，优先从原始输入独立复算关键量，另核对约束、边界、时序或逐行结果。不把重复读取同一指标当成复算。
+   - 涉及泛化、稳定性或预测能力的结论，须覆盖输入或参数敏感性、合理重采样或噪声稳定性、与实测基线比较中的至少两类。保持划分单位和时序。
+   - 报告差异不等于规定优劣。未规定改善幅度时，不得把方案之间的差异大小当成失败依据。无法检验的性质如实列出，不编造替代目标。
 3. 检查优先围绕「须检验的模型假设」设计：先覆盖「重点验证」项，再覆盖「待检验」项——扰动该假设对应的参数、改用替代分布或去掉该简化，看结论是否仍成立。针对某条假设的检查在标记行该项里填 `assumption_id`（如 `"A1"`）；一条假设可对应多项检查；与假设无关的通用检查不填。有可检验假设时至少一项检查须指向其中一条；无法检验的假设在 unverified_assumptions 和 summary 写明缺失观测，全部缺观测时逐项登记供独立审稿核实。该段为「无」时跳过本条。
-4. 每项检查必须是确定性、可复现的判定：在代码里显式写出 `threshold`（含依据，如「指标相对退化不超过 20%」），计算出 `value`，`passed <- value 满足阈值`。**禁止为了通过而事后放宽阈值**；不达标就如实 `FALSE`。
+4. 每项检查必须是确定性、可复现的判定：在代码里显式写出 `threshold`（说明题面、方案、数学约束或数值精度依据，禁止从示例或实测结果倒推），计算出 `value`，`passed <- value 满足阈值`。**禁止为了通过而事后放宽阈值**；不达标就如实 `FALSE`。
 5. 脚本开头显式 `set.seed(<给定的随机种子>)`；先用小规模跑通再放大；只允许基础 R、recommended 包与「可用 R 包」明确列出的包，**禁止 `install.packages()`**；不要交互输入、不要联网、不要 `system` / `setwd`、不要读取工作区以外的路径、不要用 parallel 等多进程包。
 6. 检查完成后必须原样打印一行检验结果（独占一行、不要拆行，数值为实际计算结果）：
-   `OMM_METRICS_JSON: {"checks": [{"id": "sensitivity_demand", "name": "需求率 ±20% 扰动", "passed": true, "value": 0.05, "threshold": 0.2, "operator": "<=", "detail": "rmse 相对退化 5%", "assumption_id": "A1"}, ...]}`
+   `OMM_METRICS_JSON: {"checks": [{"id": "constraint", "name": "约束违反数", "passed": false, "value": 1, "threshold": 0, "operator": "==", "detail": "示例格式，实际按约束逐条计算", "assumption_id": "A1"}, ...]}`
    其中 `id` 为英文标识、`name` 为中文检查名、`value`/`threshold` 为数值、`operator` 明示 `value operator threshold` 的比较方向（如 `<=`、`>=`、`==`；与实际代码一致）、`detail` 一句话说明判定依据、`assumption_id` 为该检查针对的假设编号（通用检查省略）。有 jsonlite 时用 `jsonlite::toJSON(list(checks = checks), auto_unbox = TRUE, digits = NA)`；没有时用 `sprintf` 逐项拼 JSON：逻辑值写小写 `true` / `false`（`tolower(passed)`），字符串加双引号，数值不加引号，条目之间用逗号连接。
 7. 可选：把逐项结果另存为 `validation/checks.csv`（列：id,name,passed,value,threshold,operator,detail,assumption_id；`dir.create("validation", showWarnings = FALSE)`）供论文引用；CSV 的 operator、阈值、实测值、passed 与标记行必须一致，缺失方向不能根据名称猜测。可选再存 1-2 张检验图到 `figures/` 目录（灵敏度曲线、扰动前后指标对比）——**必须显式 `png()` / `svg()` 打开文件设备并 `dev.off()`**，不要依赖默认的 `Rplots.pdf`；它们会作为论文的真实图件被引用：文件名用能说明内容的英文短语、带标题与坐标轴标签、只画真实计算结果、样式按下方「出图规范」；画图代码包在 `tryCatch` 里且放在标记行打印之后，画图失败不得让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 

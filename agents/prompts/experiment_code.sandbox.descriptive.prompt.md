@@ -2,7 +2,7 @@
 id: experiment_code.sandbox.descriptive
 stage: EXPERIMENTING
 variant: sandbox.descriptive
-version: 2
+version: 3
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -28,7 +28,7 @@ output_schema: {"type": "object", "required": ["summary", "approach_summary", "p
 
 ## 实现与核验
 
-1. 按用户原始要求确定纳入条件。若清洗未通过，直接读取 data/ 下的原表。用 csv.DictReader 读取表头与全部行，严格按题面顺序去重、排除缺失及无效值。CSV 空字段是空字符串，单查 None 会漏掉。先用 text = (row.get(field) or '').strip() 取值，判空后再转换类型。禁止用预览、硬编码或生成的样本充当原始数据。
+1. 有已采用的清洗表时，直接读取该表统计。若清洗未通过，读取 data/ 下的原表，按题面顺序去重。UTF-8 表用 encoding="utf-8-sig" 和 csv.DictReader 读取，编号保留原字符串。空字段通常是空字符串，转换数值前先判空。仅在题面要求时排除缺失或无效值，明确计入分母的空值必须保留。禁止用预览、硬编码或生成的样本充当原始数据。
 2. 按要求计算各组和总体。计算比例时，在同一个循环内对每个有效样本先无条件累加总数，再按命中条件累加分子。不能先过滤掉未命中的样本。分母为空则报告缺测，合计行按总分子除以总分母计算。核对互斥且完备分组的合计与全体一致。
 3. 脚本开头导入 csv、json 和所需模块。上方列出的输入文件全部只读，已有清洗表由数据准备阶段交付，直接读取，禁止重写或抄录。仅在清洗表缺失且题面需要时才用脚本创建目录和清洗表，筛行时保留原始列及顺序。用 csv.writer 写出 results.csv，保留表头、分组和各项数值。只做描述统计，未要求图件就不画图。不推断因果，不虚构基线或检查结果。
 4. 将实测值组成扁平字典 metrics，各组的指标名要独立、清楚且与方案一致。用 import json 并执行 print("OMM_METRICS_JSON:", json.dumps(metrics, ensure_ascii=False, allow_nan=False))。保留既有检查的指标、方向和阈值，每次从数据重算。

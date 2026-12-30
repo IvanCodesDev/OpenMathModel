@@ -2,7 +2,7 @@
 id: validating.sandbox.descriptive
 stage: VALIDATING
 variant: sandbox.descriptive
-version: 8
+version: 12
 input_schema: {"type": "object", "required": ["chosen_plan", "experiment_summary", "metrics", "result_files", "risk_points", "model_assumptions", "data_files", "goal"], "properties": {"chosen_plan": {"type": "string"}, "experiment_summary": {"type": "string"}, "metrics": {"type": "string"}, "result_files": {"type": "string"}, "risk_points": {"type": "string"}, "model_assumptions": {"type": "string"}, "data_files": {"type": "string"}, "available_packages": {"type": "string"}, "goal": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 ---
@@ -28,6 +28,8 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 ## 复核要求
 
+用 utf-8-sig 读取 UTF-8 CSV，避免 BOM 混入首列名。`reader = csv.DictReader(f)` 自动处理表头。用 `reader.fieldnames` 看列名，直接遍历 reader。再用 `next(reader)` 取表头会漏掉首条数据。
+
 1. 从 data/ 下的原始文件重新取数，按题面顺序在内存中处理重复、缺失和无效记录。大表调试可先用小规模跑通再放大，最终必须覆盖全部原始记录。独立实现计算，不调用实验脚本，不拿清洗表、预览或已报数字当原始样本。不要改写任何输入、脚本或实验结果。
 2. 直接用只读模式打开上面列出的结果表，先核验实际表头和分组名称，按分组键对齐。逐组比较样本数、各项统计值及总体，按题面精度计算差值。比例分母须包含未命中的有效样本。至少设计两项独立检查，例如样本数差异和统计值误差。缺少数据、组别或结果时如实说明。不得硬编码样本量、计算结果或通过状态。除题面或已登记检查明确要求外，不做随机扰动、拟合或绘图。
 3. 用 python_run 提交完整脚本。最后用 print("OMM_METRICS_JSON:", json.dumps({"checks": checks}, ensure_ascii=False, allow_nan=False)) 输出一行。checks 是对象列表，每项包含稳定的 id、name、数值 value、数值 threshold、operator、按比较计算的布尔 passed、说明 detail、直接验证的假设编号 assumption_id（单个字符串，无对应假设可省略）。精确计数用 abs(原表重算值 - 表中值) 与零比较。比例按指定精度舍入后再对照。不要写 expected = 数字，也不要把复核值写回 CSV。
@@ -39,7 +41,9 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 核对纳入规则时使用同一批对象。若需核实去重，先在原始记录上执行题面指定的先后顺序，得到有效记录列表。在有效记录上计算重复数 len(valid_rows) - len({row[key] for row in valid_rows})，再与零比较。去重过程中用于判重的 seen 可能还包含随后被排除的无效样本，不得拿 len(seen) 与有效样本量直接比较。若需核实数值格式，按实际输入逐项解析，统计最终有效记录中仍有多少无法解析的字段。处理前发现无效输入不等于处理后仍有残留。
 
-如有待核对假设，直接在构造实测检查时写入对应的编号。可用以下函数记录精确比对，所有参数均取自本次复核。通用检查省略 aid，涉及待核对假设的检查传入实际编号字符串。
+compare 仅为示例，运行环境没有预置。若要调用，须在同一脚本首次调用前写出以下定义。若主函数内创建 checks，就在该函数内定义 compare，确保追加和最终输出使用同一列表。CSV 计数字段先转成整数，比例先转成数值并对齐精度。不要把数字字符串直接相减。通用检查省略 aid，仅直接核对某条假设时传入对应的编号。
+
+    checks = []
 
     def compare(key, label, recomputed, delivered, aid=None):
         delta = abs(recomputed - delivered)
@@ -49,4 +53,4 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
             item["assumption_id"] = aid
         checks.append(item)
 
-无论通过与否都保留关联。不得只在注释或检查失败时写编号。同一编号不能同时被实测检查和 unverified_assumptions 引用。没有观测的假设须单独登记缺证原因。样本唯一性不能证明记录反映现实。
+无论通过与否都保留关联。不得只在注释或检查失败时写编号。实测不符合要求时保留该项数值记录并填写 passed=false，不能把该编号追加到 unverified_assumptions。只有缺少观测时才登记缺证原因，同一编号只能归入一类。样本唯一性不能证明记录反映现实。

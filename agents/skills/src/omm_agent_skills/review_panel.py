@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from fractions import Fraction
 from typing import Any
 
 from omm_agent_core.review_patch import DELETION_THRESHOLD, PIN, RULES, approval
 
 from .review import normalize_verdict
+
+_DELETION_LIMIT = Fraction(str(DELETION_THRESHOLD))
+
+
+def deletion_above_threshold(impact: Mapping[str, Any]) -> bool:
+    """Compare measured counts before rounding the ratio for display and storage."""
+    before, after = impact.get("rows_before"), impact.get("rows_after")
+    if type(before) is int and type(after) is int and before > 0 and after >= 0:
+        return (before - after) * _DELETION_LIMIT.denominator > before * _DELETION_LIMIT.numerator
+    # Old snapshots and specialized callers may carry a ratio alone.
+    return float(impact.get("rows_deleted_ratio") or 0) > DELETION_THRESHOLD
 
 
 def panel_enabled(inputs: Mapping[str, Any]) -> bool:
@@ -39,7 +51,7 @@ def select_specialist(
     impact = material.get("impact") or {}
     signals = {
         "target_imputed": bool(impact.get("imputed_target_columns")),
-        "rows_deleted": (impact.get("rows_deleted_ratio") or 0) > DELETION_THRESHOLD,
+        "rows_deleted": deletion_above_threshold(impact),
         "criteria_registered": criteria_registered,
         "static_warning": static_warning,
         "failed_checks": (material.get("checks_failed") or 0) > 0,

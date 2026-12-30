@@ -2,7 +2,7 @@
 id: experiment_code.sandbox
 stage: EXPERIMENTING
 variant: sandbox
-version: 25
+version: 26
 input_schema: {"type": "object", "required": ["problem_analysis", "chosen_plan", "data_preparation", "model_assumptions", "model_symbols"], "properties": {"problem_analysis": {"type": "string"}, "chosen_plan": {"type": "string"}, "data_preparation": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "available_packages": {"type": "string"}, "hardware_note": {"type": "string"}, "data_files": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary", "approach_summary", "progress_note"], "properties": {"summary": {"type": "string"}, "approach_summary": {"type": "string"}, "progress_note": {"type": "string"}}}
 ---
@@ -87,7 +87,8 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 - 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 先定结论再画图：每张图只证明一件事（如「方案优于基线」「收敛」「参数敏感」），文件名与标题点明它；删掉不影响论证的图不要画。
 - 统一样式：`import matplotlib.pyplot as plt` 后立即设置
-  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "SimHei", "WenQuanYi Micro Hei", "Arial", "DejaVu Sans"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+- 先确认中文字体可用，缺少字体时用含义一致的英文标签。保存前创建目标目录。
   图幅按论文栏宽 `figsize=(6.5, 4)`（单栏图 `(3.5, 2.6)`），最终尺寸下所有文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；每张图画完 `plt.close(fig)`。
   多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。
 - 配色：一套中性色（灰）给基线 / 参考，一套信号色给方案主方法，最多再一套强调色；同一方法在所有图里用同一颜色；禁止 jet / rainbow / hsv 等彩虹色标，连续量用 viridis / cividis；不要只靠红绿区分。

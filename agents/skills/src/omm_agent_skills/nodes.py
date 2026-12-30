@@ -32,9 +32,11 @@ from .model_selection import selection_problem
 from .calculation_judgement import (
     OBSERVATION_CLAIM_ERROR, OBSERVATION_KEYS_ERROR, OBSERVATION_PROMPT,
     SCOPE_PROMPT, SCOPE_QUOTE_ERROR,
-    resolve_scope_quotes,
-    scope_passages, scope_repair_hint,
+    disambiguate_assumptions, disputed_observations, new_observations,
+    observation_problems, record_observations, resolve_scope_quotes,
+    scope_initial, scope_passages, scope_questions, scope_repair_hint,
 )
+from .calculation_checks import RESULT_CHAR_LIMIT
 from .calculation_planning import (
     calculation_views,
     daily_input_risk,
@@ -45,16 +47,26 @@ from .calculation_planning import (
     ranking_input_risk,
     split_quality_premise,
 )
+from .calculation_preparation import preparation_script
 from .calculation_protocol import (
+    Calculation,
     align_vote_tie,
+    bind_calculation,
     declared_vote_roles,
+    matching_input_note,
     planning_scope,
+    review_problems,
 )
+from .calculation_receipts import calculation_binding, calculation_record
 from .csv_selection import (
-    declared_outcome_assumptions, first_record_key,
+    FirstRecords, declared_outcome_assumptions, first_record_key, observed_outcomes,
+    GroupHoldout, forecast_error_problem, group_holdout, group_order, unchanged_csv_facts,
 )
 from .rate_checks import (
-    aggregate_scopes, inconsistent_sample_size, population_evidence, rate_comparison_problem, rate_decimal_places, rate_format_problem,
+    aggregate_scopes, extra_id_breakdown, format_summary_rate, specific_rate_precision,
+    first_record_counts, first_record_profile, outcome_domain_review, outcome_rule_note,
+    summary_count_problem,
+    inconsistent_sample_size, population_evidence, rate_comparison_problem, rate_decimal_places, rate_format_problem,
 )
 from .experiment_study import (
     robustness_summary, study_brief, study_excerpt, study_plan, study_source, verify_study,
@@ -74,7 +86,7 @@ from .paper_revision import (
 )
 from .criteria import (
     CriterionLedger, check_criteria, copied_observations, independent_check_problem,
-    python_criteria,
+    field_scan_outcome, literal_check_problem, python_criteria, verdict_mismatch,
 )
 from .criterion_sources import historical_criterion_material
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -96,7 +108,7 @@ from omm_agent_core.models import ToolResult
 from omm_agent_core.review_patch import DELETION_THRESHOLD, PIN, ROLES
 from omm_agent_core.nodes import knowledge_retrieval_enabled
 from omm_agent_core.validation import (
-    validation_decision,
+    reconcile_assumptions, script_comparison_status, script_text_sha256, validation_decision,
 )
 from omm_agent_harness import (
     LoopBudget,
@@ -106,12 +118,18 @@ from omm_agent_harness import (
     ResultEnvelope,
     RunBudget,
     SandboxAssertion,
+    SandboxEvidence,
     SandboxLimits,
     SandboxTask,
     SpawnSpec,
     Usage,
     run_inner_loop,
     run_sandbox_task,
+)
+from omm_agent_harness.sandbox_feedback import (
+    extract_metrics,
+    nonfinite_metrics_problem,
+    run_failure_detail,
 )
 
 from .chat_adapter import supports_chat, text_protocol_chat, tool_protocol_note
@@ -141,10 +159,16 @@ from .frozen_numbers import (
 )
 from .plan_tournament import PROMPT_ID as TOURNAMENT_PROMPT_ID, compare_plans
 from .paper_assumptions import (
-    assumption_evidence, review_assumptions,
+    assumption_evidence, checked_validation_summary, requires_field_scan, review_assumptions,
+    unsupported_quality_check,
+)
+from .paper_results import (
+    ResultEvidence, replay_validation_summary, result_evidence, review_results,
 )
 from .validation_scope import (
-    additional_study, formalization_problems, output_requirements, planning_requirements, shared_computation, shared_pipeline,
+    additional_study, formalization_problems, output_requirements, past_only_forecast,
+    planning_requirements, preparation_guidance,
+    review_guidance, shared_computation, shared_pipeline,
 )
 from .paper_audit import (
     FINDING_PHANTOM_FIGURE,
@@ -197,7 +221,12 @@ from .references import (
     selected_method_cards,
     verified_reference_ids,
 )
+from .review_reads import (
+    SCRIPT_CARD_CHARS, cleaning_review_ready, compact_check_echo, script_copy_note,
+    verifier_card_limit, visible_script_sources,
+)
 from .review_panel import (
+    deletion_above_threshold,
     merge_verdicts,
     panel_enabled,
     select_specialist,
@@ -224,13 +253,24 @@ from .review import (
     rerun_material,
     review_feedback,
     review_material,
+    calculation_review_brief,
+    cleaning_review_brief,
     reviewer_tool_brief,
     verdict_summary_text,
 )
 from .schema import validate
+from .source_preflight import (
+    PythonPreflight, csv_header_problem, prepare_check_source, prepare_cleaning_source,
+    prepare_csv_source, prepare_validation_source, root_summary_output, verify_repeated_export,
+    group_slice_problem, repeated_experiment_problem,
+)
 from .stage_inputs import (
     ADOPT_OPTION_PREFIX,
     adopted_table,
+    cleaning_adopted,
+    adopted_input_observations,
+    first_record_review_note,
+    measured_cleaned_table,
     selected_plan,
 )
 from .static_checks import (
@@ -279,15 +319,24 @@ def gpu_hardware_note(gpu_descriptor: str) -> str:
         "设备选择必须自适应并保留 CPU 回退，禁止硬编码 cuda。"
     )
 
-#: Marker line experiment scripts must print for structured metrics capture.
-#: Anchored to a full line so prose that merely mentions the marker (or a
-#: brace later on the same line) cannot produce a bogus capture.
-_METRICS_LINE = re.compile(r"^OMM_METRICS_JSON:\s*(\{.*\})\s*$", re.MULTILINE)
+_DESCRIPTIVE_VALIDATION_NOTE = (
+    "\n题面仅要求描述统计。本轮按原题和已确认方案核对样本内结果。"
+    "检查纳入顺序、去重、分组、分母、计数与比例，指出证据缺口和实际偏差。"
+    "去重只核对键唯一，计数相符不能证明格式无误。尚未执行的复算不得宣称通过。"
+    "样本内计数和比例本身不依赖样本相互独立。若题面和须检验假设均未要求，"
+    "且结论未涉及推断或外推，不因缺少独立性检验或参数敏感性分析判为异常。"
+    "在 risks 写明适用范围。若结论超出证据或实际存在重复计数，仍须指出。"
+    "只引用下方须检验假设表里已有的编号，逐条据实判断。表为空时用具体检查名，不自编假设。"
+)
 
 _DESCRIPTIVE_WRITING_NOTE = (
     "\n题面仅要求描述统计。样本量一致只核实计数，不能证明已控制缺失或格式错误风险。"
+    "去重只能保证键唯一，不能证明样本相互独立。赛题年份仅标识题目，观测年份必须有数据依据。"
+    "只给题面指定的指标保留小数位，计数写整数。复算一致仅说明该批指标可复现，"
+    "不能据此宣称数据完整、统计过程可靠或已排除误判风险。"
     "禁止使用显著高于、显著低于等推断表述。不得猜测差异原因。"
-    "只报告样本内差异，不据此评价服务质量、线路效率或给出调度建议。"
+    "只报告样本内差异。局限须针对实际数据和题面，避免引入题外应用场景。"
+    "引用字段名时保留原表大小写，区分字段、取值和脚本变量。"
     "对照原表重算只说明指标能否复现，称为独立复算，不称为稳健性检验或分析。"
     "只对检验明细明确关联的假设报告验证结果。清洗和分组规则按约定列出，不得笼统宣称所有假设通过。"
     "无需列脚本名。如需引用，逐字照抄产物文件名，不翻译。"
@@ -2739,9 +2788,9 @@ def _selected_cleaned_files(
     registered = staging.get("paths") or []
     preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
     cleaning = preparation.get("cleaning") or {}
-    if ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) == "use_raw":
-        return []
-    if cleaning.get("status") != "passed":
+    experiment = (ctx.prior_outputs.get(TaskState.EXPERIMENTING.value)
+                  if ctx.state == TaskState.VALIDATING else None)
+    if not cleaning_adopted(preparation, ctx.review_decisions, experiment):
         return []
     pinned_sources = preparation.get("staged_attachments")
     if pinned_sources is not None:
@@ -2779,6 +2828,19 @@ def _experiment_data_files(ctx: NodeContext, services: NodeServices, files: Sequ
     return [path for path in files if (path in registered if registered else path.startswith(DATA_DIR_PREFIX))
             or path in cleaned
             or (lane_inputs and path.startswith(("data/lane-inputs/", "data/validation-inputs/")))]
+
+
+def _restored_headers(
+    ctx: NodeContext, services: NodeServices, files: Sequence[str],
+) -> dict[str, str]:
+    """Use an archived header only after restoration of the selected version."""
+    if not callable((services.extras or {}).get("restore_cleaned_files")):
+        return {}
+    preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    table = adopted_table(preparation, ctx.review_decisions)
+    if not table or table["path"] not in files or not _selected_cleaned_files(ctx, services):
+        return {}
+    return {table["path"]: table["header"]}
 
 
 def _profile_data_tables(
@@ -2820,14 +2882,14 @@ def _profile_data_tables(
 def _data_file_material(
     ctx: NodeContext, services: NodeServices, files: Sequence[str],
     *, first_lines: dict[str, str] | None = None,
+    complete_tables: dict[str, str] | None = None,
 ) -> str:
     """Preview the tables the task will read, within the existing shared read budget."""
     registered = ((services.extras or {}).get("table_staging") or {}).get("paths") or []
     preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
     use_cleaned = (
         ctx.state == TaskState.EXPERIMENTING
-        and (preparation.get("cleaning") or {}).get("status") == "passed"
-        and ctx.review_decisions.get(TaskState.DATA_PREPARATION.value) != "use_raw"
+        and cleaning_adopted(preparation, ctx.review_decisions)
     )
     tables = [p for p in files if p.lower().endswith((".csv", ".tsv"))]
     dependencies = []
@@ -2846,8 +2908,13 @@ def _data_file_material(
         if services.tools is None or path not in sample_paths:
             continue
         sample_paths.remove(path)
-        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {"path": path, "limit": 1200})
+        limit = _WORKSPACE_READ_PAGE_CHARS if complete_tables is not None else 1200
+        page = services.tools.invoke(
+            ctx.run_id, ctx.step_id, "ws_read", {"path": path, "limit": limit},
+        )
         if page.ok and isinstance(page.output.get("text"), str):
+            if complete_tables is not None and page.output.get("truncated") is False:
+                complete_tables[path] = page.output["text"]
             prefix = page.output["text"][:1200]
             sample = "\n".join(prefix.splitlines()[:2])
             if first_lines is not None and "\n" in prefix:
@@ -3035,6 +3102,14 @@ class _SandboxCapture:
         self.history: dict[str, Any] = {}
         self.artifact_paths: dict[str, str] = {}
         self.coverage_by_artifact: dict[str, str] = {}
+        self.table_receipt: dict[str, Any] | None = None
+        self.script_receipt: dict[str, str] = {}
+        self.verified_preparation = False
+        self.calculation_note = ""
+        self.review_file_sample = ""
+        # None before staging, an empty string when writing this wave failed.
+        self.review_script_path: str | None = None
+        self.verification: dict[str, list[str]] | None = None
         self.code = ""
         self._slots: dict[tuple[str, str], int] = {}
 
@@ -3057,19 +3132,13 @@ class _SandboxCapture:
 
     def observe(self, result: ToolResult) -> None:
         output = result.output or {}
+        self.table_receipt = measured_cleaned_table(result)
+        self.script_receipt = _execution_digest(output, "original")
         if output.get("job_id") and output.get("env_fingerprint"):
             self.device_execution = {k: output[k] for k in ("job_id", "device_id", "env_fingerprint")}
         self.artifact_paths.update(result.artifact_paths)
         self.stdout = str(output.get("stdout") or "")
-        parsed: dict[str, Any] = {}
-        for match in _METRICS_LINE.finditer(self.stdout):
-            try:
-                candidate = json.loads(match.group(1))
-            except json.JSONDecodeError:
-                continue
-            if isinstance(candidate, dict):
-                parsed = candidate
-        self.metrics = parsed
+        self.metrics = extract_metrics(self.stdout)
         this_run: set[tuple[str, str]] = set()
         for ref in result.artifacts:
             self.history[ref.artifact_id] = ref
@@ -3116,7 +3185,7 @@ class _FigureLayoutRepairs:
                 counts[key] += 1
                 content.append((key, label["text"]))
             counts.update({(kind, ""): n for kind, n in row.get("tick_counts", {}).items()})
-            if row["status"] in {"overlap", "clipped"}:
+            if row["status"] in {"overlap", "clipped", "missing_glyphs"}:
                 self.pending.add(path)
                 required = self.required.setdefault(path, {})
                 for label in row.get("clipped_labels", ()):
@@ -3183,11 +3252,15 @@ def _sandbox_tool_executor(
     trial: bool = False,
     verification: dict[str, list[str]] | None = None,
     verification_focus: Sequence[Mapping[str, Any]] = (),
+    repairing_checks: bool = False,
     observed_counts: Sequence[int] = (),
+    preflight: PythonPreflight | None = None,
 ):
     """ToolExecutor：合成 ToolCall → services.tools.invoke（审计/计费在途中）。"""
     allowed_set = set(allowed)
     layout_repairs = _FigureLayoutRepairs()
+    # Review reruns must keep the same read-only inputs as the selected script.
+    capture.verification = verification
 
     def execute(calls):
         results: list[ToolResult] = []
@@ -3235,20 +3308,12 @@ def _sandbox_tool_executor(
                     results.append(ToolResult(status="failed", error=feedback))
                     continue
             if is_run and verification and language == "python":
-                if issue := independent_check_problem(
-                    str(arguments.get("code") or ""), goal=_user_goal(ctx), observed_counts=observed_counts,
+                if issue := _verification_problem(
+                    str(arguments.get("code") or ""), _user_goal(ctx), verification["originals"], observed_counts,
                 ):
-                    results.append(ToolResult(status="failed", error="独立复核脚本未执行：" + issue))
+                    results.append(ToolResult(status="failed", error=issue))
                     continue
                 arguments["_verification"] = verification
-            if (is_run and verification and verification["originals"] and language == "python"
-                    and _checks_only_from_cleaned_table(str(arguments.get("code") or ""))):
-                results.append(ToolResult(
-                    status="failed",
-                    error="独立复核脚本只打开了清洗表及结果，未读取原表。请直接从原始文件重新计算再比较："
-                          + "、".join(verification["originals"]),
-                ))
-                continue
             if is_run and ctx.state in (TaskState.EXPERIMENTING, TaskState.VALIDATING):
                 # 在执行前挡住已能确定的泄漏，避免先把测试集用于训练再靠审稿补救。
                 criterion_problem = ""
@@ -3295,6 +3360,8 @@ def _sandbox_tool_executor(
                     if language == "matlab" and params.get("matlab_warm") is True:
                         arguments["_warm_matlab"] = True
             result = services.tools.invoke(ctx.run_id, ctx.step_id, call.name, arguments)
+            if preflight is not None:
+                preflight.observe(call.name, arguments, result)
             if is_run:
                 output = result.output or {}
                 if output.get("memo_hit"):
@@ -3336,11 +3403,12 @@ def _sandbox_tool_executor(
                             needs_profile = bool(months and truncated)
                             if months and not truncated:
                                 coverage = monthly_coverage_note(text, months)
-                    if needs_profile and result.ok:
-                        profile = services.tools.invoke(ctx.run_id, ctx.step_id, "table_profile", {
-                            "path": "results.csv", "summary": "monthly_coverage",
-                        })
-                        summary = profile.output.get("coverage") if profile.ok else None
+                    if needs_profile and result.ok and services.tools is not None:
+                        table_profile = services.tools.invoke(
+                            ctx.run_id, ctx.step_id, "table_profile",
+                            {"path": "results.csv", "summary": "monthly_coverage"},
+                        )
+                        summary = table_profile.output.get("coverage") if table_profile.ok else None
                         coverage = (coverage_summary_note(summary, months) if summary else
                                     "本次未能核实 results.csv 全表的月份覆盖。")
                     if result.ok and coverage:
@@ -3355,17 +3423,35 @@ def _sandbox_tool_executor(
                     criteria.observe(str(arguments.get("code") or ""), capture.metrics, language)
                 # Preserve valid measured criteria above, but send malformed
                 # checks back while the verifier still has the script in context.
-                if verification and result.ok and "checks" in capture.metrics:
+                if result.ok and (
+                    (verification and "checks" in capture.metrics)
+                    or (repairing_checks and capture.metrics)
+                ):
                     valid, problem = _robustness_checks_check(capture)
                     if not valid:
                         result = replace(result, status="failed", error=problem)
-                    elif verification.get("results") and (places := rate_decimal_places(_user_goal(ctx))):
-                        if issue := rate_comparison_problem(capture.metrics["checks"], places):
-                            result = replace(result, status="failed", error=issue)
+                    elif (
+                        verification and verification.get("results")
+                        and (places := rate_decimal_places(_user_goal(ctx)))
+                        and (issue := rate_comparison_problem(capture.metrics["checks"], places))
+                    ):
+                        result = replace(result, status="failed", error=issue)
+                    if result.ok and repairing_checks and criteria is not None:
+                        valid, problem = criteria.check(capture)
+                        if not valid:
+                            # A clean process exit is not a successful repair
+                            # when the replacement discarded previous checks.
+                            result = replace(
+                                result, status="failed",
+                                error="脚本已执行，修订结果未保留原检验。请对照修复基线。"
+                                      + problem,
+                            )
                     if result.ok and verification_focus:
                         # Return binding errors with the execution receipt. Waiting
                         # for the summary discards the script context on a retry.
-                        valid, problem = _assumption_coverage_check(verification_focus)(capture)
+                        valid, problem = _assumption_coverage_check(
+                            verification_focus, independent=bool(verification),
+                        )(capture)
                         if not valid:
                             result = replace(result, status="failed", error=problem)
                 if trial and result.ok:
@@ -3393,18 +3479,47 @@ _WORKSPACE_READ_PAGE_CHARS = 20_000
 _WORKSPACE_READ_MAX_PAGES = 20
 
 
-def _workspace_reader(ctx: NodeContext, services: NodeServices):
+def _workspace_reader(
+    ctx: NodeContext, services: NodeServices, *, require_complete: bool = False,
+    calculation_output: bool = False,
+):
     """节点侧整读：ws_read 一次至多一页，按 ``next_offset`` 翻页拼回全文。"""
 
     def read_text(path: str) -> str:
         pieces: list[str] = []
         arguments: dict[str, Any] = {"path": path, "limit": _WORKSPACE_READ_PAGE_CHARS}
-        for _ in range(_WORKSPACE_READ_MAX_PAGES):
+        pages = _WORKSPACE_READ_MAX_PAGES
+        expanded = calculation_output and path in ("results.csv", "results/results.csv")
+        if expanded:
+            pages = RESULT_CHAR_LIMIT // _WORKSPACE_READ_PAGE_CHARS
+        total = None
+        for _ in range(pages):
             result = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", arguments)
             if not result.ok:
                 raise FileNotFoundError(result.error or f"无法读取 {path}")
-            pieces.append(str(result.output.get("text") or ""))
+            part = result.output.get("text")
+            pieces.append(str(part or ""))
             next_offset = result.output.get("next_offset")
+            if require_complete or (expanded and (len(pieces) > 1 or "truncated" in result.output)):
+                offset = arguments.get("offset", 0)
+                truncated = result.output.get("truncated")
+                if "total_chars" in result.output:
+                    announced = result.output["total_chars"]
+                    if (type(announced) is not int
+                            or not 0 <= announced <= pages * arguments["limit"]
+                            or (total is not None and announced != total)):
+                        raise OSError(f"{path} 超出整表核对范围或读取期间发生变化")
+                    total = announced
+                if (not isinstance(part, str) or len(part) > arguments["limit"]
+                        or result.output.get("offset", offset) != offset
+                        or result.output.get("path", path) != path
+                        or type(truncated) is not bool
+                        or (total is not None and (offset + len(part) > total
+                            or truncated != (offset + len(part) < total)))
+                        or (not truncated and next_offset is not None)
+                        or (truncated and (not part or type(next_offset) is not int
+                                           or next_offset != offset + len(part)))):
+                    raise OSError(f"无法完整读取 {path} 的分页内容")
             if (
                 not result.output.get("truncated")
                 or not isinstance(next_offset, int)
@@ -3412,6 +3527,9 @@ def _workspace_reader(ctx: NodeContext, services: NodeServices):
             ):
                 break
             arguments = {**arguments, "offset": next_offset}
+        else:
+            if require_complete or expanded:
+                raise OSError(f"{path} 超出整表核对范围")
         return "".join(pieces)
 
     return read_text
@@ -3537,10 +3655,22 @@ def _publish_code_callback(
             media_type,
             ctx.step_id,
         )
+        if capture.script_receipt:
+            capture.script_receipt["published"] = ref.sha256
         capture.add(ref)
         return ref.artifact_id
 
     return publish
+
+
+def _repair_stalled_note(services: NodeServices, label: str) -> Callable[[int, int], None]:
+    def note(wave: int, period: int) -> None:
+        _emit_progress(services, {
+            "kind": "agent_note", "prompt_id": label,
+            "text": f"第 {wave} 轮验收仍未通过。最近 {period} 轮的操作和证据与上一组相同，"
+                    "已停止重复尝试并保留未通过的检查项。",
+        })
+    return note
 
 
 def _reuse_note(services: NodeServices, label: str) -> Callable[[int], None]:
@@ -3638,11 +3768,12 @@ def _cleaning_impact(
     try:
         rows_before = int(metrics.get("rows_before") or 0)
         rows_after = int(metrics.get("rows_after") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         rows_before, rows_after = 0, 0
+    columns = metrics.get("imputed_columns")
     imputed = [
         str(column).strip()
-        for column in (metrics.get("imputed_columns") or [])
+        for column in (columns if isinstance(columns, list) else [])
         if str(column).strip()
     ]
     ratio = 0.0
@@ -3676,15 +3807,20 @@ def _user_goal(ctx: NodeContext) -> str:
 
 
 def _stdlib_only(ctx: NodeContext) -> bool:
-    if ctx.state not in (TaskState.DATA_PREPARATION, TaskState.EXPERIMENTING):
+    scopes = {
+        TaskState.DATA_PREPARATION: r"清洗|预处理|数据准备",
+        TaskState.EXPERIMENTING: r"实验",
+        TaskState.VALIDATING: r"检验|验证|复核|复算",
+    }
+    if ctx.state not in scopes:
         return False
     for clause in re.split(r"[。！？；，,\n]", _user_goal(ctx)):
         match = re.search(r"(?<![不非])(?:只|仅)(?:能|允许|可)?使?用\s*Python\s*标准库", clause, re.I)
         if not match:
             continue
         scope = clause[:match.start()]
-        cleaning, experiment = "清洗" in scope, "实验" in scope
-        if cleaning == experiment or cleaning == (ctx.state == TaskState.DATA_PREPARATION):
+        stages = {state for state, pattern in scopes.items() if re.search(pattern, scope)}
+        if not stages or ctx.state in stages:
             return True
     return False
 
@@ -3697,7 +3833,7 @@ def _excluded_imports(ctx: NodeContext, code: str) -> list[str]:
         tree = ast.parse(code)
     except (ValueError, SyntaxError):
         return []  # The syntax checker already reports this.
-    names = set()
+    names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name.partition(".")[0] for alias in node.names)
@@ -3709,7 +3845,10 @@ def _excluded_imports(ctx: NodeContext, code: str) -> list[str]:
 def _rate_population_note(goal: str) -> str:
     """Keep a user-defined positive class separate from population inclusion rules."""
     labels = dict.fromkeys(
-        name for name in re.findall(r"(?:记为|视为|算作|定义为|为)[「“]?([\u4e00-\u9fff]{2,8})(?=[」”。，、；\s]|$)", goal)
+        name for name in re.findall(
+            r"(?:记为|视为|算作|(?<![计核估测预换结折推复验])算|定义为|为)"
+            r"\s*[「“]?([\u4e00-\u9fff]{2,8})(?=[」”。，、；\s]|$)", goal,
+        )
         if f"{name}率" in goal and not name.startswith(("非", "不"))
     )
     if not labels:
@@ -3722,11 +3861,15 @@ def _rate_population_note(goal: str) -> str:
     )
 
 
-def _population_comparison(ctx, services, originals: Sequence[str], cleaned: Sequence[str]) -> dict:
+def _population_comparison(
+    ctx: NodeContext, services: NodeServices | None,
+    originals: Sequence[str], cleaned: Sequence[str],
+) -> dict[str, Any]:
     """Only complete small tables with unambiguous roles can establish row counts."""
     goal = _user_goal(ctx)
     if not (services and services.tools and _rate_population_note(goal)
-            and len(originals) == len(cleaned) == 1 and re.search(r"首次出现|第一次出现", goal)
+            and len(originals) == len(cleaned) == 1
+            and (first_record_key(goal) or re.search(r"首次出现|第一次出现", goal))
             and all(path.lower().endswith(".csv") for path in (originals[0], cleaned[0]))):
         return {}
     texts = []
@@ -3737,6 +3880,114 @@ def _population_comparison(ctx, services, originals: Sequence[str], cleaned: Seq
             return {}
         texts.append(str(result.output.get("text") or ""))
     return population_evidence(goal, *texts)
+
+
+def _bound_calculation(
+    ctx: NodeContext, services: NodeServices, files: Sequence[str],
+) -> Calculation | None:
+    extras = services.extras or {}
+    if (not services.tools or "experiment_study" in (ctx.inputs.get("params") or {})
+            or extras.get("device_experiment_files")
+            or (ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}).get("lane_id")):
+        return None
+    data = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    inputs = extras.get("experiment_inputs") or {}
+    uploads = data.get("staged_attachments") or inputs.get("attachments")
+    return bind_calculation(_user_goal(ctx), files, uploads, _workspace_reader(ctx, services))
+
+
+def _calculation_verifier(
+    ctx: NodeContext, services: NodeServices, files: Sequence[str],
+    experiment: Mapping[str, Any], focus: Sequence[Mapping[str, Any]],
+    samples: list[str] | None = None,
+) -> tuple[str, str, str] | None:
+    review = experiment.get("review") or {}
+    rerun = review.get("rerun") or {}
+    receipts = experiment.get("calculation_output_sha256")
+    # A reproducible but disputed result needs independent evidence too. The
+    # experiment's blockers remain intact for G3, regardless of this script.
+    accepted = review.get("verdict") == "accept" and not review.get("stalemate")
+    disputed = (review.get("verdict") == "reject" and review.get("executed") is True
+                and review.get("stalemate") is True and _unresolved_blockers(review))
+    if (not isinstance(receipts, Mapping) or len(receipts) != 1
+            or not (accepted or disputed) or rerun.get("executed") is not True
+            or rerun.get("consistent") is not True):
+        return None
+    ident, digest = next(iter(receipts.items()))
+    result = (experiment.get("adopted_output_paths") or {}).get(ident)
+    if not result or not isinstance(digest, str) or not isinstance(ident, str):
+        return None
+    calculation = _bound_calculation(ctx, services, files)
+    if not calculation:
+        return None
+    statements = {item["id"]: str(item.get("text") or "") for item in focus}
+    metrics = experiment.get("metrics") or {}
+    source = calculation.source(result, digest, metrics, list(statements), statements)
+    if not source:
+        return None
+    recorded = experiment.get("calculation_record")
+    record = calculation_record(
+        calculation, metrics,
+        include_rank_counts=not isinstance(recorded, Mapping) or "rank_counts" in recorded,
+    )
+    binding = calculation_binding(record, ident, digest, calculation.evidence_note())
+    if samples is not None and record == experiment.get("calculation_record"):
+        sample = calculation.review_files(
+            result, digest, _workspace_reader(ctx, services, require_complete=True),
+        )
+        if sample:
+            samples.append(sample)
+    return source, binding, calculation.review_locations
+
+
+def _original_group_holdout(
+    ctx: NodeContext, services: NodeServices, files: Sequence[str],
+) -> GroupHoldout | None:
+    rule = group_order(_user_goal(ctx))
+    if not rule or len(files) != 1 or not files[0].lower().endswith(".csv") or not services.tools:
+        return None
+    data = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    inputs = (services.extras or {}).get("experiment_inputs") or {}
+    attachments = data.get("staged_attachments") or inputs.get("attachments")
+    if not isinstance(attachments, list) or len(attachments) != 1:
+        return None
+    item = attachments[0]
+    if (not isinstance(item, Mapping) or not item.get("artifact_id") or not item.get("sha256")
+            or files[0] != "data/" + str(item.get("name") or "")):
+        return None
+    try:
+        text = _workspace_reader(ctx, services)(files[0])
+    except OSError:
+        return None
+    return group_holdout(text, item["sha256"], *rule)
+
+
+def _unchanged_table_evidence(
+    ctx: NodeContext, services: NodeServices | None, data_files: Sequence[str],
+    candidates: Sequence[str], table: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if (not services or not services.tools or not table or len(data_files) != 1
+            or list(candidates) != [table["path"]] or not table["path"].lower().endswith(".csv")):
+        return {}
+    inputs = (services.extras or {}).get("experiment_inputs") or {}
+    attachments = inputs.get("attachments")
+    if not isinstance(attachments, list) or len(attachments) != 1:
+        return {}
+    upload = attachments[0]
+    if (not isinstance(upload, Mapping) or not upload.get("artifact_id")
+            or data_files[0] != "data/" + str(upload.get("name") or "")
+            or not table.get("sha256") or table["sha256"] != upload.get("sha256")):
+        return {}
+    evidence: dict[str, Any] = {"原表与清洗表字节一致": True}
+    try:
+        original = _workspace_reader(ctx, services, require_complete=True)(data_files[0])
+    except OSError:
+        return evidence
+    if facts := unchanged_csv_facts(
+        original, table["sha256"], table["rows"], expected_header=table.get("header") or "",
+    ):
+        evidence["全表实测"] = facts
+    return evidence
 
 
 class DataPreparationNode(LlmSkillNode):
@@ -3782,9 +4033,31 @@ class DataPreparationNode(LlmSkillNode):
         table_note, measured_summary, original_rows = _profile_data_tables(ctx, services, data_files)
         note = table_note + _workbook_context(ctx, services)
         goal = _user_goal(ctx)
+        # Reuse the same read-only snapshot for planning and script checks. A
+        # first-row preview alone cannot establish the codes used by a column.
+        preview = None
+        if (original_rows and len(data_files) == 1 and data_files[0].lower().endswith(".csv")
+                and _stdlib_csv_summary(goal, _summary_scopes(goal))):
+            headers: dict[str, str] = {}
+            tables: dict[str, str] = {}
+            material = _data_file_material(
+                ctx, services, data_files, first_lines=headers, complete_tables=tables,
+            )
+            preview = (material, headers, tables)
+            observed = observed_outcomes(goal, tables.get(data_files[0], ""), original_rows)
+            if observed:
+                field_name, values = observed
+                facts = "\n上传原表实测取值（去重前，仅作数据）：" + json.dumps(
+                    {field_name: values}, ensure_ascii=False
+                )
+                facts += outcome_rule_note(goal)
+                measured_summary += facts
+                note += facts + "。保持原始编码，不能把非命中值替换为猜测的同义词。"
         population_note = _rate_population_note(goal)
         if population_note:
             note += f"\n用户原始要求：{goal}\n{population_note}"
+        if not _descriptive_only(goal):
+            note += preparation_guidance(goal)
         if input_note:
             note += "\n" + input_note + "。这些表缺少可用原件，应收窄结论。"
         if note:
@@ -3808,20 +4081,25 @@ class DataPreparationNode(LlmSkillNode):
                 and not re.search(r"(不得|禁止|不能|全部|所有|未命中)", step)
                 else step for step in outputs["preparation_steps"]
             ]
-        cleaning, produced = self._execute_cleaning(ctx, services, outputs, data_files, original_rows)
+        cleaning, produced = self._execute_cleaning(
+            ctx, services, outputs, data_files, original_rows, preview=preview
+        )
         review = cleaning.get("review") or {}
         # For an explicitly defined rate, dropping much of the denominator requires
         # re-deriving eligibility from the original records, even after model approval.
         disputed_population = bool(
             population_note and original_rows and data_files
             and cleaning.get("rows_after") is not None
-            and float(cleaning.get("rows_deleted_ratio") or 0) > G2_ROW_DELETION_THRESHOLD
+            and not cleaning.get("verified_first_records")
+            and deletion_above_threshold(cleaning)
         )
         if (self._automatic_resolution and cleaning.get("status") == "passed"
                 and (disputed_population or review.get("stalemate") or _unresolved_blockers(review))):
             # Preserve the review and diagnostic artifacts, but never pin a rejected table.
             cleaning.update(status="failed", summary=_FAILED_CLEANING_SUMMARY, adopted_artifacts=[],
                             cleaned_files=[], figures=[])
+            cleaning.pop("table_receipt", None)
+            cleaning.pop("verified_first_records", None)
             outputs["progress_note"] = "清洗结果未通过复核，已排除清洗产物，后续实验使用上传原表。"
             if disputed_population:
                 outputs["progress_note"] = (
@@ -3830,6 +4108,13 @@ class DataPreparationNode(LlmSkillNode):
                 )
                 cleaning["rejected_steps"] = outputs.get("preparation_steps", [])
                 outputs["preparation_steps"] = ["从原表按题面重新判定有效样本。", population_note]
+        proof = cleaning.get("verified_first_records")
+        if preview and isinstance(proof, dict):
+            profile = first_record_profile(
+                goal, preview[2].get(data_files[0], ""), original_rows, proof,
+            )
+            if profile:
+                proof["field_counts"] = profile
         outputs["cleaning"] = cleaning
         # The service supplies the effective upload name after staging. It can
         # differ from the registry name and is part of the cleaning script's input.
@@ -3866,9 +4151,10 @@ class DataPreparationNode(LlmSkillNode):
         self,
         ctx: NodeContext,
         services: NodeServices,
-        parsed: Mapping[str, Any],
+        parsed: dict[str, Any],
         data_files: Sequence[str],
         original_rows: int | None,
+        *, preview: tuple[str, dict[str, str], dict[str, str]] | None = None,
     ) -> tuple[dict[str, Any], list[Any]]:
         """清洗沙盒（子代理）→ 验收通过后进生成者-评审者环；返回 (cleaning, 产物引用)。
 
@@ -3907,11 +4193,54 @@ class DataPreparationNode(LlmSkillNode):
         ):
             return skipped(f"清洗指定的 {language} 运行时未通过本机探测")
         template_id = sandbox_template_id(CLEANING_PROMPT_ID, language)
+        goal = _user_goal(ctx)
+        scopes = _summary_scopes(goal)
+        if (language == "python" and len(data_files) == 1
+                and data_files[0].lower().endswith(".csv")
+                and "experiment_study" not in (ctx.inputs.get("params") or {})
+                and not (services.extras or {}).get("device_experiment_files")
+                and _stdlib_csv_summary(goal, scopes)):
+            template_id = "data_cleaning.sandbox.descriptive"
         try:
             template = self._registry.get(template_id)
         except KeyError:
             return skipped(f"缺少清洗模板 {template_id}")
         tool_names = sandbox_tool_names(language)
+        original_headers: dict[str, str] = {}
+        # Snapshot before running any generated code. Only two preview lines
+        # reach the prompt; use the rest for local checks on complete CSVs.
+        tables: dict[str, str] = {}
+        descriptive_csv = template_id == "data_cleaning.sandbox.descriptive"
+        check_table = (
+            len(data_files) == 1 and data_files[0].lower().endswith(".csv")
+            and original_rows and (first_record_key(goal) or descriptive_csv)
+        )
+        if preview is not None:
+            data_material, original_headers, tables = preview
+        else:
+            data_material = _data_file_material(
+                ctx, services, data_files, first_lines=original_headers,
+                complete_tables=tables if check_table else None,
+            )
+        selection = FirstRecords.capture(
+            goal, tables[data_files[0]], original_rows,
+            descriptive_csv=descriptive_csv,
+        ) if tables else None
+        population = _rate_population_note(goal)
+        if selection and selection.preserve_values:
+            # The exact retention rule supersedes the generic denominator hint.
+            # Keep the measured profile intact for the writer and the reviewer.
+            if population:
+                parsed["profile_summary"] = str(parsed.get("profile_summary") or "").removesuffix(
+                    "\n" + population
+                )
+                population = ""
+            parsed.update(
+                preparation_steps=selection.preparation_steps(),
+                missing_value_strategy="保留原字段中的空值，不插补。",
+                outlier_strategy="不额外筛行或修改字段值。",
+                derived_features=[],
+            )
         plan_slice = {
             key: parsed.get(key)
             for key in (
@@ -3925,14 +4254,47 @@ class DataPreparationNode(LlmSkillNode):
         }
         if original_rows is not None:
             plan_slice["measured_rows_before"] = original_rows
-        goal = _user_goal(ctx)
         if goal:
             plan_slice["user_requirements"] = goal
+            if not _descriptive_only(goal) and (guidance := preparation_guidance(goal)):
+                plan_slice["stage_scope"] = guidance.strip()
         if language == "python" and _stdlib_only(ctx):
             plan_slice["stdlib_only"] = True
+        program = ""
+        extras = services.extras or {}
+        if (language == "python" and not selection and not descriptive_csv
+                and (ctx.attempt == 1 or ctx.restarting_after_interruption)
+                and not ctx.iteration_feedback and not extras.get("memo_user_notes")
+                and not extras.get("device_experiment_files")
+                and not (extras.get("table_staging") or {}).get("issues")
+                and not (ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}).get("lane_id")
+                and "experiment_study" not in (ctx.inputs.get("params") or {})):
+            program = preparation_script(
+                goal, data_files, (extras.get("experiment_inputs") or {}).get("attachments"),
+                _workspace_reader(ctx, services), original_rows,
+            )
+        if program:
+            # Keep the proposed plan and its caveats visible to both reviewers.
+            # The solver has not run yet. Check the input contract only.
+            plan_slice["stage_scope"] = str(plan_slice.get("stage_scope") or "") + (
+                "\n本题要求保留全部记录。先核对登记的原件、字段类型、非空条件及适用的编号规则，"
+                "按原值和原序写出清洗表。若检查通过，不插补或删行。"
+                "这不能排除异常值或样本偏差。划分、指标变换与计算由实验阶段完成。"
+            )
+        original_header = original_headers.get(data_files[0]) if len(data_files) == 1 else None
+        holdout = (
+            _original_group_holdout(ctx, services, data_files) if language == "python" else None
+        )
+
+        def cleaning_problem(code: str) -> str:
+            issue = csv_header_problem(code)
+            if issue or not holdout or holdout.rows == holdout.groups:
+                return issue
+            return group_slice_problem(code, holdout.groups)
+
         system_prompt = template.render({
             "preparation_plan": json.dumps(plan_slice, ensure_ascii=False),
-            "data_files": _data_file_material(ctx, services, data_files) + _workbook_context(ctx, services),
+            "data_files": data_material + _workbook_context(ctx, services),
         })
         target_columns = [
             str(col).strip()
@@ -3955,25 +4317,36 @@ class DataPreparationNode(LlmSkillNode):
         last_envelope: dict[str, Any] = {}
 
         def sandbox_wave(
-            brief_suffix: str | None, max_runs: int | float
+            brief_suffix: str | None, max_runs: int | float, repair_source: str = "",
         ) -> _SandboxWaveResult | None:
             """一次经监督者派发的清洗沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
             final_answer: dict[str, Any] = {}
             brief = tool_protocol_note(tool_names)
+            if holdout:
+                brief += "\n" + holdout.guidance()
+            if scopes:
+                brief += (
+                    "\n只写题面指定的 cleaned/ 清洗表并报告影响统计。"
+                    "分组汇总和 results.csv 由实验阶段生成。"
+                    "确认清洗文件和影响统计后直接返回 summary，不要重跑同一脚本。"
+                )
             if _stdlib_only(ctx) and language == "python":
                 brief += ("\n只用 Python 标准库，导入 csv、json、os。先按题面处理缺失项，再转换数值。"
                           "业务统计表由实验阶段生成，本阶段只写 cleaned/。未要求图件时跳过绘图和图目录检查。"
                           "清洗表与影响统计自查完成后直接返回 summary，勿重复执行相同脚本。")
-            if population := _rate_population_note(goal):
+            if population:
                 brief += "\n" + population
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:cleaning",
+                retry_source=repair_source,
                 expects_metrics=True,
                 repair_gaps=lambda evidence: (
-                    frozenset(_impact_stats_problems(evidence.metrics, original_rows))
+                    frozenset(_cleaning_problems(
+                        evidence, original_rows, original_header, selection,
+                    ))
                     if evidence.last_run is not None and evidence.last_run.ok else frozenset()
                 ),
                 goal="按数据准备方案清洗 data/ 数据文件，产出 cleaned/ 数据与影响面统计",
@@ -3991,7 +4364,9 @@ class DataPreparationNode(LlmSkillNode):
                             "打印影响面统计标记行 OMM_METRICS_JSON"
                             "（rows_before/rows_after/imputed_columns）"
                         ),
-                        check=lambda evidence: _impact_stats_check(evidence, original_rows),
+                        check=lambda evidence: _impact_stats_check(
+                            evidence, original_rows, original_header, selection
+                        ),
                     ),
                 ),
                 seeds=dict(SANDBOX_SEEDS),
@@ -4011,12 +4386,22 @@ class DataPreparationNode(LlmSkillNode):
                 report = run_sandbox_task(
                     task,
                     chat=chat,
+                    initial_source=program if brief_suffix is None else "",
+                    initial_answer={
+                        "summary": "已核对输入字段，逐字节比对原表和清洗表，保留全部记录，未插补。",
+                    } if program else None,
                     execute_tools=executor,
                     workspace_files=lambda: _workspace_files(ctx, services),
                     read_text=_workspace_reader(ctx, services),
                     env_fingerprint=fingerprint,
                     publish_code=_publish_code_callback(
                         ctx, services, capture, script_filename("cleaning", language), language
+                    ),
+                    check_source=cleaning_problem if language == "python" else None,
+                    prepare_source=(
+                        (lambda code: prepare_cleaning_source(
+                            code, preserve_newlines=bool(selection and selection.preserve_values),
+                        )) if template_id == "data_cleaning.sandbox.descriptive" else None
                     ),
                     cancelled=cancelled,
                     on_final_answer=final_answer.update,
@@ -4026,6 +4411,12 @@ class DataPreparationNode(LlmSkillNode):
                     on_narrative_rewrite=_narrative_note(services, template_id),
                     on_result_selected=capture.observe,
                     on_reuse=_reuse_note(services, template_id),
+                    on_repair_stalled=_repair_stalled_note(services, template_id),
+                )
+                # A user or model edit, even one producing identical metrics,
+                # must receive the ordinary cleaning review and tool briefing.
+                capture.verified_preparation = bool(
+                    program and brief_suffix is None and capture.code == program
                 )
                 return ResultEnvelope(
                     status="done",
@@ -4077,7 +4468,10 @@ class DataPreparationNode(LlmSkillNode):
                 services,
                 supervisor,
                 self._registry,
-                self._review_spec(ctx, plan_slice, data_files, target_columns, language, services=services),
+                self._review_spec(
+                    ctx, plan_slice, data_files, target_columns, language,
+                    services=services, selection=selection,
+                ),
                 first=first,
                 sandbox_wave=sandbox_wave,
                 max_runs=total_runs,
@@ -4114,6 +4508,12 @@ class DataPreparationNode(LlmSkillNode):
                 for ident in cleaning["adopted_artifacts"]
                 if ident in capture.history and _is_cleaned_table(path := capture.artifact_paths.get(ident, ""))
             ]
+            shape = capture.table_receipt
+            if shape and original_rows is not None and shape["rows"] == cleaning["rows_after"]:
+                cleaning["table_receipt"] = shape
+                if (selection and shape["artifact_id"] in cleaning["adopted_artifacts"]
+                        and (verified := selection.receipt(shape, impact))):
+                    cleaning["verified_first_records"] = verified
         if review is not None:
             cleaning["review"] = review
         return cleaning, produced
@@ -4126,6 +4526,7 @@ class DataPreparationNode(LlmSkillNode):
         target_columns: Sequence[str],
         language: str = "python",
         *, services: NodeServices | None = None,
+        selection: FirstRecords | None = None,
     ) -> _ReviewSpec:
         """清洗审稿口径：材料 = 准备方案 / 数据文件 / 脚本正文 / 影响面 / 复跑 / 清洗摘要 / 上一轮反馈。"""
         script_path = f"steps/{ctx.step_id}/{script_filename('main', language)}"
@@ -4142,6 +4543,16 @@ class DataPreparationNode(LlmSkillNode):
             candidates = [path for path in files if _is_cleaned_table(path)]
             if facts := _population_comparison(ctx, services, data_files, candidates):
                 impact["population_evidence"] = facts
+            table = capture.table_receipt
+            impact.update(_unchanged_table_evidence(ctx, services, data_files, candidates, table))
+            if (selection and table and candidates == [table["path"]]
+                    and (verified := selection.receipt(table, impact))):
+                impact["首次记录实测"] = (
+                    f"原表 {selection.input_rows} 行，按 {selection.column} "
+                    f"有 {len(selection.first)} 个不同键，"
+                    f"后续重复 {verified['duplicates']} 行。清洗表每键恰好一行，"
+                    "全部逐列匹配原文件中该键首次出现的记录。此结论仅适用于本次产物，仍须检查脚本。"
+                )
             return {
                 "preparation_plan": json.dumps(dict(plan_slice), ensure_ascii=False),
                 "data_files": "\n".join(f"- {path}" for path in data_files),
@@ -4173,7 +4584,7 @@ class DataPreparationNode(LlmSkillNode):
             progress_kind="cleaning_review",
             task_label="cleaning_review",
             toolset=REVIEWER_TOOL_NAMES,
-            focus=CLEANING_REVIEW_FOCUS,
+            focus=CLEANING_REVIEW_FOCUS + str(plan_slice.get("stage_scope") or ""),
             materials=materials,
             context_slice=context_slice,
             static_profile=CLEANING_STATIC_PROFILE,
@@ -4195,8 +4606,18 @@ class DataPreparationNode(LlmSkillNode):
             return None
         triggers: list[str] = []
         ratio = float(cleaning.get("rows_deleted_ratio") or 0.0)
-        if ratio > G2_ROW_DELETION_THRESHOLD:
-            triggers.append(f"删除了 {ratio:.1%} 的数据行（阈值 5%）")
+        if deletion_above_threshold(cleaning):
+            before, after = cleaning.get("rows_before"), cleaning.get("rows_after")
+            if (type(before) is int and type(after) is int
+                    and f"{ratio:.1%}" == f"{G2_ROW_DELETION_THRESHOLD:.1%}"):
+                triggers.append(f"原表 {before} 行，删除 {before - after} 行，比例超过 5%")
+            else:
+                triggers.append(f"删除了 {ratio:.1%} 的数据行（阈值 5%）")
+            if verified := cleaning.get("verified_first_records"):
+                triggers.append(
+                    f"已逐列核对，按 {verified['column']} 保留首条，共移除 "
+                    f"{verified['duplicates']} 条后续重复记录"
+                )
         imputed_targets = list(cleaning.get("imputed_target_columns") or [])
         if imputed_targets:
             triggers.append(f"目标列被插补（{'、'.join(imputed_targets)}）")
@@ -4259,7 +4680,7 @@ def _impact_stats_problems(metrics: Mapping[str, Any], original_rows: int | None
     return problems
 
 
-def _cleaned_table_check(evidence) -> tuple[bool, str]:
+def _cleaned_table_check(evidence: SandboxEvidence) -> tuple[bool, str]:
     tables = {path for path in evidence.files if _is_cleaned_table(path)}
     last = evidence.last_run
     # Runners with capture metadata must have actually published these bytes in
@@ -4269,9 +4690,43 @@ def _cleaned_table_check(evidence) -> tuple[bool, str]:
     return bool(tables), "；".join(sorted(tables)) or "本次运行未产出 cleaned/ 下的 CSV、TSV、XLSX 或 JSON 数据"
 
 
-def _impact_stats_check(evidence, original_rows: int | None = None) -> tuple[bool, str]:
+def _cleaning_problems(
+    evidence: SandboxEvidence, original_rows: int | None, original_header: str | None,
+    first: FirstRecords | None = None,
+) -> list[str]:
+    problems = _impact_stats_problems(evidence.metrics, original_rows)
+    table = measured_cleaned_table(getattr(evidence, "last_run", None))
+    reported = evidence.metrics.get("rows_after")
+    if original_rows is None or not table or type(reported) is not int:
+        return problems
+    # A headerless export may have one more record. Only reject this off-by-one
+    # when the first record is confirmed by the actual input header.
+    rows = table["rows"]
+    if (first and table["path"].lower().endswith(".csv") and table["path"] in evidence.files
+            and evidence.last_run and any(
+                ref.artifact_id == table["artifact_id"] and ref.size <= _WORKSPACE_READ_PAGE_CHARS
+                for ref in evidence.last_run.artifacts
+            )):
+        try:
+            problem = first.problem(evidence.read_text(table["path"]), rows, table["sha256"])
+        except (OSError, UnicodeError):
+            problem = None  # No complete comparison; the regular artifact checks still apply.
+        if problem:
+            problems.append(problem)
+    if reported != rows and (reported != rows + 1 or original_header == table["header"]):
+        problems.append(
+            f"{table['path']} 按首行为表头实测 {rows} 行，rows_after 却是 {reported}。"
+            "请在全部清洗步骤完成后对实际导出的表计数，核对导出范围与表头。"
+        )
+    return problems
+
+
+def _impact_stats_check(
+    evidence: SandboxEvidence, original_rows: int | None = None, original_header: str | None = None,
+    first: FirstRecords | None = None,
+) -> tuple[bool, str]:
     metrics = evidence.metrics
-    problems = _impact_stats_problems(metrics, original_rows)
+    problems = _cleaning_problems(evidence, original_rows, original_header, first)
     if problems:
         return False, "影响面统计不合格：" + "；".join(problems)
     return True, (
@@ -4325,7 +4780,8 @@ def _published_artifacts(
 
 
 def _review_repair_source_note(
-    ctx: NodeContext, services: NodeServices, capture: _SandboxCapture, language: str
+    ctx: NodeContext, services: NodeServices, capture: _SandboxCapture, language: str,
+    *, editable: bool = False,
 ) -> str:
     """Give each repair the reviewed source, not a possibly overwritten main.py."""
     code = capture.code
@@ -4339,8 +4795,13 @@ def _review_repair_source_note(
         "先完整读取基线（分段读取直到 truncated=false），逐项定位审查意见后局部修改，"
         "保留不涉及问题的计算、检查 id、阈值和真实失败结果。"
         "不要仅凭实验摘要重新拼写整段检验；也不能只提交启动器或旧指标。"
-        "修改后将完整脚本正文交给运行工具，重新生成所需产物并接受复审。"
+        "修改后必须执行完整脚本，重新生成所需产物并接受复审。"
     )
+    if editable:
+        instructions += (
+            "小范围修正可用 python_run 的 replace 参数修改基线中唯一匹配的片段。"
+            "执行器会校对摘要并运行修正后的完整脚本。若需多处修改则提交完整源码。"
+        )
     if services.tools is not None:
         result = services.tools.invoke(
             ctx.run_id, ctx.step_id, WS_WRITE_TOOL, {"path": path, "text": code}
@@ -4394,10 +4855,57 @@ class _ReviewSpec:
     #: 静态检查按它决定查还是如实「未执行」。
     language: str = "python"
     criteria_registered: bool = False
+    experiment_sample: Callable[[Mapping[str, Any], Callable[[str], str]], str] | None = None
+
+
+def _execution_digest(output: Mapping[str, Any], key: str) -> dict[str, str]:
+    if "executed_script_sha256" not in output:
+        return {}
+    digest = output["executed_script_sha256"]
+    valid = isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+    return {key: digest if valid else ""}
+
+
+def _summary_table_comparison(
+    ctx: NodeContext, capture: _SandboxCapture, adopted: Sequence[str], result: ToolResult,
+) -> dict[str, str] | None:
+    """Match the declared CSV to an immutable receipt from each execution."""
+    if ctx.state not in (TaskState.DATA_PREPARATION, TaskState.EXPERIMENTING):
+        return None
+    goal = _user_goal(ctx)
+    # A repeatable aggregate alone cannot establish that the adopted CSV
+    # still contains the same observations or per-record predictions.
+    retained_input = (ctx.state == TaskState.DATA_PREPARATION and "保留全部记录" in goal
+                      and shared_computation(goal))
+    if not adopted or not (capture.calculation_note or retained_input or _summary_scopes(goal)):
+        return None
+    expected = "results.csv"
+    if ctx.state == TaskState.DATA_PREPARATION:
+        if not capture.table_receipt:
+            return None
+        expected = capture.table_receipt["path"]
+    original = [
+        capture.history[ident] for ident in adopted
+        if ident in capture.history and capture.artifact_paths.get(ident) == expected
+    ]
+    if len(original) != 1 or not re.fullmatch(r"[a-f0-9]{64}", original[0].sha256):
+        return None
+    receipt = {"path": expected, "original": original[0].sha256}
+    current = [
+        ref.sha256 for ref in result.artifacts
+        if result.artifact_paths.get(ref.artifact_id) == expected and ref.kind == "table"
+    ]
+    if len(current) == 1 and re.fullmatch(r"[a-f0-9]{64}", current[0]):
+        return {**receipt, "rerun": current[0],
+                "status": "matched" if current[0] == receipt["original"] else "changed"}
+    if "workspace_unchanged" in result.output or result.artifact_paths:
+        return {**receipt, "status": "unverified"}
+    return None
 
 
 def _rerun_check(
-    ctx: NodeContext, services: NodeServices, capture: _SandboxCapture, language: str = "python"
+    ctx: NodeContext, services: NodeServices, capture: _SandboxCapture, language: str = "python",
+    *, adopted: Sequence[str] = (),
 ) -> dict[str, Any]:
     """确定性复跑核对：同一份最终脚本再跑一次，指标逐键比对首跑。
 
@@ -4422,14 +4930,18 @@ def _rerun_check(
         "text": "正在复跑已验收脚本，核对指标的可复现性；完整实验可能需要较长时间。",
     })
     arguments: dict[str, Any] = {"code": capture.code}
+    if language == "python" and capture.verification:
+        arguments["_verification"] = capture.verification
     tool_name = PYTHON_TOOL_NAME if language == "python" else CODE_RUN_TOOL_NAME
     if tool_name == CODE_RUN_TOOL_NAME:
         arguments["language"] = language
     if ctx.state in _FIGURE_LAYOUT_POLICY:
         arguments["check_figure_layout"] = _FIGURE_LAYOUT_POLICY[ctx.state]
-    if capture.device_execution and (rerun := services.extras.get("device_review_tool")):
-        result = rerun(capture.device_execution["job_id"], tool_name, arguments)
+    if capture.device_execution and (device_review := services.extras.get("device_review_tool")):
+        result = device_review(capture.device_execution["job_id"], tool_name, arguments)
     else:
+        if services.tools is None:
+            return {"executed": False, "reason": "未配置本地复跑工具"}
         result = services.tools.invoke(ctx.run_id, ctx.step_id, tool_name, arguments)
     if not result.ok or (result.output or {}).get("exit_code", 0) != 0:
         output = result.output or {}
@@ -4475,6 +4987,30 @@ def _rerun_check(
             rerun["output_comparison"] = comparison
         if "environment_comparison" in output:
             rerun["environment_comparison"] = output["environment_comparison"]
+    elif comparison := _summary_table_comparison(ctx, capture, adopted, result):
+        rerun["table_comparison"] = comparison
+        if comparison["status"] != "matched":
+            rerun["consistent"] = False
+            if comparison["status"] == "changed":
+                rerun["diff"].append("复跑的 CSV 与首跑采用表内容不同，请核对写入顺序和数据来源。")
+            else:
+                rerun["diff"].append("未取得同路径 CSV 的复跑回执，无法确认是否重建了结果表。")
+    repeated = _execution_digest(result.output or {}, "rerun")
+    if capture.script_receipt or repeated:
+        comparison = {
+            "source": hashlib.sha256(capture.code.encode("utf-8")).hexdigest(),
+            **capture.script_receipt, **repeated,
+        }
+        if "\r" in capture.code:
+            comparison["text_sha256"] = script_text_sha256(capture.code)
+        status = script_comparison_status(comparison)
+        rerun["script_comparison"] = {**comparison, "status": status}
+        if status != "matched":
+            rerun["consistent"] = False
+            rerun["diff"].append(
+                "首跑、提交、归档或复跑脚本字节不同，不能用其他版本的结果证明当前实现。"
+                if status == "changed" else "执行脚本的摘要回执不完整，无法核对版本。"
+            )
     if ignored:
         # 不参与比对的耗时类差异：单列进复跑材料，审稿人看得到忽略了什么
         rerun["ignored"] = ignored
@@ -4590,8 +5126,20 @@ def _spawn_reviewer(
         if budgets.max_total_tokens <= 0 or budgets.max_wall_clock_s <= 0:
             return None, 0, "专项复核预算不足"
         budgets = replace(budgets, max_llm_calls=1, max_sandbox_runs=0)
-    template = registry.get(spec.prompt_id)
+    prompt_id = spec.prompt_id
+    if capture.calculation_note and prompt_id in (REVIEW_PROMPT_ID, ROBUSTNESS_REVIEW_PROMPT_ID):
+        variant = prompt_id.removesuffix(".default") + ".calculation"
+        if variant in registry.ids():
+            prompt_id = variant
+    template = registry.get(prompt_id)
     files = _workspace_files(ctx, services)
+    if capture.calculation_note:
+        files = _text_candidates(files)
+        if (not specialist and prompt_id == "experiment_review.calculation"
+                and spec.experiment_sample):
+            capture.review_file_sample = spec.experiment_sample(
+                rerun, _workspace_reader(ctx, services, require_complete=True),
+            )
     variables = spec.materials(capture, final_answer, rerun, files)
     if artifact_note and "workspace_files" in variables:
         variables["workspace_files"] = artifact_note.strip() + "\n\n工作区可见文件：\n" + variables["workspace_files"]
@@ -4642,6 +5190,40 @@ def _spawn_reviewer(
     context = spec.context_slice(capture, rerun, round_no)
     label = spec.task_label
     goal = spec.goal
+    paired = prompt_id == "validating_review.calculation"
+    if paired and capture.calculation_note:
+        system_prompt = compact_check_echo(
+            system_prompt, variables, capture.stdout, capture.metrics,
+        )
+    lossless = (
+        not specialist and prompt_id == CLEANING_REVIEW_PROMPT_ID
+        and capture.verified_preparation
+        and (rerun.get("script_comparison") or {}).get("status") == "matched"
+        and spec.language == "python" and toolset == REVIEWER_TOOL_NAMES
+        and cleaning_review_ready(
+            system_prompt, variables, capture.code, capture.table_receipt, rerun,
+        )
+    )
+    supplied = bool(
+        not specialist and (paired or prompt_id == "experiment_review.calculation")
+        and variables.get("checks_code" if paired else "experiment_code") == capture.code
+        and (rerun.get("script_comparison") or {}).get("status") not in ("changed", "unverified")
+        and capture.calculation_note and capture.review_file_sample
+        and capture.review_file_sample in system_prompt
+        and len(visible_script_sources(system_prompt, variables)) == (2 if paired else 1)
+    )
+    calculation_guidance = ""
+    if capture.calculation_note:
+        calculation_guidance = (
+            "\n本轮为题面明确给定算法的计算。请逐项检查约束、数据来源、代码和证据。"
+            "文件清单只展示文本候选，ws_read 不能读图片。只查与本次计算相关的输入和交付物。"
+            "整表计算请审查脚本和运行回执，按具体疑点抽查行键、边界和反例，避免逐页抄读全表。"
+            "若认为某项与独立核算矛盾，指出实际记录或构造最小反例，分别列出应得与实得值。"
+            "泄漏、伪造或缺证要指出具体数据流或缺口。变量名差异须核对定义、单位及输出映射，"
+            "同义变量、未使用导入和无随机操作时未用种子本身只属可读性问题。"
+            + ("" if capture.calculation_note in system_prompt else capture.calculation_note)
+        )
+
     if specialist:
         label += ":" + specialist
         goal = ROLES[specialist]
@@ -4653,8 +5235,64 @@ def _spawn_reviewer(
             "只依据本轮材料，不能调用工具。按原有 JSON 格式一次作答。"
             "阻断意见须有具体 location、可核对的 issue 和可操作的 fix_hint，缺少证据时说明限制。"
         )
+    elif lossless:
+        brief = cleaning_review_brief(spec.focus, tool_rounds)
+    elif supplied:
+        # The usual reviewer briefing starts with a directory exploration
+        # protocol. Here the scripts and receipt-backed samples are visible
+        # already. Keep the same tools and budget available for any gap.
+        def read_step(path: str, limit: int) -> Mapping[str, Any]:
+            if services.tools is None:
+                return {}
+            result = services.tools.invoke(
+                ctx.run_id, ctx.step_id, "ws_read", {"path": path, "limit": limit},
+            )
+            return (result.output or {}) if result.ok else {}
+
+        copies = (
+            script_copy_note(files, variables, system_prompt, read_step)
+            if "ws_read" in toolset and tool_rounds > 0 else ""
+        )
+        brief = calculation_review_brief(
+            toolset, spec.focus + calculation_guidance, copies,
+            paired=paired, max_tool_rounds=tool_rounds,
+        )
     else:
         brief = reviewer_tool_brief(toolset, spec.focus, max_tool_rounds=tool_rounds)
+    if not supplied:
+        brief += calculation_guidance
+
+    contradictions: list[str] = []
+    disputed_findings: list[dict[str, Any]] = []
+    disputed_checks: dict[str, str] = {}
+
+    def validate_review(value: Any) -> list[str]:
+        problems = validate(value, template.output_schema)
+        if problems or not capture.calculation_note:
+            return problems
+        contradictions[:] = review_problems(
+            value, capture.metrics, verification=spec.progress_kind == "robustness_review",
+        )
+        if spec.progress_kind == "robustness_review":
+            if disputed_checks and value.get("verdict") == "accept":
+                cited = set(re.findall(r"\bobserved_\d+\b", value["summary"], re.ASCII))
+                if set(disputed_checks.values()) - cited:
+                    contradictions.append("撤回缺证意见须在 summary 逐项说明原检查编号与实测依据。")
+            elif disputed := disputed_observations(value, capture.metrics, rerun):
+                disputed_checks.update(disputed)
+                disputed_rows = [
+                    r for r in capture.metrics["checks"] if r["id"] in disputed.values()
+                ]
+                contradictions.append(
+                    "缺证意见未说明以下实际检查能否核验对应假设："
+                    + json.dumps(disputed_rows, ensure_ascii=False)
+                    + "。核对脚本的输入、分支、实测值和覆盖范围。若检查不足，请 reject，"
+                    "在 issue 指明检查编号及具体缺陷。若撤回意见，在 summary 逐项写检查编号与依据。"
+                )
+        if contradictions:
+            disputed_findings.extend(item for item in value["findings"]
+                                     if item.get("severity") in ("major", "blocker"))
+        return list(contradictions)
 
     def runner(_spec: SpawnSpec) -> ResultEnvelope:
         outcome = run_inner_loop(
@@ -4664,16 +5302,31 @@ def _spawn_reviewer(
                     Message(role="system", content=system_prompt),
                     Message(role="user", content=brief + _lane_review_issues(ctx, services)),
                 ),
-                validator=lambda value: validate(value, template.output_schema),
+                validator=validate_review,
                 parser=extract_json,
                 budget=loop_budget,
+                repeated_read_prompt=(
+                    "重复读取未获得新证据，工具核查已结束。仅根据已读证据按规定 JSON 提交审稿结论。"
+                    "无法核实的关键事项须明确列出，不得猜测或默认通过。"
+                ),
             ),
             chat=text_protocol_chat(
                 services.llm,
-                label=spec.prompt_id,
+                label=prompt_id,
+                review_scripts=(
+                    {key: variables[key] for key in ("experiment_code", "checks_code")
+                     if key in variables}
+                    if capture.calculation_note else (
+                        {"cleaning_code": variables["cleaning_code"]} if lossless else None
+                    )
+                ),
+                checks_path=f"steps/{ctx.step_id}/main.py" if supplied and paired else "",
+                observation_limit=loop_budget.max_observation_chars,
                 on_call=lambda: llm_calls.__setitem__("count", llm_calls["count"] + 1),
             ),
-            execute_tools=_bounded_tool_executor(ctx, services, toolset, tool_rounds),
+            execute_tools=_bounded_tool_executor(
+                ctx, services, toolset, tool_rounds, text_listing=bool(capture.calculation_note),
+            ),
             cancelled=_run_cancelled(services),
         )
         if not outcome.ok or outcome.value is None:
@@ -4700,6 +5353,19 @@ def _spawn_reviewer(
         # 装配 / 切片缺陷（E510 等）：审稿按未完成计，不炸消费方节点
         return None, llm_calls["count"], f"审稿子代理派发被拒（{exc.code.value}：{exc}）"
     if not envelope.ok or envelope.output is None:
+        cancelled = _run_cancelled(services)
+        if contradictions and not (cancelled and cancelled()):
+            # An inconsistent answer must not disappear as an optional, skipped review.
+            issue = "；".join(contradictions)
+            return normalize_verdict({
+                "verdict": "reject",
+                "summary": "独立审稿的裁决与证据登记仍不一致，不能确认通过。",
+                "findings": [{
+                    "id": "review_consistency", "severity": "blocker",
+                    "location": "独立审稿结论", "issue": issue,
+                    "fix_hint": "保留实测结果与未解决的意见，按原始要求复核证据和结论范围。",
+                }, *disputed_findings],
+            }), llm_calls["count"], ""
         detail = envelope.status
         if envelope.error_code:
             detail += f"，{envelope.error_code}"
@@ -4800,14 +5466,15 @@ def _run_review_loop(
     spec: _ReviewSpec,
     *,
     first: _SandboxWaveResult,
-    sandbox_wave: Callable[[str, int | float], _SandboxWaveResult | None],
+    sandbox_wave: Callable[[str, int | float, str], _SandboxWaveResult | None],
     max_runs: int | float,
     usage: dict[str, int],
     before_review: Callable[[_SandboxCapture], object] | None = None,
 ) -> tuple[dict[str, Any], _SandboxWaveResult]:
     """复跑核对 → 独立审稿 → 一票驳回退 R2 修复 → 复审 → 僵持。
 
-    返回 ``(review, 最终采用的那一波)``。``sandbox_wave(feedback, max_runs)`` 由消费方
+    返回 ``(review, 最终采用的那一波)``。
+    ``sandbox_wave(feedback, max_runs, repair_source)`` 由消费方
     提供（实验节点直跑、清洗 / 稳健性经监督者派发），返回 None 表示修复波没派出去；``max_runs``
     是阶段总额，不限次数时为 ``UNLIMITED``（余额也就一直不限）；
     ``usage["runs"|"waves"]`` 就地累加修复波的用量。僵持时保留最后一波**通过验收**的
@@ -4823,6 +5490,19 @@ def _run_review_loop(
     previous_veto = ""
     if panel:
         review["panel"] = {**ctx.inputs[PIN], "rounds": []}
+
+    def repair_wave(
+        feedback: str, remaining: int | float, reviewed: _SandboxCapture,
+    ) -> _SandboxWaveResult | None:
+        # Figures require a fresh output directory on every attempt. Other
+        # Python repairs can edit the precise source that received the veto.
+        editable = spec.language == "python" and spec.progress_kind != "paper_figure_review"
+        source = reviewed.code if editable else ""
+        note = _review_repair_source_note(
+            ctx, services, reviewed, spec.language, editable=bool(source.strip()),
+        )
+        return sandbox_wave(feedback + note, remaining, source)
+
     while True:
         rounds += 1
         # 静态检查（不烧模型）：阻断项不等审稿人——直接作为一条确定性驳回意见回沙盒修复波，
@@ -4858,10 +5538,8 @@ def _run_review_loop(
                     ),
                 })
                 break
-            repair = sandbox_wave(
-                static_feedback + _review_artifact_note(report, capture)
-                + _review_repair_source_note(ctx, services, capture, spec.language),
-                remaining_runs,
+            repair = repair_wave(
+                static_feedback + _review_artifact_note(report, capture), remaining_runs, capture,
             )
             if repair is None:
                 review.update({
@@ -4884,7 +5562,10 @@ def _run_review_loop(
             continue
         if before_review is not None:
             before_review(capture)
-        rerun = _rerun_check(ctx, services, capture, language=spec.language)
+        rerun = _rerun_check(
+            ctx, services, capture, language=spec.language,
+            adopted=report.get("adopted_artifacts", report.get("produced_artifacts")) or (),
+        )
         artifact_note = _review_artifact_note(report, capture)
         verdict, calls, error, previous_veto = _review_candidate(
             ctx, services, supervisor, registry, spec, capture, final_answer, rerun, rounds,
@@ -4894,12 +5575,26 @@ def _run_review_loop(
         reviewer_completed = verdict is not None
         device_check = bool(capture.device_execution) and spec.progress_kind == "experiment_review"
         figure_check = verdict is not None and spec.progress_kind == "paper_figure_review"
-        if (panel or device_check or figure_check) and rerun.get("executed") and not rerun.get("consistent"):
+        table_check = (rerun.get("table_comparison") or {}).get("status") in (
+            "changed", "unverified",
+        )
+        script_check = (rerun.get("script_comparison") or {}).get("status") in (
+            "changed", "unverified",
+        )
+        if (panel or device_check or figure_check or table_check or script_check) and (
+            rerun.get("executed") and not rerun.get("consistent")
+        ):
             # A measured discrepancy cannot be overruled by either reviewer.
             previous_veto = "reproduction"
-            if device_check:
+            if script_check:
+                evidence_id, location = "script_rerun", "执行脚本核对"
+                fix = "保留本轮完整脚本，用同一版本重新执行和复核，不能复用其他版本的回执。"
+            elif device_check:
                 evidence_id, location = "device_rerun", "设备复算核对"
                 fix = "核对随机种子、原始数据和导出顺序，修复后重新运行完整实验。"
+            elif table_check:
+                evidence_id, location = "table_rerun", "采用表复跑核对"
+                fix = "从固定输入重建同路径表格，保持字段、记录顺序和精度一致，不复用上次的输出。"
             elif figure_check:
                 evidence_id, location = "figure_rerun", "补图复跑核对"
                 fix = "根据上述事实修复并重跑完整画图脚本，保留真实来源数据。"
@@ -4960,6 +5655,11 @@ def _run_review_loop(
         _emit_progress(services, progress)
         if verdict["verdict"] == "accept":
             break
+        if capture.calculation_note and any(
+            row.get("id") == "review_consistency" for row in verdict["findings"]
+        ):
+            review.update(stalemate=True, reason="审稿意见相互矛盾，保留已有证据及阻断意见")
+            break
         remaining_runs = max_runs - usage["runs"]
         if rounds >= REVIEW_MAX_ROUNDS:
             review.update({
@@ -4973,10 +5673,9 @@ def _run_review_loop(
                 "reason": "R2 运行预算已尽，无法按审稿意见修复",
             })
             break
-        repair = sandbox_wave(
-            review_feedback(verdict["findings"], verdict["summary"], rerun) + artifact_note
-            + _review_repair_source_note(ctx, services, capture, spec.language),
-            remaining_runs,
+        repair = repair_wave(
+            review_feedback(verdict["findings"], verdict["summary"], rerun) + artifact_note,
+            remaining_runs, capture,
         )
         if repair is None:
             review.update({
@@ -5316,7 +6015,8 @@ def cleaning_reviewer_note(ctx: NodeContext) -> str:
     if previous is None:
         return "无"
     outputs, feedback = previous
-    cleaning = outputs.get("cleaning") if isinstance(outputs.get("cleaning"), Mapping) else {}
+    stored = outputs.get("cleaning")
+    cleaning = stored if isinstance(stored, Mapping) else {}
     facts: list[str] = []
     if cleaning.get("executed") and str(cleaning.get("status") or "") == "passed":
         bits: list[str] = []
@@ -5336,22 +6036,95 @@ def cleaning_reviewer_note(ctx: NodeContext) -> str:
     )
 
 
+def _counter_line_break(lines: list[str], error: SyntaxError) -> str | None:
+    """Restore one lost JSON escape between a count and its sibling elif."""
+    number = error.lineno or 0
+    if not 1 <= number <= len(lines) or error.msg != "invalid decimal literal":
+        return None
+    line = lines[number - 1]
+    match = re.fullmatch(
+        r"( +[A-Za-z_]\w* *\+= *1)n( +elif +[A-Za-z_]\w* *== *[^\n]+:\s*)", line,
+    )
+    if not match or error.offset != match.end(1):
+        return None
+    candidate = "".join([*lines[:number - 1], match[1], "\n", match[2], *lines[number:]])
+    try:
+        tree = ast.parse(candidate)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+    def category(test: ast.expr) -> str | None:
+        match test:
+            case ast.Compare(left=ast.Name(id=name), ops=[ast.Eq()], comparators=[ast.Constant()]):
+                return name
+        return None
+
+    for branch in ast.walk(tree):
+        if not isinstance(branch, ast.If) or len(branch.orelse) != 1:
+            continue
+        other = branch.orelse[0]
+        if (isinstance(other, ast.If) and other.lineno == number + 1
+                and branch.body[-1].end_lineno == number and category(branch.test)
+                and category(branch.test) == category(other.test)):
+            return candidate
+    return None
+
+
+def _counter_block_indent(lines: list[str], error: SyntaxError) -> str | None:
+    """Undo a single stray space before an initial run of zero counters."""
+    start = (error.lineno or 0) - 1
+    if start < 1 or error.msg != "unexpected indent":
+        return None
+    try:
+        prefix = ast.parse("".join(lines[:start]))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if not all(isinstance(s, (ast.Import, ast.ImportFrom)) for s in prefix.body):
+        return None
+    if not any(isinstance(s, ast.Import) and any(a.name == "csv" for a in s.names)
+               for s in prefix.body):
+        return None
+    end = start
+    while end < len(lines) and re.fullmatch(r" [A-Za-z_]\w* *= *0 *\r?\n", lines[end]):
+        end += 1
+    if end - start < 2:
+        return None
+    return "".join(lines[:start] + [s[1:] for s in lines[start:end]] + lines[end:])
+
+
 def _portable_csv_outputs(source: str) -> str:
     """Prepare generated CSV writes before preflight, execution and artifact capture."""
     try:
         module = ast.parse(source)
     except SyntaxError as exc:
-        # A JSON tool call can decode a join separator into a literal line break.
-        # Only correct that exact token at the parser's failing write_text line.
+        # Correct only recognised formatting errors at the parser's failing
+        # line. The entire script must then parse before any edits are kept.
         lines = source.splitlines(keepends=True)
         line = exc.lineno or 0
-        if not 0 < line < len(lines) or "unterminated string literal" not in exc.msg:
+        if isinstance(exc, IndentationError) or exc.msg == "invalid decimal literal":
+            candidate = (_counter_block_indent(lines, exc) if isinstance(exc, IndentationError)
+                         else _counter_line_break(lines, exc))
+            if candidate is None:
+                return source
+        elif (line and line == len(lines) and exc.msg == "'(' was never closed"
+              and exc.offset == 6 and re.fullmatch(
+                  r"""print\((["'])OMM_METRICS_JSON:\1, *(?:json|_omm_metrics_json)\.dumps\("""
+                  r"metrics, *ensure_ascii=False, *allow_nan=False\)[ \t\r\n]*",
+                  lines[-1],
+              )):
+            # Only close the outer print at EOF. Reparse and run all ordinary
+            # checks below. Never reconstruct an incomplete expression or data.
+            end = len(source.rstrip())
+            candidate = source[:end] + ")" + source[end:]
+        elif not 0 < line < len(lines) or "unterminated string literal" not in exc.msg:
             return source
-        left, right = lines[line - 1].rstrip("\r\n"), lines[line]
-        if not left.endswith((".write_text('", '.write_text("')) or not right.startswith(left[-1] + ".join("):
-            return source
-        lines[line - 1:line + 1] = [left + r"\n" + right]
-        candidate = "".join(lines)
+        else:
+            left, right = lines[line - 1].rstrip("\r\n"), lines[line]
+            if (not left.endswith((".write_text('", '.write_text("'))
+                    or not right.startswith(left[-1] + ".join(")):
+                return source
+            lines[line - 1:line + 1] = [left + r"\n" + right]
+            candidate = "".join(lines)
         try:
             module = ast.parse(candidate)
         except (SyntaxError, ValueError):
@@ -5359,6 +6132,7 @@ def _portable_csv_outputs(source: str) -> str:
         source = candidate
     except ValueError:
         return source
+    source = prepare_csv_source(source, module)
     if "_omm_csv_dir" in source or "mkdir" in source or "makedirs" in source:
         return source
     # Only literal paths or immediately preceding assignments are unambiguous.
@@ -5437,17 +6211,27 @@ class ExperimentExecutionNode(LlmSkillNode):
         # 审稿人据此拿到 knowledge_search / knowledge_read；缺席时只有工作区只读工具。
         self.knowledge = knowledge
 
-    def build_variables(self, ctx: NodeContext) -> dict[str, Any]:
+    def build_variables(
+        self, ctx: NodeContext, *, cleaning_available: bool = True
+    ) -> dict[str, Any]:
         analysis = _require_outputs(ctx, TaskState.PROBLEM_ANALYSIS)
         planning = _require_outputs(ctx, TaskState.MODEL_PLANNING)
         preparation = dict(
             ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
         )
         cleaning = preparation.get("cleaning")
-        if isinstance(cleaning, dict) and cleaning.get("status") == "failed":
-            # Older stage records can carry a model's unverified claim of successful cleaning.
-            preparation["cleaning"] = {**cleaning, "summary": _FAILED_CLEANING_SUMMARY}
-            preparation["cleaning"].pop("rejected_steps", None)
+        adopted = cleaning_available and cleaning_adopted(preparation, ctx.review_decisions)
+        if isinstance(cleaning, dict) and not adopted:
+            # Preserve history in the original stage, not as input to this script.
+            preparation["cleaning"] = {
+                "executed": cleaning.get("executed", False),
+                "status": cleaning.get("status"),
+                "summary": (_FAILED_CLEANING_SUMMARY if cleaning.get("status") == "failed"
+                            else "清洗产物未采用，使用原始数据。"),
+            }
+            review = cleaning.get("review")
+            if isinstance(review, Mapping) and review.get("verdict"):
+                preparation["cleaning"]["review"] = {"verdict": review["verdict"]}
         decision = ctx.review_decisions.get(TaskState.DATA_PREPARATION.value)
         if decision:
             # G2 决策台账进任务卡：模型据此选 cleaned/ 或 data/（用户理由
@@ -5455,7 +6239,10 @@ class ExperimentExecutionNode(LlmSkillNode):
             preparation["user_decision"] = {
                 "option_id": decision,
                 "meaning": {
-                    "adopt_cleaned": "用户已确认采用清洗后的数据（cleaned/）",
+                    "adopt_cleaned": (
+                        "用户已确认采用清洗后的数据（cleaned/）" if adopted
+                        else "原确认的清洗产物不适用于当前输入，不可沿用其字段或统计。"
+                    ),
                     "use_raw": "用户已选择改用原始数据（data/），忽略清洗产物",
                 }.get(decision, decision),
             }
@@ -5503,7 +6290,9 @@ class ExperimentExecutionNode(LlmSkillNode):
                 "写码/跑码会话，装配缺陷请检查运行时接线"
             )
         try:
-            variables = self.build_variables(ctx)
+            variables = self.build_variables(
+                ctx, cleaning_available=_selected_cleaned_files(ctx, services) != []
+            )
         except KeyError as exc:
             return NodeResult.failed(f"missing required input: {exc}")
         planning = _require_outputs(ctx, TaskState.MODEL_PLANNING)
@@ -5514,7 +6303,12 @@ class ExperimentExecutionNode(LlmSkillNode):
         template_id = sandbox_template_id(self.prompt_id, language)
         params = ctx.inputs.get("params") or {}
         stdlib_only = language == "python" and _stdlib_only(ctx)
-        if (stdlib_only and "experiment_study" not in params
+        goal = _user_goal(ctx)
+        scopes = _summary_scopes(goal)
+        if "experiment_study" in params or services.extras.get("device_experiment_files"):
+            scopes = ()
+        csv_summary = language == "python" and _stdlib_csv_summary(goal, scopes)
+        if ((stdlib_only or csv_summary) and "experiment_study" not in params
                 and not services.extras.get("device_experiment_files")
                 and _descriptive_only(_user_goal(ctx))):
             template_id = "experiment_code.sandbox.descriptive"
@@ -5566,9 +6360,15 @@ class ExperimentExecutionNode(LlmSkillNode):
                 variables["hardware_note"] = "隔离 Linux 设备，单进程、单线程，使用 CPU"
         if stdlib_only:
             variables["available_packages"] = "无。题面只允许 Python 标准库。"
-        first_lines: dict[str, str] = {}
+        first_lines = _restored_headers(ctx, services, data_files)
+        raw_paths = staging.get("paths") or []
+        capture_raw = csv_summary and len(raw_paths) == 1 and first_record_key(goal)
+        input_texts: dict[str, str] = {}
         variables["data_files"] = (
-            _data_file_material(ctx, services, data_files, first_lines=first_lines)
+            _data_file_material(
+                ctx, services, data_files, first_lines=first_lines,
+                complete_tables=input_texts if capture_raw else None,
+            )
             if data_files
             else "无（按数据准备方案构造合成数据）"
         ) + _workbook_context(ctx, services)
@@ -5588,21 +6388,92 @@ class ExperimentExecutionNode(LlmSkillNode):
         )
         env_fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
-        precision_checks = ()
+        precision_checks: tuple[SandboxAssertion, ...] = ()
+        scope_checks: tuple[SandboxAssertion, ...] = ()
+        holdout = _original_group_holdout(ctx, services, raw_paths)
+        if scopes:
+            preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+            measured_rows = (preparation.get("cleaning") or {}).get("rows_before")
+            counts = first_record_counts(
+                goal, scopes, input_texts[raw_paths[0]], measured_rows,
+            ) if capture_raw and raw_paths[0] in input_texts else {}
+
+            def check_scope(evidence: SandboxEvidence) -> tuple[bool, str]:
+                paths = set(evidence.files) & {"results.csv", "results/results.csv"}
+                last = evidence.last_run
+                if csv_summary and last and (
+                    last.artifact_paths or "workspace_unchanged" in last.output
+                ):
+                    produced = {last.artifact_paths.get(ref.artifact_id) for ref in last.artifacts}
+                    if "results.csv" not in produced:
+                        return False, (
+                            "本次执行没有在工作区根目录生成 results.csv。"
+                            "请将结果写到该路径，不要移入 outputs/ 或引用旧表。"
+                        )
+                if not paths:
+                    return True, "无法唯一定位结果表，交由审稿核对"
+                path = "results.csv" if "results.csv" in paths else "results/results.csv"
+                text = evidence.read_text(path)
+                problem = extra_id_breakdown(text, scopes) or summary_count_problem(
+                    text, counts, goal, complete=csv_summary,
+                )
+                return not problem, problem or "未发现按额外编号重复汇总"
+
+            scope_checks = (SandboxAssertion(
+                id="summary_scope", description="只按题面列举的范围汇总，不额外按编号分组",
+                check=check_scope,
+            ),)
         if template_id == "experiment_code.sandbox.descriptive":
             # All tables must be reproducible from the program, including on cold replay.
             tool_names = tuple(name for name in tool_names if name != WS_WRITE_TOOL)
             if places := rate_decimal_places(_user_goal(ctx)):
-                def check_precision(evidence):
+                rate_name = (specific_rate_precision(_user_goal(ctx)) or ("比例", ""))[0]
+
+                def check_precision(evidence: SandboxEvidence) -> tuple[bool, str]:
                     if "results.csv" not in evidence.files:
                         return False, "缺少 results.csv。请用统计脚本在工作区根目录写出结果表，再打印指标。"
-                    problem = rate_format_problem(evidence.read_text("results.csv"), places)
+                    problem = rate_format_problem(
+                        evidence.read_text("results.csv"), places, goal=_user_goal(ctx),
+                    )
                     return not problem, problem or "未发现比例列小数位数不符"
 
                 precision_checks = (SandboxAssertion(
-                    id="rate_precision", description=f'results.csv 比例列写入 format(rate, ".{places}f")，保留尾零',
+                    id="rate_precision",
+                    description=f'results.csv {rate_name}列用 format(rate, ".{places}f") 保留尾零',
                     check=check_precision,
                 ),)
+        if holdout and re.search(r"测试(?:点数|样本数|记录数|行数)\s*n_test\b", goal, re.I):
+            def check_holdout(evidence: SandboxEvidence) -> tuple[bool, str]:
+                actual = evidence.metrics.get("n_test")
+                if type(actual) not in (int, float):
+                    return True, "未找到数值型 n_test，交由独立复核"
+                if actual != holdout.rows:
+                    return False, "n_test 与原表按组留出的记录数不一致。" + holdout.guidance()
+                return True, "测试样本总数与原表按组划分一致"
+
+            scope_checks += (SandboxAssertion(
+                id="group_holdout", description="按整组留出复核测试行数", check=check_holdout,
+            ),)
+        if past_only_forecast(goal):
+            def check_forecast(evidence: SandboxEvidence) -> tuple[bool, str]:
+                paths = set(evidence.files) & {"results.csv", "results/results.csv"}
+                if len(paths) != 1:
+                    return True, "无唯一逐日表，交由独立复核"
+                problem = forecast_error_problem(
+                    goal, evidence.read_text(next(iter(paths))), evidence.metrics,
+                )
+                return not problem, problem or "未发现可判定的逐日表与误差冲突"
+
+            scope_checks += (SandboxAssertion(
+                id="forecast_error", description="测试期实测误差与同一批逐日预测一致",
+                check=check_forecast,
+            ),)
+        calculation = _bound_calculation(ctx, services, raw_paths) if language == "python" else None
+        if calculation:
+            scope_checks += (SandboxAssertion(
+                id="calculation", description="原始记录独立复算与交付表、汇总指标一致",
+                check=calculation.check,
+            ),)
         run_tool = sandbox_run_tool(language)
         limits = _sandbox_limits(services)
         total_runs = limits.runs(self.max_sandbox_runs)
@@ -5622,8 +6493,26 @@ class ExperimentExecutionNode(LlmSkillNode):
             related_stage=previous_validation.get("criterion_baseline") or check_criteria(previous_validation),
             initial=ctx.initial_check_criteria,
         )
+        program = ""
+        if (calculation and (ctx.attempt == 1 or ctx.restarting_after_interruption)
+                and not ctx.iteration_feedback
+                and not (services.extras or {}).get("memo_user_notes")
+                and not criteria.baseline and not criteria.related and not run_feedback
+                and not _lane_retry_source(ctx, services) and not ctx.initial_check_criteria):
+            program = calculation.program(cleaned_files or (), _workspace_reader(ctx, services))
+        pinned_tables = (
+            [pin["path"] for pin in cleaned_files]
+            if cleaned_files and template_id == "experiment_code.sandbox.descriptive" else []
+        )
+        preflight = (
+            PythonPreflight(files, first_lines, probe, pinned_tables=pinned_tables,
+                            past_only=past_only_forecast(goal), goal=goal)
+            if language == "python" and not device_execution else None
+        )
 
-        def sandbox_wave(brief_suffix: str | None, max_runs: int | float) -> _SandboxWaveResult:
+        def sandbox_wave(
+            brief_suffix: str | None, max_runs: int | float, repair_source: str = "",
+        ) -> _SandboxWaveResult:
             """一次独立装配的沙盒任务（首轮 / 按审稿意见修复）：每次自己的证据捕获。"""
             staged.clear()
             capture = _SandboxCapture()
@@ -5632,6 +6521,15 @@ class ExperimentExecutionNode(LlmSkillNode):
             experiment_scope = _lane_brief(ctx, services) or f"按方案「{plan.get('name') or plan.get('id') or '选定方案'}」"
             brief = tool_protocol_note(tool_names)
             brief += criteria.repair_instructions() + historical_sources
+            brief += _scope_note(scopes) + _task_review_guidance(ctx)
+            if calculation:
+                brief += calculation.instruction()
+                if "Python 标准库" in goal:
+                    brief += "本次优先用 Python 标准库，确定性计算无需引入 NumPy 设置种子。"
+                if cleaned_files and len(cleaned_files) == 1:
+                    brief += f"\n本轮实验只读清洗表 {cleaned_files[0]['path']}，独立复算另读原表。"
+            if holdout:
+                brief += "\n" + holdout.guidance()
             if stdlib_only:
                 brief += "\n只使用 Python 标准库。先用 csv 写 results.csv，再打印指标。未要求图件时不要绘图。"
             if template_id == "experiment_code.sandbox.descriptive":
@@ -5668,8 +6566,14 @@ class ExperimentExecutionNode(LlmSkillNode):
                     )
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:experiment",
-                retry_source=_lane_retry_source(ctx, services) if language == "python" and brief_suffix is None else "",
-                retry_source_reviewed=ctx.previous_lane_source is not None and ctx.previous_lane_error is None,
+                retry_source=(
+                    _lane_retry_source(ctx, services)
+                    if language == "python" and brief_suffix is None else repair_source
+                ),
+                retry_source_reviewed=(
+                    brief_suffix is None and ctx.previous_lane_source is not None
+                    and ctx.previous_lane_error is None
+                ),
                 expects_metrics=True,
                 adopt_only_final_outputs=True,
                 goal=experiment_scope + "实现并运行实验代码，产出真实指标与结果表",
@@ -5689,6 +6593,7 @@ class ExperimentExecutionNode(LlmSkillNode):
                         ),
                     ),
                     *precision_checks,
+                    *scope_checks,
                     *study_assertions,
                     SandboxAssertion(
                         id="criteria_unchanged",
@@ -5714,13 +6619,25 @@ class ExperimentExecutionNode(LlmSkillNode):
             report = run_sandbox_task(
                 task,
                 chat=chat,
+                initial_source=program if brief_suffix is None else "",
+                initial_answer={
+                    "approach_summary": calculation.approach(),
+                    "progress_note": "按题面规则完成计算，已逐项核对结果表和指标。",
+                    "summary": "计算结果与原表复算一致，等待独立审稿。",
+                } if program and calculation else None,
                 execute_tools=_sandbox_tool_executor(
                     ctx, services, capture, tool_names, criteria,
                     trial=brief_suffix is None and not device_execution,
+                    preflight=preflight,
                 ),
-                cold_executor=_sandbox_tool_executor(ctx, services, capture, tool_names, criteria),
+                cold_executor=_sandbox_tool_executor(
+                    ctx, services, capture, tool_names, criteria, preflight=preflight,
+                ),
+                check_source=preflight.problem if preflight else None,
                 workspace_files=lambda: _workspace_files(ctx, services),
-                read_text=_workspace_reader(ctx, services),
+                read_text=_workspace_reader(
+                    ctx, services, calculation_output=calculation is not None,
+                ),
                 env_fingerprint=env_fingerprint,
                 publish_code=_publish_code_callback(
                     ctx, services, capture, script_filename("experiment", language), language
@@ -5736,14 +6653,28 @@ class ExperimentExecutionNode(LlmSkillNode):
                 on_narrative_rewrite=_narrative_note(services, template_id),
                 on_result_selected=capture.observe,
                 on_reuse=_reuse_note(services, template_id),
+                on_repair_stalled=_repair_stalled_note(services, template_id),
                 prepare_source=(
                     (lambda code: study_source(code, study)) if study
+                    else (lambda code: format_summary_rate(
+                        root_summary_output(_portable_csv_outputs(
+                            verify_repeated_export(code, pinned_tables)
+                        )), goal,
+                    ))
+                    if csv_summary and template_id == "experiment_code.sandbox.descriptive"
                     else _portable_csv_outputs if template_id == "experiment_code.sandbox.descriptive"
                     else None
                 ),
             )
             if capture.device_execution:
                 report["env_fingerprint"] = capture.device_execution["env_fingerprint"]
+            if calculation and report["status"] == "passed" and any(
+                row["id"] == "calculation" and row["passed"] for row in report["assertions"]
+            ):
+                capture.calculation_note = (
+                    calculation.review_note() + matching_input_note(replay_inputs)
+                    + calculation.input_measurement
+                )
             return report, capture, final_answer
 
         memo = None
@@ -5811,6 +6742,7 @@ class ExperimentExecutionNode(LlmSkillNode):
         def stage_for_review(current: _SandboxCapture) -> None:
             # 回退重做时工作区里还是上一轮的 experiment.py：先落本轮脚本再审
             staged["path"] = _stage_final_script(ctx, services, current.code, language)
+            current.review_script_path = staged["path"]
             staged["code"] = current.code
 
         supervisor = (services.extras or {}).get("subagents")
@@ -5828,7 +6760,14 @@ class ExperimentExecutionNode(LlmSkillNode):
                 self._registry,
                 self._review_spec(ctx, plan, planning, language=language, criteria=criteria,
                                   historical_sources=historical_sources,
+                                  experiment_sample=(
+                                      calculation.experiment_sample if calculation else None
+                                  ),
                                   cleaned_inputs=tuple(pin["path"] for pin in cleaned_files or ()),
+                                  cleaning_proof=first_record_review_note(
+                                      ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                                      ctx.review_decisions, cleaned_files, first_record_key(goal),
+                                  ),
                                   first_lines=first_lines),
                 first=(report, capture, final_answer),
                 sandbox_wave=sandbox_wave,
@@ -5869,6 +6808,15 @@ class ExperimentExecutionNode(LlmSkillNode):
             summary_bits.extend(robustness_summary(detail))
         if metrics:
             summary_bits.append("核心指标：" + json.dumps(metrics, ensure_ascii=False))
+        # Make measured field coverage available at the initial judgement.
+        # This neither replaces the independent run nor alters its verdict.
+        if (capture_raw and report.get("status") == "passed" and not services.extras.get("lane_id")
+                and _independent_descriptive_check(goal)):
+            summary_bits.append(adopted_input_observations(
+                goal, input_texts.get(raw_paths[0], ""),
+                ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                ctx.review_decisions, replay_inputs,
+            ))
         adopted_ids = report.get("adopted_artifacts", report.get("produced_artifacts", []))
         if capture.device_execution and (restore := services.extras.get("restore_device_outputs")):
             paths = [capture.artifact_paths[ident] for ident in adopted_ids if ident in capture.artifact_paths]
@@ -5920,16 +6868,28 @@ class ExperimentExecutionNode(LlmSkillNode):
                    if capture.device_execution else {}),
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:],
                 "experiment_summary": "\n".join(bit for bit in summary_bits if bit),
+                **({"calculation_evidence": calculation.evidence_note()}
+                   if calculation and capture.calculation_note else {}),
                 # 面向用户的进度叙述：执行轨迹的正文段
                 "progress_note": str(final_answer.get("progress_note") or ""),
                 # 复现与评测面：断言逐条结果/种子/环境指纹/预算用量
                 "sandbox_report": report,
+                **({"implementation_method": "registered_calculation",
+                    "calculation_record": calculation_record(calculation, metrics)}
+                   if program and calculation and capture.calculation_note
+                   and capture.code.strip() == program.strip() else {}),
                 "adopted_output_paths": {ident: capture.artifact_paths[ident] for ident in adopted_ids
                                          if ident in capture.artifact_paths},
+                **({"calculation_output_sha256": {
+                    ident: capture.history[ident].sha256 for ident in adopted_ids
+                    if ident in capture.history and capture.artifact_paths.get(ident)
+                    in ("results.csv", "results/results.csv")
+                }} if capture.calculation_note else {}),
                 **({"replay_inputs": replay_inputs}
                    if "experiment_inputs" in services.extras else {}),
                 # 工作区里的最终脚本路径（写入失败为空串，下游据此判断能否复跑）
                 "script_path": script_path,
+                "script_text_sha256": script_text_sha256(capture.code),
                 # 实现语言（随方案确认钉死；下游检验 / 补图按它选执行器与模板，ADR-0021）
                 "language": language,
                 # 生成者-评审者环的结论（§8.4）：复跑核对 + 独立审稿意见；僵持时
@@ -5966,7 +6926,9 @@ class ExperimentExecutionNode(LlmSkillNode):
         criteria: CriterionLedger | None = None,
         historical_sources: str = "",
         cleaned_inputs: Sequence[str] = (),
+        cleaning_proof: str = "",
         first_lines: Mapping[str, str] | None = None,
+        experiment_sample: Callable[[Mapping[str, Any], Callable[[str], str]], str] | None = None,
     ) -> _ReviewSpec:
         """实验审稿口径：材料 = 方案 / 假设 / 符号 / 脚本正文 / 指标 / 复跑 / 实现摘要 / 上一轮反馈。
 
@@ -5977,16 +6939,18 @@ class ExperimentExecutionNode(LlmSkillNode):
         assumptions = assumption_material(plan_assumptions(planning, plan.get("id")))
         symbol_rows = plan_symbols(planning, plan.get("id"))
         symbols = symbol_material(symbol_rows)
-        script_path = experiment_script_path(language)
         # 上一轮反馈（s37）：回退重做时审稿人拿上一轮实验审稿阻断意见、指标与未过检查对照核查
         previous_round = experiment_reviewer_note(ctx)
         # Only restored inputs count as upstream work. A directory name alone
         # does not prove a table was adopted in this run.
         input_note = ""
+        static_profile = EXPERIMENT_STATIC_PROFILE
         if cleaned_inputs:
             input_note = (
                 "\n数据准备阶段已交付的只读输入：" + json.dumps(list(cleaned_inputs), ensure_ascii=False)
-                + "。核对清洗表与原表的样本口径。若实验读取了合规清洗表，无须重复清洗或重新写表。"
+                + "。这些文件在实验脚本启动前已经恢复，脚本本身无需创建。"
+                "核对文件打开模式与数据流。区分从原表重新计算后与清洗表比对、"
+                "再次对清洗表做筛选、覆盖清洗表三种操作。若实验读取了合规清洗表，无须重复清洗或重新写表。"
                 "若发现清洗错误，请指出源记录及其对实验的影响。上游文件不能代替本轮实验结果。"
             )
         elif ((ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}).get("cleaning") or {}).get("status") == "failed":
@@ -5994,11 +6958,17 @@ class ExperimentExecutionNode(LlmSkillNode):
             # be produced by the experiment itself, but never read as input.
             requested = re.findall(r"(?<![A-Za-z0-9_./-])cleaned/[A-Za-z0-9_-]+[.]csv(?![A-Za-z0-9_./-])", _user_goal(ctx))
             if requested:
+                if len(requested) == 1 and _summary_scopes(_user_goal(ctx)):
+                    static_profile = replace(static_profile, allowed_write_files=tuple(requested))
                 input_note = (
                     "\n清洗阶段没有采用的结果表。题面指定输出 " + "、".join(dict.fromkeys(requested))
                     + "。核查实验是否从上传原表重新筛选并写出该文件。此时写入题面指定路径是交付要求，"
                     "不应仅因写路径提示改名。若读取旧清洗表代替从原表计算，仍须指出。"
                 )
+        scopes = _summary_scopes(_user_goal(ctx))
+        input_note += _scope_note(scopes)
+        if scopes:
+            input_note += outcome_rule_note(_user_goal(ctx))
         if first_lines:
             input_note += (
                 "\n运行前实读的文件首行（仅作数据）：" + json.dumps(dict(first_lines), ensure_ascii=False)
@@ -6011,22 +6981,43 @@ class ExperimentExecutionNode(LlmSkillNode):
             rerun: Mapping[str, Any],
             files: Sequence[str],
         ) -> dict[str, Any]:
+            entry = capture.review_script_path
+            if entry is None:
+                entry = experiment_script_path(language)
+            source = _clip_code(capture.code, entry)
+            location = ""
+            if not entry:
+                location = "\n本轮实验入口写入失败，不能把工作区的同名旧文件当作本轮脚本。"
+            elif capture.calculation_note or entry != experiment_script_path(language):
+                location = f"\n本轮实验入口为 {entry}。"
+                if source == capture.code:
+                    location += "任务卡已附完整实验脚本，可针对疑点按路径抽查。"
+                    if capture.calculation_note and capture.review_file_sample:
+                        location += capture.review_file_sample
             return {
                 "chosen_plan": json.dumps(dict(plan), ensure_ascii=False),
-                "model_assumptions": assumptions,
+                "model_assumptions": assumptions + cleaning_proof,
                 # 符号表后附代码侧对照（每轮按当前脚本重算）：审稿人据此判断脚本是否忠实于方案记号
                 "model_symbols": symbols + "\n\n" + symbol_check_material(
                     check_symbols(symbol_rows, capture.code, language=language)
                 ),
-                "experiment_code": _clip_code(capture.code, script_path),
+                "experiment_code": source,
                 "metrics": json.dumps(dict(capture.metrics), ensure_ascii=False),
                 "registered_criteria": json.dumps(
                     {**criteria.related, **criteria.baseline} if criteria else {}, ensure_ascii=False
                 ) + historical_sources,
-                "rerun_report": rerun_material(rerun),
+                "rerun_report": rerun_material(rerun) + capture.calculation_note + (
+                    "\n原表独立复算由系统执行。实验应优先使用已采用的清洗表，"
+                    "核查具体读取路径、保留记录及字段含义。"
+                    if capture.calculation_note and cleaned_inputs else ""
+                ) + (
+                    "\n若认为缺少输入导致脚本无法运行，须核对已恢复的文件清单、"
+                    "实际执行分支和退出码。复跑一致仍须检查统计口径。"
+                    if cleaned_inputs and rerun.get("executed") and rerun.get("consistent") else ""
+                ),
                 "approach_summary": str(final_answer.get("approach_summary") or "无"),
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:] or "无",
-                "workspace_files": workspace_files_material(ctx, files) + input_note,
+                "workspace_files": workspace_files_material(ctx, files) + input_note + location,
                 "previous_round": previous_round,
             }
 
@@ -6049,7 +7040,13 @@ class ExperimentExecutionNode(LlmSkillNode):
             progress_kind="experiment_review",
             task_label="review",
             toolset=self._reviewer_toolset() if knowledge_retrieval_enabled(ctx.inputs) else REVIEWER_TOOL_NAMES,
-            focus=EXPERIMENT_REVIEW_FOCUS + (
+            focus=EXPERIMENT_REVIEW_FOCUS + _task_review_guidance(ctx) + (
+                "\n对描述统计，按题面、实际字段取值和脚本分支核对分组与分母。"
+                "方案自行猜测的编码与原表冲突时，指出方案中需纠正的部分。"
+                "只有实现违反题面、遗漏有效记录、改写交付字段或影响结果时，才据此阻断。"
+                "缺少对未出现且题面未要求取值的防御分支，不能单独证明样本遗漏。"
+                if _summary_scopes(_user_goal(ctx)) else ""
+            ) + (
                 "\n核查 omm_evaluate 实际使用了传入参数，按组件名移除对应项，"
                 "划分指纹确实来自验证样本，训练和选参没有使用测试集。"
                 "核查 omm_finalize 使用胜出参数且没有再次调参。可读取 results_study.json 核对记录。"
@@ -6059,23 +7056,19 @@ class ExperimentExecutionNode(LlmSkillNode):
             ),
             materials=materials,
             context_slice=context_slice,
-            static_profile=EXPERIMENT_STATIC_PROFILE,
+            static_profile=static_profile,
             criteria_registered=bool(criteria and criteria.baseline),
+            experiment_sample=experiment_sample,
             language=language,
         )
 
 
-def _experiment_run_ok_check(evidence) -> tuple[bool, str]:
+def _experiment_run_ok_check(evidence: SandboxEvidence) -> tuple[bool, str]:
     last = evidence.last_run
     if last is None:
         return False, "尚未用执行工具（python_run / code_run）运行任何代码"
     if not last.ok:
-        output = last.output or {}
-        stderr = str(output.get("stderr") or "").strip()
-        detail = str(last.error or last.status)
-        if stderr:
-            detail += "\nstderr（尾部）：" + stderr[-1500:]
-        return False, detail
+        return False, run_failure_detail(last)
     pending = (last.output or {}).get("unresolved_figure_layout")
     if pending:
         return False, "仍需重新导出并通过布局核验的图件：" + "、".join(pending)
@@ -6089,30 +7082,16 @@ def _experiment_run_ok_check(evidence) -> tuple[bool, str]:
     return True, "最后一次运行成功"
 
 
-def _experiment_metrics_check(evidence, *, grouped_rate: bool = False) -> tuple[bool, str]:
+def _experiment_metrics_check(
+    evidence: SandboxEvidence, *, grouped_rate: bool = False
+) -> tuple[bool, str]:
     if not evidence.metrics:
         return False, (
             "未捕获核心指标：脚本必须原样打印一行 "
             'OMM_METRICS_JSON: {"指标名": 数值, ...}（独占一行）'
         )
-    invalid: list[str] = []
-
-    def inspect(value, path):
-        if isinstance(value, float) and not math.isfinite(value):
-            invalid.append(path)
-        elif isinstance(value, Mapping):
-            for key, item in value.items():
-                inspect(item, f"{path}.{key}")
-        elif isinstance(value, (list, tuple)):
-            for index, item in enumerate(value):
-                inspect(item, f"{path}[{index}]")
-
-    inspect(evidence.metrics, "metrics")
-    if invalid:
-        return False, (
-            "实验指标含非有限数值（NaN / Infinity）：" + "、".join(invalid[:8])
-            + "。核查计算与输入；确实未定义的诊断用 null 并说明原因，不得改成伪造的有限值。"
-        )
+    if nonfinite := nonfinite_metrics_problem(evidence.metrics):
+        return False, nonfinite
     if grouped_rate and (problem := inconsistent_sample_size(evidence.metrics)):
         return False, problem
     problem = selection_problem(evidence.metrics)
@@ -6123,7 +7102,7 @@ def _experiment_metrics_check(evidence, *, grouped_rate: bool = False) -> tuple[
     )
 
 
-def _figure_metrics_check(evidence) -> tuple[bool, str]:
+def _figure_metrics_check(evidence: SandboxEvidence) -> tuple[bool, str]:
     if not evidence.metrics:
         return False, (
             "补图缺少复跑比较依据：RENDERED 文件名清单不能代替指标。"
@@ -6177,20 +7156,20 @@ G3_REDO_RECOMMEND_RATIO = 0.5
 #: 检查项下限：只有一项不算稳健性检验——单项太容易挑一个必过的。
 MIN_ROBUSTNESS_CHECKS = 2
 
-#: 任务卡里实验脚本正文的上限（超长截断并标注；模型可 ws_read 全文）。
-_EXPERIMENT_CODE_CARD_CHARS = 12_000
-
-
 def _clip_code(code: str, path: str = EXPERIMENT_SCRIPT_PATH) -> str:
     """任务卡里的脚本正文：超长截断并指路（``path`` = 全文在工作区的位置）。"""
-    excerpt = study_excerpt(code, path)
-    if len(excerpt) <= _EXPERIMENT_CODE_CARD_CHARS:
+    excerpt = study_excerpt(code, path) if path else code
+    if len(excerpt) <= SCRIPT_CARD_CHARS:
         return excerpt
+    if not path:
+        return code[:SCRIPT_CARD_CHARS] + (
+            "\n# …（脚本截断，本轮入口写入失败，无法续读。须标明未核验部分。）"
+        )
     return (
-        code[:_EXPERIMENT_CODE_CARD_CHARS]
-        + f"\n# …（脚本共 {len(code)} 字符，此处截断于第 {_EXPERIMENT_CODE_CARD_CHARS} 字符；"
+        code[:SCRIPT_CARD_CHARS]
+        + f"\n# …（脚本共 {len(code)} 字符，此处截断于第 {SCRIPT_CARD_CHARS} 字符；"
         f"后文用 ws_read 读 {path}，"
-        f"从 offset={_EXPERIMENT_CODE_CARD_CHARS} 起按返回的 next_offset 续读）"
+        f"从 offset={SCRIPT_CARD_CHARS} 起按返回的 next_offset 续读）"
     )
 
 
@@ -6329,7 +7308,12 @@ def _assumption_coverage(
 def _robustness_checks_check(evidence) -> tuple[bool, str]:
     """断言：标记行含 ≥2 项结构完整的检查（id/name/passed/value/threshold）。"""
     raw = evidence.metrics.get("checks") if evidence.metrics else None
-    if not isinstance(raw, list) or not raw:
+    if isinstance(raw, list) and not raw:
+        return False, (
+            "已读取标记行，但 checks 是空列表。检查循环是否执行、是否在输出前重置列表，"
+            "以及 compare 追加的列表和最后输出的列表是否相同。请实际复算并保留所有失败项。"
+        )
+    if not isinstance(raw, list):
         return False, (
             "未捕获检验结果：脚本必须原样打印一行 "
             'OMM_METRICS_JSON: {"checks": [{"id": ..., "name": ..., "passed": true/false, '
@@ -6351,7 +7335,10 @@ def _robustness_checks_check(evidence) -> tuple[bool, str]:
         if not str(entry.get("name") or "").strip():
             problems.append(f"第 {index} 项缺 name")
         if not isinstance(entry.get("passed"), bool):
-            problems.append(f"第 {index} 项 passed 不是布尔值")
+            problems.append(
+                f"第 {index} 项 passed 不是布尔值。请在脚本内对实测比较表达式调用 bool(...)，"
+                "再序列化为 JSON true/false。不要把布尔值转成浮点数或直接转换字符串。"
+            )
         if not _is_number(entry.get("value")):
             problems.append(f"第 {index} 项 value 不是数值")
         elif isinstance(entry["value"], float) and not math.isfinite(entry["value"]):
@@ -6361,6 +7348,11 @@ def _robustness_checks_check(evidence) -> tuple[bool, str]:
             problems.append(f"第 {index} 项 threshold 必须是有限数值")
         elif not (_is_number(threshold) or (isinstance(threshold, str) and threshold.strip())):
             problems.append(f"第 {index} 项缺 threshold")
+        elif verdict_mismatch(entry):
+            problems.append(
+                f"检查 {check_id[:64]} 的 passed 与实测值、比较方向和阈值不一致。"
+                "请对同一组实测值按已登记的 operator 判定，保留未通过项"
+            )
     if len(raw) < MIN_ROBUSTNESS_CHECKS:
         problems.append(f"检查项只有 {len(raw)} 项，至少 {MIN_ROBUSTNESS_CHECKS} 项")
     if problems:
@@ -6393,7 +7385,9 @@ def _robustness_checks_check(evidence) -> tuple[bool, str]:
     return True, f"检查 {len(raw)} 项，通过 {passed} 项"
 
 
-def _assumption_coverage_check(focus: Sequence[Mapping[str, Any]]):
+def _assumption_coverage_check(
+    focus: Sequence[Mapping[str, Any]], *, independent: bool = False,
+) -> Callable[[SandboxEvidence | _SandboxCapture], tuple[bool, str]]:
     """断言工厂：有须检验的假设时，至少一项检查要通过 assumption_id 指向其中一条。
 
     只要求「至少一项」而不是「每条都覆盖」——题面给定的分布假设之类未必能用代码
@@ -6403,7 +7397,7 @@ def _assumption_coverage_check(focus: Sequence[Mapping[str, Any]]):
     """
     focus_ids = {row["id"] for row in focus}
 
-    def check(evidence) -> tuple[bool, str]:
+    def check(evidence: SandboxEvidence | _SandboxCapture) -> tuple[bool, str]:
         if not focus_ids:
             return True, "方案阶段未标注须检验的假设"
         raw = evidence.metrics.get("checks") if evidence.metrics else None
@@ -6426,11 +7420,36 @@ def _assumption_coverage_check(focus: Sequence[Mapping[str, Any]]):
                                 " 的 assumption_id 必须是单个编号字符串，不能是数组或对象")
             if conflicts:
                 problems.append("假设 " + "、".join(conflicts) + " 同时登记为已测和未验证")
+                if any(c.get("passed") is False and _check_assumption_id(c, focus_ids) in conflicts
+                       for c in entries):
+                    problems.append("实测失败也是有效观测。有完整依据时保留失败值和原关联，去掉重复缺证声明")
             return False, (
                 "；".join(problems) + "。请保留原有数值检查、阈值和方向。若只能部分验证，"
                 "保留 unverified_assumptions 中的缺证说明，移除该检查的 assumption_id，"
                 "或补齐直接验证该假设的测量后再绑定编号。不要把缺证写成通过。"
             )
+        if independent:
+            for row in focus:
+                bound = [c for c in entries if _check_assumption_id(c, focus_ids) == row["id"]]
+                text = str(row.get("text") or "")
+                if requires_field_scan(text) and field_scan_outcome(declared.get(row["id"], "")):
+                    return False, (
+                        f"假设 {row['id']} 的缺证原因写成了字段扫描结果。"
+                        "若已有依据，请在实测缺失或格式异常数的检查中填写 "
+                        f"assumption_id={row['id']!r}，保留原数值、阈值及失败项，移除重复缺证声明。"
+                        "若无法完整核验，请在 reason 具体说明缺少的依据，不要推断通过。"
+                    )
+                if unsupported_quality_check(text, bound):
+                    return False, (
+                        f"假设 {row['id']} 涉及缺失或格式。仅比较分组计数或比例不能验证此项。"
+                        "保留原检查和阈值，移除不对应的 assumption_id。请逐行检查涉及字段，"
+                        "对实测缺失或格式异常数单独判定并关联该编号。"
+                        "无论计数是否为零都在循环外加入 checks。用实际扫描的异常数替换示例的 n，"
+                        "各项分别计数，不要把空值检查写成格式检查。"
+                        "checks.append(dict(id='missing_count',name='缺失数',value=n,threshold=0,"
+                        f"operator='==',passed=(n==0),assumption_id={row['id']!r},detail=str(n)))。"
+                        "测出异常时保留失败记录。只有缺少可测依据才登记缺证"
+                    )
         if not hit:
             if focus_ids.issubset(declared):
                 return True, "待检验假设逐项登记了缺少的证据，交独立审稿核实"
@@ -6510,12 +7529,23 @@ def _previous_checks_rechecked_check(failed: Sequence[Mapping[str, Any]]):
     return check
 
 
-def _robustness_summary_text(status: str, checks: Sequence[Mapping[str, Any]]) -> str:
-    """供论文引用的一句话稳健性结论：数字只来自检验脚本的标记行。"""
+_INCOMPLETE_CHECK_REVIEW = " 检验脚本的独立审稿未完成，数值复核不能替代审稿。"
+
+
+def _robustness_summary_text(
+    status: str, checks: Sequence[Mapping[str, Any]], *, recount: bool = False,
+) -> str:
+    """只按脚本标记行计项，不把同源数据复算写成多轮复跑或稳定性验证。"""
     if status != "passed":
-        return f"稳健性检查沙盒复跑未完成（{status}），检验结论仅来自评审判读。"
+        subject = "独立复算未完成" if recount else "稳健性检查沙盒复跑未完成"
+        return f"{subject}（{status}），检验结论仅来自评审判读。"
     failed = [check for check in checks if not check.get("passed")]
-    text = f"沙盒复跑稳健性检查 {len(checks)} 项，通过 {len(checks) - len(failed)} 项"
+    if recount and not checks:
+        return "本轮独立复算没有可判定的一致性检查记录。"
+    if recount and not failed:
+        return f"本轮独立复算的 {len(checks)} 项一致性检查均通过。"
+    subject = "本轮独立复算的一致性检查共" if recount else "沙盒复跑稳健性检查"
+    text = f"{subject} {len(checks)} 项，通过 {len(checks) - len(failed)} 项"
     if not failed:
         return text + "，全部达标。"
     detail = "；".join(
@@ -6560,6 +7590,38 @@ def _reviewed_limitations(
     return list(result.values())
 
 
+def _limitation_text(item: Mapping[str, str], name: str = "") -> str:
+    """Add a label only if missing. Keep the entire reviewed scope verbatim."""
+    key, scope = item["id"], item["scope"]
+    if key.startswith("assumption:"):
+        key = key.removeprefix("assumption:")
+        if re.match(rf"假设\s*{re.escape(key)}(?=\s*(?:[:：（(]|指(?:称|出|明)|未|尚|缺))", scope):
+            return scope
+        if re.match(rf"{re.escape(key)}\s*[:：]", scope):
+            return f"假设 {scope}"
+        name = f"假设 {key}"
+    label = name or key
+    if re.match(rf"{re.escape(label)}\s*[:：]", scope):
+        return scope
+    return f"{label}：{scope}"
+
+
+def _failed_check_notice(assertion_id: str, focus_ids: Sequence[str]) -> str:
+    """Keep repair instructions in execution_issue, outside the task status line."""
+    if assertion_id == "assumptions_covered":
+        labels = [key for key in focus_ids if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,23}", key)]
+        scope = "、".join(labels[:4])
+        if len(labels) > 4:
+            scope += " 等"
+        return (
+            f"模型假设{(' ' + scope) if scope else ''} 的检验依据未通过核对。"
+            "请核对每项假设对应的实测记录和缺少的证据。"
+        )
+    if assertion_id == "checks_reported":
+        return "检验脚本没有输出符合要求的检查记录。请核对检查项、实测值和判定条件。"
+    return ""
+
+
 def _stop_repeated_repair(ctx: NodeContext, outputs: dict, gate: dict, reason: str) -> str:
     """A second automatic retry needs a change in the outstanding measured evidence."""
     impact = gate["impact"]
@@ -6569,12 +7631,25 @@ def _stop_repeated_repair(ctx: NodeContext, outputs: dict, gate: dict, reason: s
     scoped = {row["id"] for row in impact.get("limitations") or []}
     checks = {row["id"]: [row.get("value"), row.get("threshold")]
               for row in impact["failed"] if row["id"] not in scoped}
-    issues = sorted(str(row["issue"]) for group in ("reviewer_findings", "checks_reviewer_findings")
-                    for row in impact[group] if row.get("issue"))
-    diagnostic = impact.get("criterion_issue") or outputs["robustness"].get("execution_issue")
-    if not (checks or issues or diagnostic):
+    # Repeated findings in one review are not progress. Keep the stages distinct:
+    # the same wording about a different script can require a different fix.
+    issues = sorted({str(row["issue"]) for row in impact["reviewer_findings"] if row.get("issue")})
+    validation_issues = sorted({
+        str(row["issue"]) for row in impact["checks_reviewer_findings"] if row.get("issue")
+    })
+    robustness = outputs["robustness"]
+    gaps = {
+        str(key): str(why) for key, why in (robustness.get("unverified_assumptions") or {}).items()
+        if f"assumption:{key}" not in scoped
+    }
+    diagnostic = impact.get("criterion_issue") or robustness.get("execution_issue")
+    if not (checks or issues or validation_issues or gaps or diagnostic):
         return reason
     evidence = {"target": target, "checks": checks, "issues": issues, "diagnostic": diagnostic}
+    if validation_issues:
+        evidence["validation_issues"] = validation_issues
+    if gaps:
+        evidence["unverified_assumptions"] = gaps
     outputs["repair_evidence"] = evidence
     feedback = ctx.iteration_feedback or {}
     previous = (feedback.get("superseded") or {}).get(TaskState.VALIDATING.value) or {}
@@ -6584,8 +7659,17 @@ def _stop_repeated_repair(ctx: NodeContext, outputs: dict, gate: dict, reason: s
     for option in gate["options"]:
         option.pop("recommended", None)
     impact["recommended"] = None
-    detail = (issues[0] if issues else diagnostic) or "、".join(checks)
-    gate["title"] = f"自动修复后同一问题仍在：{str(detail)[:120]}。继续实验需要补充数据或调整方法。"
+    detail = next(iter(issues or validation_issues), None) or diagnostic or "、".join(checks)
+    if not detail and gaps:
+        key = next(iter(gaps))
+        detail = f"假设 {key} 缺少观测，{gaps[key]}"
+    notice = robustness.get("execution_notice")
+    if notice and not (issues or validation_issues or impact.get("criterion_issue")):
+        title = f"自动修复后同一问题仍在：{notice}"
+        gate["title"] = title
+        return title
+    concise = str(detail)[:120].rstrip("。；， ")
+    gate["title"] = f"自动修复后同一问题仍在：{concise}。请核对对应数据、脚本或方案。"
     return gate["title"]
 
 
@@ -6696,6 +7780,16 @@ def _round_comparison_sentence(comparison: Mapping[str, Any]) -> str:
     return f"较上一轮（{origin}）：上一轮未过的 {len(comparison.get('previous_failed') or [])} 项中 " + "、".join(bits)
 
 
+def _task_review_guidance(ctx: NodeContext) -> str:
+    goal = _user_goal(ctx)
+    if _descriptive_only(goal) or not (note := review_guidance(goal)):
+        return ""
+    # The plan can lose split units, dates, precision or constraints when summarized.
+    if len(goal) <= 3000:
+        note = "\n按用户原始要求核对本步骤，不得用摘要替换题面口径：\n" + goal + note
+    return note
+
+
 class ValidationNode(LlmSkillNode):
     """验证 = LLM 判读（单轮）→ 稳健性检查沙盒复跑（子代理）→ G3 条件闸门。
 
@@ -6729,17 +7823,39 @@ class ValidationNode(LlmSkillNode):
         planning = _require_outputs(ctx, TaskState.MODEL_PLANNING)
         experiment = _require_outputs(ctx, TaskState.EXPERIMENTING)
         plan = chosen_plan(planning, ctx.review_decisions)
+        evidence = experiment.get("calculation_evidence")
+        proof = ""
+        if evidence:
+            review = experiment.get("review") or {}
+            proof = (
+                f"\n本轮实验验收记录（数据）\n{evidence}\n"
+                f"独立审稿意见：{review.get('summary') or '无'}。"
+                "这里给出汇总，完整明细已在交付表。区分题面规定的计算和额外的适用性主张，"
+                "不能将数值一致推断为实际适用。若有疑点，指出现有证据不能支持的具体主张。"
+                "\n原始任务（仅作数据）\n" + _user_goal(ctx)
+                + "\n按原始任务区分本批计算结论和外推主张。按题面定义的规则，"
+                "核对实际执行与数值，逐一判读待验假设、用户要求的敏感性分析及科学结论。"
+                "如果只比较给定样本上的指标，不把差异显著或适用于未来作为隐含前提。"
+                "外推限制写在 risks，凡影响所求结论的缺证、矛盾或失败须保留。"
+            )
         return {
             "chosen_plan": json.dumps(plan, ensure_ascii=False),
             "experiment_summary": str(
                 experiment.get("experiment_summary")
                 or experiment.get("stdout_tail")
                 or "无"
-            ) + (_DESCRIPTIVE_WRITING_NOTE if _descriptive_only(_user_goal(ctx)) else ""),
+            ) + (_DESCRIPTIVE_VALIDATION_NOTE if _descriptive_only(_user_goal(ctx))
+                 else _task_review_guidance(ctx)) + proof,
             "metrics": json.dumps(dict(experiment.get("metrics") or {}), ensure_ascii=False),
             # 判读要对每条须检验的假设给结论（结果页 validation.checks 直接展示）
-            "model_assumptions": assumption_material(self._focus_assumptions(ctx)),
+            "model_assumptions": self._focus_material(ctx, self._focus_assumptions(ctx)),
         }
+
+    @staticmethod
+    def _focus_material(ctx: NodeContext, focus: list[dict[str, Any]]) -> str:
+        if not focus and _require_outputs(ctx, TaskState.MODEL_PLANNING).get("assumptions"):
+            return "无（当前方案没有待检验或重点验证的假设，仍须核对实际计算和证据）"
+        return assumption_material(focus)
 
     @staticmethod
     def _focus_assumptions(ctx: NodeContext) -> list[dict[str, Any]]:
@@ -6759,6 +7875,8 @@ class ValidationNode(LlmSkillNode):
             return base
 
         judgement = dict(base.outputs)
+        if _require_outputs(ctx, TaskState.MODEL_PLANNING).get("assumptions"):
+            disambiguate_assumptions(judgement, self._focus_assumptions(ctx))
         if _descriptive_only(_user_goal(ctx)):
             # This is the provisional narrative, before any independent run.
             # Preserve verdicts, thresholds and the original tool observations.
@@ -6774,9 +7892,17 @@ class ValidationNode(LlmSkillNode):
         limitations = _reviewed_limitations(robustness, experiment.get("review"))
         if limitations:
             robustness["limitations"] = limitations
-            boundaries = "；".join(f"{item['id']}：{item['scope']}" for item in limitations)
+            boundaries = "；".join(_limitation_text(item).rstrip("。；") for item in limitations)
             robustness["summary_text"] += f" 独立审稿确认的结论边界：{boundaries}。"
         if self._automatic_resolution:
+            assessed = reconcile_assumptions(outputs)
+            if assessed != outputs:
+                assessed["preliminary_assessment"] = {
+                    key: judgement[key] for key in (
+                        "verdict", "checks", "validation_summary", "progress_note", "risks",
+                    ) if key in judgement
+                }
+                outputs = assessed
             outputs["verdict"], outputs["validation_summary"] = validation_decision(outputs)
         gate = self._g3_review(robustness, experiment.get("review"), automatic=self._automatic_resolution)
         if gate is not None:
@@ -6796,8 +7922,77 @@ class ValidationNode(LlmSkillNode):
             )
         if limitations:
             outputs["progress_note"] = f"已记录 {len(limitations)} 项结论局限，将按上述范围撰写论文。"
+        metrics = dict(base.metrics)
+        goal = _user_goal(ctx)
+        questions = scope_questions(
+            goal, judgement, experiment=experiment, report=robustness,
+        ) if self._automatic_resolution else {}
+        followup = SCOPE_PROMPT if questions else OBSERVATION_PROMPT
+        if (self._automatic_resolution and followup in self._registry.ids()
+                and (measured := new_observations(
+                    judgement, experiment, robustness, scope_review=bool(questions),
+                ))):
+            # A single follow-up, either about measured warnings or about
+            # the scope of a closed calculation with no unresolved checks.
+            review_vars = {
+                "goal": goal,
+                "initial": json.dumps(scope_initial(judgement, questions), ensure_ascii=False),
+                "observations": json.dumps(measured, ensure_ascii=False),
+                "review": json.dumps({
+                    "experiment": experiment["review"].get("summary"),
+                    "verification": robustness["review"].get("summary"),
+                    "metrics": experiment.get("metrics"),
+                }, ensure_ascii=False),
+            }
+            if questions:
+                review_vars["questions"] = json.dumps(questions, ensure_ascii=False)
+            final, tries, _ = complete_validated(
+                services, self._registry.get(followup), review_vars,
+                extra_validator=lambda value: observation_problems(
+                    value, measured, questions=questions, goal=goal,
+                ),
+            )
+            metrics["llm_attempts"] = metrics.get("llm_attempts", 0) + tries
+            record_observations(outputs, measured, final, questions=questions, goal=goal)
+            metrics["observation_review_attempts"] = tries
+            metrics["observation_review_status"] = (
+                final["verdict"] if final is not None else "incomplete"
+            )
+            if final is not None:
+                outputs["verdict"], outputs["validation_summary"] = validation_decision(outputs)
+        if (robustness.get("verification_method") == "raw_table_recalculation"
+                and robustness.get("status") == "passed"):
+            report_review = robustness.get("review") or {}
+            detail = str(robustness.get("summary_text") or "")
+            if not report_review.get("executed"):
+                detail += _INCOMPLETE_CHECK_REVIEW
+                if outputs.get("verdict") == "pass":
+                    outputs["verdict"] = "concerns"
+            if detail and detail not in str(outputs.get("validation_summary") or ""):
+                outputs["validation_summary"] = (
+                    str(outputs.get("validation_summary") or "") + "\n" + detail
+                ).strip()
+        if (_independent_descriptive_check(_user_goal(ctx))
+                and isinstance(outputs.get("validation_summary"), str)):
+            outputs["validation_summary"] = checked_validation_summary(
+                outputs["validation_summary"], outputs, experiment.get("metrics") or {},
+            )
+        records = result_evidence(experiment, outputs)
+        if records and (records.rank_comparison or records.recalculation_only):
+            for field in ("validation_summary", "progress_note"):
+                if isinstance(current := outputs.get(field), str):
+                    revised = replay_validation_summary(current, records)
+                    if current != revised:
+                        outputs.setdefault("preliminary_assessment", dict(judgement))
+                        outputs[field] = revised
+        if records and records.reproduced and outputs.get("verdict") == "pass":
+            # Reconcile exact experiment assignments, not the check verdicts.
+            direct = ResultEvidence({}, "", reproduced=records.reproduced)
+            for field in ("validation_summary", "progress_note"):
+                if isinstance(outputs.get(field), str):
+                    outputs[field], _ = review_results(outputs[field], direct)
         return NodeResult.succeeded(
-            outputs=outputs, metrics=base.metrics, artifacts=artifacts
+            outputs=outputs, metrics=metrics, artifacts=artifacts
         )
 
     # -- robustness checks in the sandbox ---------------------------------------
@@ -6824,20 +8019,32 @@ class ValidationNode(LlmSkillNode):
         )
         experiment = dict(ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {})
         # 检验脚本跟实验脚本同一实现语言（ADR-0021：语言随方案确认钉死，执行阶段不换）；
-        # 实验节点写下的真实路径优先，缺席按语言约定路径找。
+        # 只有不含脚本摘要的旧记录允许回退到默认入口。
         language = run_language(plan)
-        script_path = str(experiment.get("script_path") or "") or experiment_script_path(language)
+        # Only legacy records omitted the field. After a failed write, a
+        # previous script may still be visible at the conventional filename.
+        script_path = experiment.get("script_path")
+        if "script_path" not in experiment and "script_text_sha256" not in experiment:
+            script_path = experiment_script_path(language)
+        if not isinstance(script_path, str) or not script_path.strip():
+            return skipped("本轮实验入口未写入工作区，无法复跑。")
         files = _workspace_files(ctx, services)
         if script_path not in files:
             return skipped(f"工作区没有实验脚本 {script_path}，无法复跑")
         template_id = sandbox_template_id(self.sandbox_prompt_id, language)
-        independent = (
+        registered = (
             template_id == "validating.sandbox"
+            and experiment.get("implementation_method") == "registered_calculation"
+        )
+        independent = (
+            template_id == "validating.sandbox" and not registered
             and _independent_descriptive_check(_user_goal(ctx))
             and "experiment_study" not in (ctx.inputs.get("params") or {})
             and not services.extras.get("device_experiment_files")
         )
-        if independent:
+        if registered:
+            template_id = "validating.sandbox.calculation"
+        elif independent:
             template_id = "validating.sandbox.descriptive"
         try:
             template = self._registry.get(template_id)
@@ -6859,9 +8066,24 @@ class ValidationNode(LlmSkillNode):
             return skipped(f"读取实验脚本失败：{exc}")
         if not code.strip():
             return skipped(f"实验脚本 {script_path} 为空，无法复跑")
+        if ("script_text_sha256" in experiment
+                and script_text_sha256(code) != experiment["script_text_sha256"]):
+            return skipped(f"实验脚本 {script_path} 与本轮采用版本不一致，停止复跑。")
 
         metrics = dict(experiment.get("metrics") or {})
         risk_points = _risk_points(plan, judgement, experiment.get("review"))
+        if script_path != experiment_script_path(language):
+            risk_points = f"本轮实验入口为 {script_path}，按此路径核对脚本。\n" + risk_points
+        risk_points += _task_review_guidance(ctx)
+        stdlib_only = language == "python" and _stdlib_only(ctx)
+        if stdlib_only or (language == "python" and re.search(
+            r"(?:^|[。；，,\n])\s*使?用\s*Python\s*标准库\s*(?:[。；，,\n]|$)",
+            _user_goal(ctx), re.I,
+        )):
+            risk_points += (
+                "\n遵循题面的 Python 标准库要求。优先用 csv、math、statistics 独立复算，"
+                "逐项核对原始输入、结果表和汇总值。不要为了增加检查而自定误差阈值。"
+            )
         # 跨轮对比（s35）：回退重做时把上一轮未过的检查点名进任务卡（要求同名 id 复检），
         # 检验工程师据此聚焦复检而不是重新发明检查；审稿材料共用同一段。
         previous = _previous_robustness(ctx)
@@ -6883,10 +8105,32 @@ class ValidationNode(LlmSkillNode):
         focus = self._focus_assumptions(ctx)
         focus_ids = [row["id"] for row in focus]
         data_files = _experiment_data_files(ctx, services, files)
+        initial_source = binding = review_locations = ""
+        review_samples: list[str] = []
+        retry_source = ""
+        new_verification = (previous is None and not criteria.baseline and not criteria.related
+                            and not ctx.initial_check_criteria)
+        previous_binding = previous_checks.get("calculation_binding") if registered else None
+        if language == "python" and not independent and (new_verification or previous_binding):
+            verifier = _calculation_verifier(
+                ctx, services, data_files, experiment, focus,
+                review_samples if new_verification else None,
+            )
+            if verifier and new_verification:
+                initial_source, binding, review_locations = verifier
+            elif verifier and verifier[1] == previous_binding:
+                # A retry must address the previous objection. Supply the bound
+                # verifier for editing, never automatically resubmit it.
+                retry_source, binding, review_locations = verifier
+        if initial_source:
+            risk_points += (
+                "\n核对从原始输入到交付表、汇总指标的独立复算。逐项检查规则和范围，"
+                "数值一致不能证明适用性假设。保留未验证的假设与已有失败项。"
+            )
         verification = None
         population_note = ""
         observed_counts = ()
-        if independent:
+        if independent or registered:
             # Give the verifier the accepted result paths, not an implementation
             # to copy and rerun over the evidence it is supposed to check.
             adopted = list((experiment.get("adopted_output_paths") or {}).values())
@@ -6895,15 +8139,41 @@ class ValidationNode(LlmSkillNode):
             results = [path for path in adopted if path.lower().endswith((".csv", ".tsv"))
                        and not path.startswith("data/")
                        and "cleaned" not in path.replace("\\", "/").lower().split("/")[:-1]]
-            verification = {"originals": originals, "results": results,
-                            "protected": sorted({*data_files, *adopted, script_path} - set(originals) - set(results))}
+            # Stale versions remain read-only without becoming eligible sources.
+            protected = {*data_files, *adopted, script_path}
+            protected.update(path for path in files
+                             if path.startswith(DATA_DIR_PREFIX) or _is_cleaned_table(path))
+            verification = {
+                "originals": originals, "results": results,
+                "protected": sorted(protected.difference(originals, results)),
+            }
+            if registered:
+                if len(originals) != 1 or len(results) != 1:
+                    return skipped("独立复算缺少唯一的原表或已交付结果表，不能用实验脚本代替。")
+                data_files = originals
+        if independent:
             cleaned = [path for path in data_files if _is_cleaned_table(path)]
-            if facts := _population_comparison(ctx, services, originals, cleaned):
+            # A bound first-row receipt already covers the cleaning artifact.
+            # Keep an independent raw recount and any registered comparisons.
+            proof = first_record_review_note(
+                ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                ctx.review_decisions, (experiment.get("replay_inputs") or {}).get("cleaned"),
+                first_record_key(_user_goal(ctx)),
+            )
+            facts = _population_comparison(ctx, services, originals, cleaned)
+            if facts:
                 # Only reviewers see measured counts. Exposing them to the
                 # independent calculator invites fixed targets in the script.
                 if not (criteria.baseline or criteria.related):
                     observed_counts = tuple(facts.get(key) for key in ("原始行数", "不同键数", "清洗表行数"))
                 population_note = "\n系统全表对照（只供审稿核对样本范围）：" + json.dumps(facts, ensure_ascii=False)
+            if proof and results and not (focus or criteria.baseline or criteria.related):
+                risk_points += (
+                    "\n已核对清洗产物的首条记录。仍须从原表按文件顺序独立去重，"
+                    "逐组复算计数和比例与交付结果表对照。无需另加清洗表键、表头和字段检查。"
+                )
+                population_note += "\n清洗表已逐键逐列核对首条。请独立核查原表复算和结果表比对。"
+            elif facts:
                 risk_points += (
                     "\n原始不同键数可能含后来被剔除的无效样本，不能与清洗后样本数判等。"
                     "若检查唯一性，在纳入规则执行完毕后重新提取有效记录的键，用列表长度减集合长度核对重复数。"
@@ -6921,23 +8191,37 @@ class ValidationNode(LlmSkillNode):
                     "未舍入商与表中末位的正常差异不能判为复算失败，不能靠放宽已登记阈值修复。"
                 )
             data_files = originals
+            scopes = _summary_scopes(_user_goal(ctx))
+            risk_points += _scope_note(scopes)
+            if scopes:
+                risk_points += outcome_rule_note(_user_goal(ctx))
+        headers = _restored_headers(ctx, services, data_files)
         probe = _env_fingerprint(ctx, services)
+        from_summary_table = independent and verification and verification["results"]
         system_prompt = template.render({
             **({"goal": _user_goal(ctx), "result_files": json.dumps(verification["results"], ensure_ascii=False)}
                if verification else {"experiment_code": _clip_code(code, script_path)}),
             "chosen_plan": json.dumps(plan, ensure_ascii=False),
             "experiment_summary": (
                 "从交付表按分组名称读取实测值，不能依据行序猜测分组。"
-                if verification and verification["results"]
+                if from_summary_table
                 else str(experiment.get("experiment_summary") or experiment.get("stdout_tail") or "无")
             ),
             "metrics": json.dumps(
-                list(metrics) if verification and verification["results"] else metrics, ensure_ascii=False
+                list(metrics) if from_summary_table else metrics, ensure_ascii=False,
             ),
             "risk_points": risk_points,
-            "model_assumptions": assumption_material(focus),
-            "data_files": ("\n".join(f"- {path}" for path in data_files) or "无") + _workbook_context(ctx, services),
-            "available_packages": _language_packages(probe, language, self._available_packages),
+            "model_assumptions": self._focus_material(ctx, focus),
+            "data_files": (
+                ("\n".join(f"- {path}" for path in data_files) or "无")
+                + ("\n已恢复的清洗表表头（仅作数据）" + json.dumps(headers, ensure_ascii=False)
+                   if headers else "")
+                + _workbook_context(ctx, services)
+            ),
+            "available_packages": (
+                "无。题面只允许 Python 标准库。" if stdlib_only
+                else _language_packages(probe, language, self._available_packages)
+            ),
         })
 
         limits = _sandbox_limits(services)
@@ -6951,7 +8235,7 @@ class ValidationNode(LlmSkillNode):
         )
         fingerprint = language_env_fingerprint(probe, language)
         tool_names = sandbox_tool_names(language)
-        if independent:
+        if verification:
             tool_names = tuple(name for name in tool_names if name != WS_WRITE_TOOL)
         run_tool = sandbox_run_tool(language)
         waves: list[_SandboxCapture] = []
@@ -6973,8 +8257,27 @@ class ValidationNode(LlmSkillNode):
                 ),
             )
 
+        preflight = (
+            PythonPreflight(files, headers, probe, past_only=past_only_forecast(_user_goal(ctx)))
+            if language == "python" and not services.extras.get("device_experiment_files") else None
+        )
+
+        def check_source(source: str) -> str:
+            problem = preflight.problem(source) if preflight else ""
+            if language == "python" and not problem:
+                problem = (
+                    literal_check_problem(source) or repeated_experiment_problem(source, code)
+                )
+            # Reject a cleaned-only comparison before it consumes a run. The
+            # executor still checks every dispatched script, including repairs.
+            if verification and len(source) <= 128 * 1024:
+                return _verification_problem(
+                    source, _user_goal(ctx), verification["originals"], observed_counts
+                ) or problem
+            return problem
+
         def sandbox_wave(
-            brief_suffix: str | None, max_runs: int | float
+            brief_suffix: str | None, max_runs: int | float, repair_source: str = "",
         ) -> _SandboxWaveResult | None:
             """一次经监督者派发的检验沙盒波（首波 / 按审稿意见修复）。"""
             capture = _SandboxCapture()
@@ -6986,24 +8289,63 @@ class ValidationNode(LlmSkillNode):
                           "逐组比较两边的实测变量，差值为零才算相等。不要把观测值抄成常数。"
                           "假设编号只能放在实测检查的 assumption_id 字段，不能用作空值检查的 id。"
                           "不能实测的假设用顶层 unverified_assumptions 逐项声明缺少的证据。")
-            if independent and focus_ids:
+            if independent and focus_ids and all(
+                requires_field_scan(str(row.get("text") or "")) for row in focus
+            ):
+                brief += (
+                    "\n本轮仅需用字段扫描核对这些假设：" + json.dumps(focus_ids, ensure_ascii=False)
+                    + "。复算分组样本量、命中数和比例时省略 aid。"
+                    "另在原表逐行扫描相应字段，按实际缺失或格式错误分别累加。"
+                    "在去重前检查全部原始行。单元格为 None 或仅含空白算缺失，不能只检查列名。"
+                    "格式检查须按题面明示的规则另做，不能把非空当作格式正确。"
+                    "若约定了封闭的分组取值，检查范围外的值，不要自定合法值。"
+                    "未给合法值全集时，不要用 not in 枚举样本取值来统计非法值。"
+                    "在 detail 写明检查的字段和条件。不得因扫描而更改题面约定的统计样本。"
+                    "在循环结束后无条件追加各个异常计数检查，仅在这些检查中填写 assumption_id。"
+                    "无论异常数是否为零，都保留检查及其编号。缺少判别依据时才登记缺证并写明原因。"
+                    + outcome_rule_note(_user_goal(ctx))
+                )
+                if len(focus_ids) == 1:
+                    brief += (
+                        '\n在缺失和格式检查的 checks 字典中，与 "passed" 同级写入 '
+                        f'"assumption_id": {json.dumps(focus_ids[0], ensure_ascii=False)}。'
+                        "若通过辅助函数追加检查，确保该字段传入最终字典。"
+                        "两种实测结果都不要写进 unverified_assumptions。"
+                    )
+            elif independent and focus_ids:
                 brief += (
                     "\n本轮待核对编号：" + json.dumps(focus_ids, ensure_ascii=False) +
                     '。在直接复算对应指标的 checks 字典中，与 "passed" 同级填写单个字符串字段 '
                     f'"assumption_id": {json.dumps(focus_ids[0], ensure_ascii=False)}（按实际对象选编号）。'
                     "无论检查通过与否都保留该字段，不能只写注释。确无测量依据时单独登记缺证原因。"
+                    "若假设是无缺失或格式正确，须单独扫描相关列并统计缺失或格式异常数。"
+                    "每个异常计数器必须有实际扫描与累加代码。只初始化为零不算检查。"
+                    "不要修改复算样本范围来消除异常。分组样本数和比例复算不能关联这类假设。"
+                )
+            elif independent:
+                brief += (
+                    "\n本轮无待核对假设编号。省略 assumption_id 和 unverified_assumptions。"
+                    "不得将风险说明或已确认的规则另编为假设。逐项报告实测差异，保留失败项。"
                 )
             if paper_feedback:
                 brief += "\n\n" + paper_feedback
             if brief_suffix:
                 brief += "\n\n" + brief_suffix
+                if initial_source and repair_source:
+                    brief += (
+                        "\n本轮要修复的是独立复核程序。保留原表和结果表的校验、"
+                        "逐行复算和汇总指标比对，逐项处理具体意见。"
+                        "禁止用实验源码或只输出实验指标的脚本替换检查程序。"
+                    )
             task = limits.apply(SandboxTask(
                 task_id=f"{ctx.step_id}:robustness",
+                retry_source=repair_source,
                 expects_metrics=True,
                 adopt_only_final_outputs=True,
                 goal=_lane_brief(ctx, services) + (
                     "从原始数据独立复算，逐项对照实验结果并报告差异"
-                    if independent else "复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定"
+                    if verification or initial_source
+                    else "复跑实验逻辑，在受控扰动下检验结论的稳健性并逐项给出判定"
                 ),
                 repair_gaps=criteria.repair_gaps,
                 system_prompt=system_prompt,
@@ -7028,7 +8370,7 @@ class ValidationNode(LlmSkillNode):
                             "用单个字符串 assumption_id 绑定实测检查，均无法验证时逐项登记缺证原因"
                             + (f"（{'、'.join(focus_ids)}）" if focus_ids else "（本方案无须检验的假设）")
                         ),
-                        check=_assumption_coverage_check(focus),
+                        check=_assumption_coverage_check(focus, independent=independent),
                     ),
                     *recheck,
                     SandboxAssertion(
@@ -7045,6 +8387,8 @@ class ValidationNode(LlmSkillNode):
             executor = _sandbox_tool_executor(
                 ctx, services, capture, tool_names, criteria,
                 verification=verification, verification_focus=focus, observed_counts=observed_counts,
+                repairing_checks=registered or bool(initial_source and repair_source),
+                preflight=preflight,
             )
 
             def runner(_spec: SpawnSpec) -> ResultEnvelope:
@@ -7052,6 +8396,15 @@ class ValidationNode(LlmSkillNode):
                     task,
                     chat=chat,
                     execute_tools=executor,
+                    check_source=check_source if preflight else None,
+                    initial_source=initial_source if brief_suffix is None else "",
+                    initial_answer={
+                        "summary": "已从原表独立复算并核对交付表和汇总指标，结果见各检查项。",
+                    },
+                    prepare_source=(
+                        (lambda code: prepare_validation_source(code, focus_ids))
+                        if independent else (prepare_check_source if preflight else None)
+                    ),
                     workspace_files=lambda: _workspace_files(ctx, services),
                     read_text=_workspace_reader(ctx, services),
                     env_fingerprint=fingerprint,
@@ -7070,7 +8423,20 @@ class ValidationNode(LlmSkillNode):
                     on_narrative_rewrite=_narrative_note(services, template_id),
                     on_result_selected=capture.observe,
                     on_reuse=_reuse_note(services, template_id),
+                    on_repair_stalled=_repair_stalled_note(services, template_id),
                 )
+                if initial_source and capture.code.strip() == initial_source.strip():
+                    capture.review_file_sample = "".join(review_samples)
+                    capture.calculation_note = (
+                        "复核脚本从原表独立重算。先检查上传和结果文件摘要，再逐项核对。"
+                        "配置中的指标是待核对的实验报告值，预期值必须由原始数据计算。"
+                        "检查 value 是实际差异数，threshold=0 表示不允许未解释差异。"
+                        "如检验与实验读表路径不同，请对照原始记录与清洗规则。"
+                        + matching_input_note(experiment.get("replay_inputs") or {})
+                        + "\n实验阶段的核对记录（供定位，不能代替本轮核验）\n"
+                        + str(experiment.get("calculation_evidence") or "")
+                        + review_locations
+                    )
                 return ResultEnvelope(
                     status="done",
                     output=report,
@@ -7103,7 +8469,7 @@ class ValidationNode(LlmSkillNode):
                 return None
             return envelope.output, capture, final_answer
 
-        first = sandbox_wave(None, total_runs)
+        first = sandbox_wave(None, total_runs, retry_source)
         if first is None:
             envelope = last_envelope["value"]
             return {
@@ -7138,7 +8504,10 @@ class ValidationNode(LlmSkillNode):
         checks = _normalize_checks(capture.metrics, focus_ids) if status == "passed" else []
         failed = [check for check in checks if not check["passed"]]
         coverage = _assumption_coverage(focus, checks) if status == "passed" else []
-        robustness = {
+        exact_recalculation = bool(
+            initial_source and capture.code.strip() == initial_source.strip()
+        )
+        robustness: dict[str, Any] = {
             "criterion_baseline": criteria.baseline,
             "executed": True,
             "status": status,
@@ -7149,7 +8518,10 @@ class ValidationNode(LlmSkillNode):
             "checks_total": len(checks),
             "checks_failed": len(failed),
             "failed_checks": failed,
-            "summary_text": _robustness_summary_text(status, checks),
+            "summary_text": _robustness_summary_text(status, checks, recount=exact_recalculation),
+            **({"verification_method": "raw_table_recalculation", "calculation_binding": binding,
+                "script_text_sha256": script_text_sha256(capture.code)}
+               if exact_recalculation else {}),
             # 假设表的检验覆盖（§9.1）：每条须检验的假设被哪些检查覆盖、结论如何；
             # 未覆盖的进论文局限性。复跑没成时两表为空，不假装覆盖过。
             "assumption_coverage": coverage,
@@ -7167,11 +8539,23 @@ class ValidationNode(LlmSkillNode):
             gaps = {key: declared[key] for key in robustness["uncovered_focus"] if key in declared}
             if gaps:
                 robustness["unverified_assumptions"] = gaps
-                robustness["summary_text"] += " 未检验的假设：" + "；".join(f"{k}：{v}" for k, v in gaps.items()) + "。"
+                if (robustness.get("verification_method") == "raw_table_recalculation"
+                        and len(set(gaps.values())) == 1):
+                    reason = next(iter(gaps.values())).rstrip("。；")
+                    robustness["summary_text"] += f" 未检验的假设：{'、'.join(gaps)}。{reason}。"
+                else:
+                    reasons = "；".join(f"{k}：{v.rstrip('。；')}" for k, v in gaps.items())
+                    robustness["summary_text"] += f" 未检验的假设：{reasons}。"
         if status != "passed":
-            details = [str(row.get("detail") or "").strip() for row in report.get("assertions") or []
-                       if not row.get("passed") and row.get("detail")]
-            robustness["execution_issue"] = (details[0] if details else "检验脚本未产出可复核的结果")[:300]
+            failure: Mapping[str, Any] = next(
+                (row for row in report.get("assertions") or []
+                 if not row.get("passed") and row.get("detail")), {},
+            )
+            robustness["execution_issue"] = str(
+                failure.get("detail") or "检验脚本未产出可复核的结果"
+            ).strip()[:300]
+            if notice := _failed_check_notice(str(failure.get("id") or ""), focus_ids):
+                robustness["execution_notice"] = notice
             issue = next((row.get("detail") for row in report.get("assertions") or []
                           if row.get("id") == "criteria_unchanged" and not row.get("passed")), None)
             if issue:
@@ -7227,6 +8611,11 @@ class ValidationNode(LlmSkillNode):
         ) -> dict[str, Any]:
             gaps = _declared_reasons(capture.metrics, "unverified_assumptions")
             gap_note = ""
+            checks = _normalize_checks(capture.metrics, focus_ids)
+            domain_note = (
+                outcome_domain_review(_user_goal(ctx), capture.code, checks)
+                if independent and language == "python" else ""
+            )
             if gaps:
                 refs = ["assumption:" + key for key in focus_ids if key in gaps]
                 if refs:
@@ -7236,24 +8625,54 @@ class ValidationNode(LlmSkillNode):
                         "用上述完整 id、kind=evidence_gap、scope 写明缺失观测及不可声称的结论。"
                         "必要且可实测的检查缺失应指出具体缺陷，要求补验。不得仅凭计数一致判定明细一致。"
                     )
+            summary = str(final_answer.get("summary") or "无")
+            experiment_excerpt = _clip_code(experiment_code, experiment_path)
+            checks_excerpt = _clip_code(capture.code, script_path)
+            workspace = workspace_files_material(ctx, files)
+            if capture.calculation_note:
+                # A complete registered verifier may be slightly longer than
+                # one card while the paired experiment takes only a few lines.
+                # Never expand a partial excerpt or an unrelated task.
+                if (capture.review_file_sample and language == "python"
+                        and experiment_excerpt == experiment_code
+                        and SCRIPT_CARD_CHARS < len(capture.code) <= verifier_card_limit(
+                            experiment_code,
+                        ) and "```" not in capture.code):
+                    checks_excerpt = capture.code
+                # The plan status predates this run. Put the actual check IDs
+                # beside it instead of making a reviewer infer them from stdout.
+                coverage = _assumption_coverage(focus, checks)
+                links = {row["id"]: row["check_ids"] for row in coverage}
+                summary += (
+                    "\n本轮实测索引（假设编号 → 检查编号，空数组表示没有关联检查）："
+                    + json.dumps(links, ensure_ascii=False)
+                )
+                if (experiment_excerpt == experiment_code and checks_excerpt == capture.code
+                        and experiment_code and capture.code):
+                    workspace += (
+                        f"\n已附本轮实验入口 {experiment_path} 和复核脚本 {script_path} 全文。"
+                        "按疑点抽查文件，其他步骤的脚本不能替代本轮证据。"
+                    )
+                    if capture.review_file_sample:
+                        workspace += capture.review_file_sample
+            if gaps or not capture.calculation_note:
+                summary += "\n尚未实测的假设及原因："
+                summary += json.dumps(gaps, ensure_ascii=False) + gap_note
             return {
                 "chosen_plan": json.dumps(dict(plan), ensure_ascii=False),
                 "model_assumptions": assumptions,
-                "experiment_code": _clip_code(experiment_code, experiment_path),
+                "experiment_code": experiment_excerpt,
                 "metrics": json.dumps(dict(metrics), ensure_ascii=False),
-                "checks_code": _clip_code(capture.code, script_path),
-                "checks": json.dumps(
-                    _normalize_checks(capture.metrics, focus_ids), ensure_ascii=False
-                ),
+                "checks_code": checks_excerpt,
+                "checks": json.dumps(checks, ensure_ascii=False),
                 "registered_criteria": json.dumps(
                     {**criteria.related, **criteria.baseline} if criteria else {}, ensure_ascii=False
                 ) + historical_sources,
                 "rerun_report": rerun_material(rerun),
-                "checks_summary": str(final_answer.get("summary") or "无") + "\n尚未实测的假设及原因："
-                + json.dumps(gaps, ensure_ascii=False) + gap_note,
-                "risk_points": risk_points or "无",
+                "checks_summary": summary,
+                "risk_points": (risk_points + domain_note) or "无",
                 "stdout_tail": capture.stdout[-_STDOUT_TAIL_CHARS:] or "无",
-                "workspace_files": workspace_files_material(ctx, files),
+                "workspace_files": workspace,
                 "previous_round": (
                     previous_round
                     if previous_round == "无"
@@ -7282,7 +8701,9 @@ class ValidationNode(LlmSkillNode):
             task_label="robustness_review",
             toolset=REVIEWER_TOOL_NAMES,
             focus=(
-                "只审描述统计独立复核。逐项检查从上传原表重算、与交付表同口径对照，"
+                "只审描述统计独立复核。实验可读已采用清洗表，独立复核必须另读上传原表。"
+                "路径不同符合分工，须核实去重和纳入规则一致。不要照搬实验脚本的审稿意见。"
+                "逐项检查从上传原表重算、与交付表同口径对照，"
                 "不得照抄结果、写死通过标志、漏掉未命中样本或把过滤前后两批样本判等。"
                 "复核证据不能外推。题面未要求时，不以缺少扰动、重采样、拟合或预测判为缺陷。"
                 if independent else ROBUSTNESS_REVIEW_FOCUS
@@ -7339,7 +8760,8 @@ class ValidationNode(LlmSkillNode):
         if criterion_issue:
             reasons.append("本轮未能按既定阈值和方向完成复检：" + str(criterion_issue)[:240])
         elif execution_issue:
-            reasons.append("检验脚本运行失败：" + str(execution_issue)[:180])
+            reasons.append(robustness.get("execution_notice") or
+                           "检验脚本运行失败：" + str(execution_issue)[:180])
         if failed:
             names = "、".join(str(check.get("name") or check.get("id")) for check in failed)
             reasons.append(f"稳健性检查 {total} 项中 {len(failed)} 项未通过：{names}")
@@ -7361,7 +8783,8 @@ class ValidationNode(LlmSkillNode):
                 f"检验脚本的{source} {int(checks_review.get('rounds') or 0)} 轮后仍有 "
                 f"{len(checks_unresolved)} 条阻断性意见未解决（{checks_review.get('reason') or '僵持'}）"
             )
-        reason = "；".join(reasons) + ("。" if automatic else "。请确认实验结果的处置方式")
+        reason = "；".join(item.rstrip("。； ") for item in reasons)
+        reason += "。" if automatic else "。请确认实验结果的处置方式"
         if stalemate:
             recommended = "redo:EXPERIMENTING"
         elif checks_stalemate or criterion_issue or execution_issue:

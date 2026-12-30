@@ -2,7 +2,7 @@
 id: validating.sandbox
 stage: VALIDATING
 variant: sandbox
-version: 17
+version: 19
 input_schema: {"type": "object", "required": ["chosen_plan", "experiment_summary", "metrics", "experiment_code", "risk_points", "model_assumptions"], "properties": {"chosen_plan": {"type": "string"}, "experiment_summary": {"type": "string"}, "metrics": {"type": "string"}, "experiment_code": {"type": "string"}, "risk_points": {"type": "string"}, "model_assumptions": {"type": "string"}, "data_files": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}
 ---
@@ -22,7 +22,7 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 {{metrics}}
 
-## 实验脚本正文（工作区文件 experiment.py，可 ws_read 重读；不得改写该文件）
+## 实验脚本正文（默认 experiment.py，若风险点注明本轮入口，以该路径为准。可用 ws_read 重读，禁止改写）
 
 ```python
 {{experiment_code}}
@@ -46,16 +46,16 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 
 ## 检验硬性要求
 
-1. 用 python_run 执行**检验脚本**。优先从工作区的 `experiment.py` 导入已定义的函数，在受控扰动下重跑并比较指标。隔离解释器需要把工作区加入导入路径时，先 `import sys`、`from pathlib import Path`，再执行 `sys.path.insert(0, str(Path.cwd()))` 和 `import experiment`。如果实验脚本没有可复用的函数，就在检验脚本中写明所复用的计算与参数。禁止用 `exec`、`eval` 或 `compile` 执行脚本文本。原始 experiment.py 与 data/、cleaned/ 下的数据文件不得改写。
-2. 至少设计 3 项检查，须覆盖三类中的至少两类，并与上面的风险点一一对应：
-   - 参数/输入扰动敏感性（关键参数 ±10%~20%、需求率/系数扰动等）；
-   - 数据噪声或重采样稳定性（加噪、bootstrap 重采样、不同训练/验证切分）；
-   - 与基线对比的显著性或退化基线（结论是否只在特定样本上成立）。
+1. 用 python_run 执行**检验脚本**。在受控扰动下重跑并比较指标。仅当本轮入口是 `experiment.py` 且导入不会改写结果时，可复用其函数。隔离解释器需要把工作区加入导入路径时，先 `import sys`、`from pathlib import Path`，再执行 `sys.path.insert(0, str(Path.cwd()))` 和 `import experiment`。入口不同或无法直接复用时，在检验脚本中写明所复用的计算与参数。禁止用 `exec`、`eval` 或 `compile` 执行脚本文本。实验入口、依赖和 data/、cleaned/ 下的数据文件不得改写。
+2. 至少设计 3 项实测检查，覆盖至少两类不同风险。先满足题面、已选方案及已登记标准，不能用简单检查替代明确要求。
+   - 固定规则下的确定性计算，优先从原始输入独立复算关键量，另核对约束、边界、时序或逐行结果。不把重复读取同一指标当成复算。
+   - 涉及泛化、稳定性或预测能力的结论，须覆盖输入或参数敏感性、合理重采样或噪声稳定性、与实测基线比较中的至少两类。保持划分单位和时序。
+   - 报告差异不等于规定优劣。未规定改善幅度时，不得把方案之间的差异大小当成失败依据。无法检验的性质如实列出，不编造替代目标。
 3. 检查优先围绕「须检验的模型假设」设计：先覆盖「重点验证」项，再覆盖「待检验」项——扰动该假设对应的参数、改用替代分布或去掉该简化，看结论是否仍成立。针对某条假设的检查在标记行该项里填 `assumption_id`（如 `"A1"`）；一条假设可对应多项检查；与假设无关的通用检查不填。有可检验假设时至少一项检查须指向其中一条；无法检验的假设在 unverified_assumptions 和 summary 写明缺失观测，全部缺观测时逐项登记供独立审稿核实。该段为「无」时跳过本条。
-4. 每项检查必须是确定性、可复现的判定：在代码里显式写出 `threshold`（含依据，如「指标相对退化不超过 20%」），计算出 `value`，`passed = value 满足阈值`。**禁止为了通过而事后放宽阈值**；不达标就如实 false。
+4. 每项检查必须是确定性、可复现的判定：在代码里显式写出 `threshold`（说明题面、方案、数学约束或数值精度依据，禁止从示例或实测结果倒推），计算出 `value`，`passed = value 满足阈值`。**禁止为了通过而事后放宽阈值**；不达标就如实 false。序列化前对实际比较结果使用 bool(...)，不得把布尔值转为浮点数。
 5. 显式使用给定的随机种子；先用小规模跑通再放大；只允许 import Python 标准库与「可用第三方库」明确列出的包；不要交互输入、不要联网、不要读取工作区以外的路径、不要使用多进程。
 6. 检查完成后必须原样打印一行检验结果（独占一行、不要拆行，数值为实际计算结果）：
-   `OMM_METRICS_JSON: {"checks": [{"id": "sensitivity_demand", "name": "需求率 ±20% 扰动", "passed": true, "value": 0.05, "threshold": 0.2, "operator": "<=", "detail": "rmse 相对退化 5%", "assumption_id": "A1"}, ...]}`
+   `OMM_METRICS_JSON: {"checks": [{"id": "constraint", "name": "约束违反数", "passed": false, "value": 1, "threshold": 0, "operator": "==", "detail": "示例格式，实际按约束逐条计算", "assumption_id": "A1"}, ...]}`
    其中 `id` 为英文标识、`name` 为中文检查名、`value`/`threshold` 为数值、`operator` 明示 `value operator threshold` 的比较方向（如 `<=`、`>=`、`==`；与实际代码一致）、`detail` 一句话说明判定依据、`assumption_id` 为该检查针对的假设编号（通用检查省略）。
 7. 可选：把逐项结果另存为 `validation/checks.csv`（列：id,name,passed,value,threshold,operator,detail,assumption_id）供论文引用；CSV 的 operator、阈值、实测值、passed 与标记行必须一致，缺失方向不能根据名称猜测。可选再存 1-2 张检验图到 `figures/` 目录（灵敏度曲线、扰动前后指标对比；matplotlib 可用时 `.png`，否则手写 SVG 存 `.svg`）——它们会作为论文的真实图件被引用：文件名用能说明内容的英文短语、带标题与坐标轴标签、只画真实计算结果、样式按下方「出图规范」；画图代码包在 try/except 里且放在标记行打印之后，画图失败不得让脚本非零退出。终答里的 `figure_notes` 逐张说明已保存的图（每行「文件名 — 一句话说明该图展示什么」，只写真正保存成功的文件；没有图写「无」）。
 
@@ -86,7 +86,8 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 - 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 检验图只画一件事：扰动幅度 → 指标变化（灵敏度曲线）或扰动前后对比；把 `threshold` 画成参考线，让「过 / 不过」一眼可见；删掉不影响论证的图不要画。
 - 统一样式：`import matplotlib` 后先 `matplotlib.use("Agg")`（无头后端），再 `import matplotlib.pyplot as plt` 并立即
-  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "SimHei", "WenQuanYi Micro Hei", "Arial", "DejaVu Sans"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+- 先确认中文字体可用，缺少字体时用含义一致的英文标签。保存前创建目标目录。
   `figsize=(6.5, 4)`（单栏 `(3.5, 2.6)`），最终尺寸下文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；画完 `plt.close(fig)`。
   多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。
 - 配色：与实验图同一套——同一方法同一颜色，基线用灰；禁止 jet / rainbow / hsv，连续量用 viridis / cividis；不要只靠红绿区分。

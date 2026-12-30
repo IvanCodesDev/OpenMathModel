@@ -2,7 +2,7 @@
 id: validating_review.default
 stage: VALIDATING
 variant: default
-version: 9
+version: 11
 input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "experiment_code", "metrics", "checks_code", "checks", "rerun_report", "checks_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "checks_code": {"type": "string"}, "checks": {"type": "string"}, "rerun_report": {"type": "string"}, "checks_summary": {"type": "string"}, "risk_points": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}, "registered_criteria": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}, "reportable_checks": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "scope"], "properties": {"id": {"type": "string"}, "kind": {"type": "string", "enum": ["evidence_gap", "negative_result"]}, "scope": {"type": "string"}}}}}}
 ---
@@ -16,7 +16,7 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 
 {{model_assumptions}}
 
-## 实验脚本正文（工作区文件 experiment.py；检验应复用其逻辑）
+## 实验脚本正文（工作区文件 experiment.py，供核对统计口径）
 
 ```python
 {{experiment_code}}
@@ -79,10 +79,12 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 
 若本轮任务为描述统计独立复核，第 1 项的对照是独立读取原始数据、按题面复算并逐组核对已交付结果，检查比较双方的数值来源。仅打开文件、对照硬编码的实验值或复制清洗结果不算独立复核。题面未要求的随机扰动、重采样和模型选择不适用。对局限只判断超出实测范围的主张是否已经撤回。
 
+若原表复算少一条，先定位读取和筛选时丢失的具体记录。默认 csv.DictReader 已处理表头，紧接的 next(reader) 取到的是首条数据。没有重复键证据时不能断言去重错误，也不能要求改读清洗表来消除差异。
+
 1. **真检验**：每一项检查是否真的做了扰动 / 重采样 / 换参 / 对照并据此计算 `value`，而不是把 `passed` 写死、把 `value` 设成常量、或只跑一遍实验然后宣布通过；检查是否复用了实验脚本的模型与数据逻辑，而不是对一个无关的玩具函数做检验。
 2. **判定一致**：`passed` 是否与 `value` 和 `threshold` 的比较方向一致（比如相对变化 0.42 对阈值 0.15 却写 passed=true）；阈值有没有为了通过而调到荒谬（如允许 500% 的偏差）；阈值是否与方案 / 假设的容忍度相称。
 3. **覆盖**：`assumption_id` 指向的假设是否真被这项检查触及（打乱需求分布的检查不能挂在「成本线性」假设上）；须检验的假设里有没有被跳过的重点验证项；风险点有没有被回避。
-4. **可复现性**：随机扰动是否显式用了种子；复跑核对若显示不一致，必须判为 blocker（判定不可复现就不能进闸门与论文）。
+4. **可复现性**。仅对实际的随机过程检查种子。复跑结果不一致必须判为 blocker。
 5. **明显缺陷**：把训练集上的表现当稳健性证据、扰动幅度小到等于没扰动、检查项之间彼此重复只为凑数、`checks` 里的 id 重复或 value 为 NaN。
 6. **跨轮核查**：「上一轮反馈」非「无」时，逐条核对其中点名的阻断性意见在本轮检验脚本里是否真的解决；上一轮未通过的检查是否以同名 id 复检、固定阈值或实测指标绑定及方向是否与上一轮一致（为通过而放宽、换绑指标的判 blocker；同一绑定下重新实测的数值变化须核对代码与协议）、有没有被删掉或改名而「消失」（记 major 并点名）；标记行 `not_rechecked` 里声明本轮不复检的项（「上一轮反馈」末尾「本轮声明不复检的上一轮检查」一行）须核查理由是否成立——确实无法复检（如所需数据本轮拿不到）才算成立，站不住的按「删掉」记 major 并点名；「转为通过」的项须能在检验代码与数据里找到原因，找不到的记 blocker；仍在的问题必须再记 blocker 并在 issue 里注明「上一轮已点名」。
 
@@ -111,6 +113,12 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 - 检查项未通过**不是**驳回理由——那是结论稳健性的问题，由 G3 闸门处理；你审的是检查本身是否成立。
 - 风格、可读性、可以更优但不影响结论的实现或画法记 `minor`；不得把已证实的数据泄漏或关键约束违背降为 minor。
 - 意见按严重程度排列，总数不超过 8 条；没有意见就给空数组。
+
+## 核对审稿依据
+
+对题面完全指定的计算，独立读取原表重算并逐行核对交付表、逐项核对指标属于实测对照。检查是否真的读取两侧数据、覆盖全部记录和关键约束。把差异计数与零比较时，找出差异计数的实际来源。即使复算一致，也要排查泄漏、伪造和遗漏。
+
+对未检验的假设逐项区分。若现有数据可检验且影响交付，指出具体缺少的检查。若是现有数据无法证明、题面也不要求的推广性主张，说明必须撤回的结论，在 reportable_checks 记录相应 assumption:编号。不得把未测假设宣称为已证实。
 
 ## 输出要求
 

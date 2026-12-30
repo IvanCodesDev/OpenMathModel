@@ -53,6 +53,7 @@ REQUIRED_PROMPT_IDS = frozenset(
         "problem_analysis.default",
         "data_preparation.default",
         "data_cleaning.sandbox",
+        "data_cleaning.sandbox.descriptive",
         "data_cleaning_review.default",
         "model_planning.default",
         "model_planning.proposer",

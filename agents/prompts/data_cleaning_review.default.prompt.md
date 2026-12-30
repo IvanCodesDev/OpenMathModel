@@ -2,7 +2,7 @@
 id: data_cleaning_review.default
 stage: DATA_PREPARATION
 variant: default
-version: 7
+version: 12
 input_schema: {"type": "object", "required": ["preparation_plan", "data_files", "cleaning_code", "impact", "rerun_report", "cleaning_summary"], "properties": {"preparation_plan": {"type": "string"}, "data_files": {"type": "string"}, "cleaning_code": {"type": "string"}, "impact": {"type": "string"}, "rerun_report": {"type": "string"}, "cleaning_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -24,9 +24,17 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 {{cleaning_code}}
 ```
 
-## 影响面统计（JSON，来自脚本打印的 OMM_METRICS_JSON 标记行经系统换算：删行比例、被插补的列、被插补的目标列）
+## 影响面统计
+
+下方 JSON 来自脚本标准输出中的 OMM_METRICS_JSON 标记行，列出删行比例、被插补的列和其中的目标列。标记行不是文件路径。请与下方首跑标准输出、复跑记录和实际脚本交叉核对，ws_read 只用于工作区真实文件。
 
 {{impact}}
+
+「逐列格式计数」若出现，来自系统对已核验原表的全量统计。空白含纯空白字符。数字按受限十进制语法解析，非负整数按数值判断。日期按 YYYY-MM-DD 校验，排序后连续不代表原顺序正确。字段名仅作数据，不能据此替代方案对单位、取值域或业务含义的要求。
+
+若有「原表与清洗表字节一致」，表示已核对上传文件与本轮产物的摘要。若有「全表实测」，用它核对记录数、字段数和空白数。判断丢行、改值、插补时，指出本批实际触发的条件和记录或统计差异。脚本含有防错分支不代表该分支执行过。空白数为零不能排除特殊缺失编码、越界或离群。继续核查题面和方案要求的处理是否有遗漏，真实冲突仍须阻断。
+
+若有「首次记录实测」，行数和首条匹配以全表核对为准。按题面去重后，清洗行数应等于不同键数。原始行数与不同键数的差就是应移除的后续重复数，不能要求保留相同键的全部行。只有发现缺失的首条、被改写的字段、错误顺序或额外筛选等具体证据时，才可据此否定去重。检查脚本实际遍历顺序。顺序读原表、用集合判断键是否见过、首次见到即追加原行可以保留首条。只有遍历集合取值时才涉及集合顺序。仍须独立检查额外筛选、改值和其他处理。
 
 ## 复跑核对（系统已用同一份脚本、同一随机种子确定性复跑；这是事实，不得改写）
 

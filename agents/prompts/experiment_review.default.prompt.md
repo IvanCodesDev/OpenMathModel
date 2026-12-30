@@ -2,7 +2,7 @@
 id: experiment_review.default
 stage: EXPERIMENTING
 variant: default
-version: 9
+version: 10
 input_schema: {"type": "object", "required": ["chosen_plan", "model_assumptions", "model_symbols", "experiment_code", "metrics", "rerun_report", "approach_summary"], "properties": {"chosen_plan": {"type": "string"}, "model_assumptions": {"type": "string"}, "model_symbols": {"type": "string"}, "experiment_code": {"type": "string"}, "metrics": {"type": "string"}, "rerun_report": {"type": "string"}, "approach_summary": {"type": "string"}, "stdout_tail": {"type": "string"}, "workspace_files": {"type": "string"}, "static_checks": {"type": "string"}, "previous_round": {"type": "string"}, "registered_criteria": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["verdict", "findings", "summary"], "properties": {"verdict": {"type": "string", "enum": ["accept", "reject"]}, "findings": {"type": "array", "items": {"type": "object", "required": ["severity", "issue"], "properties": {"id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]}, "location": {"type": "string"}, "issue": {"type": "string"}, "fix_hint": {"type": "string"}}}}, "summary": {"type": "string"}}}
 ---
@@ -71,7 +71,7 @@ output_schema: {"type": "object", "required": ["verdict", "findings", "summary"]
 
 1. **忠实性**：核心算法是否就是方案写的那一个；「模型假设」的每一条是否被遵守，有没有在代码里悄悄替换（如把泊松需求改成常数、把硬约束改成惩罚项而不说明）。
 2. **口径**：基线对比是否同口径（同一数据、同一评估函数、同一切分）；`OMM_METRICS_JSON` 里的指标是否真由计算得出，而不是常量、占位或被事后调整过；指标名是否与符号表 / 方案的目标一致。
-3. **可复现性**：随机种子是否显式使用；复跑核对若显示不一致，必须判为 blocker（结果不可复现就不能进论文）。
+3. **可复现性**。先定位抽样、随机初始化等实际随机调用，再核对种子。纯排序、穷举、固定公式和确定性模拟无须引入随机数。复跑不一致必须判为 blocker。
 4. **数据与产物**：用 ws_read / ws_list 核对结果表与输入。跨表评分时检查每对预测和真值的实体、时间或样本键；行数相等不能证明顺序一致。基线与真值逐项相等时核对其生成依据。
 5. **明显缺陷**：数据泄漏（用测试集调参 / 拟合）、把训练误差当泛化误差、除零 / 空集边界、只跑了极小规模却声称结论成立。
 6. **跨轮核查**：「上一轮反馈」非「无」时，逐条核对其中点名的阻断性意见与未过检查在本轮代码里是否真的解决（约束 / 参数 / 数值方法的实际改动，而不是只换随机种子或改写自述）；仍在的问题必须再记 blocker 并在 issue 里注明「上一轮已点名」；指标较上一轮的变化须能在代码里找到实现依据，找不到的记 blocker；已解决的在 summary 里写明依据。
@@ -99,7 +99,8 @@ metric、direction 和候选名按真实任务填写；最大化指标用 max。
 
 - `blocker` 表示结果不可信，`major` 表示影响结论或违反关键约束、必须修复的重要问题。findings 中存在任一等级就必须 `reject`，并写清位置、事实依据与修法；无未解决的 blocker / major 才能 `accept`。系统按具体意见归一化裁决，不能用 accept 覆盖重大意见。
 - 风格、可读性、可以更优但不影响结论的实现或画法记 `minor`；不得把已证实的数据泄漏或关键约束违背降为 minor。
-- 不得因为「我会用另一种方法」而驳回；只审这份实现是否成立。
+- 逐项复核驳回依据。若建议的修法与现有代码等价，撤回该条误判。变量名按定义、单位和实际数据流核对。注释不能替代执行语句。
+- 数字与独立复算吻合仍须追溯来源。比如两份排名应各自产生名单后再求交集，对同一份列表重复切片可能碰巧得到正确值。判定分支错误时写出触发条件、实际输出和正确输出。
 - 意见按严重程度排列，总数不超过 8 条；没有意见就给空数组。
 
 ## 输出要求
