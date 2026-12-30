@@ -25,18 +25,25 @@ _SCALAR_KINDS = {
 }
 
 
-def pointer_hints(records: io.StringIO, pointer: str) -> list[str]:
+def pointer_hints(records: io.StringIO, pointer: object) -> list[str]:
     """Return literal selectors only; similarity does not establish metric equivalence."""
-    if not isinstance(pointer, str) or not 4 <= len(pointer) <= 160:
+    if not isinstance(pointer, str):
         return []
+    return pointer_hints_many(records, [pointer]).get(pointer, [])
+
+
+def pointer_hints_many(records: io.StringIO, pointers: list[str]) -> dict[str, list[str]]:
+    """Collect candidate paths once for all missing selectors in this request."""
+    requested = {p for p in pointers if isinstance(p, str) and 4 <= len(p) <= 160}
+    if not requested:
+        return {}
     records.seek(0)
     paths = {
         row["json_pointer"] for row in csv.DictReader(records) if len(row["json_pointer"]) <= 160
     }
     records.seek(0)
-    if pointer in paths:
-        return []
-    return get_close_matches(pointer, sorted(paths), n=5, cutoff=0.6)
+    candidates = sorted(paths)
+    return {p: get_close_matches(p, candidates, n=5, cutoff=0.6) for p in requested - paths}
 
 
 def _object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:

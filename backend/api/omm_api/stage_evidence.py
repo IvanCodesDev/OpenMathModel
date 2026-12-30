@@ -6,9 +6,10 @@ import hashlib
 import io
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import PurePosixPath
+from typing import IO, Any
 
 from omm_contracts.v1.sandbox_run_report import EnvFingerprint
 from pydantic import ValidationError
@@ -18,15 +19,25 @@ from sqlalchemy.orm import Session
 
 from .blobstore import ArtifactBlobStore, local_content_digest
 from .evidence_recovery import validation_snapshot
-from .json_table import json_records, pointer_hints
+from .json_table import json_records, pointer_hints_many
 from .orm import ArtifactRow
-from .stage_tables import query_table, table_preview
+from .stage_tables import query_table_batch, table_preview
 
 
 class EvidenceReadError(ValueError):
     def __init__(self, code: str, detail: str):
         super().__init__(detail)
         self.code = code
+
+
+def _evidence_buffer(*, table: bool, limit: int) -> IO[bytes]:
+    if not table:
+        return io.BytesIO()  # Hard limit enforced before each write.
+    # Python 3.10's spool lacks the IO methods required by TextIOWrapper.
+    # Tables may exceed the memory cap, so fall back to a real temporary file.
+    if not hasattr(tempfile.SpooledTemporaryFile, "readable"):
+        return tempfile.TemporaryFile(mode="w+b")
+    return tempfile.SpooledTemporaryFile(max_size=limit, mode="w+b")
 
 
 def adopted_device_fingerprint(body: Mapping, language: str) -> EnvFingerprint | None:
@@ -72,7 +83,10 @@ def _selected(prior, problems):
             yield from _selected_stage(stage, key, output, problems)
 
 
-def _selected_stage(stage, key, output, problems, lane_id=None):
+def _selected_stage(
+    stage: str, key: str, output: object, problems: list[tuple[str, str, str, str]],
+    lane_id: str | None = None,
+) -> Iterator[tuple[str, str, bool, str, str | None]]:
     report = output.get(key) if isinstance(output, Mapping) else None
     if not isinstance(report, Mapping):
         if isinstance(output, Mapping):
@@ -113,7 +127,7 @@ class StageEvidenceReader:
         self.blobs, self.bind = blobs, bind
         self.run_id, self.project_id = run_id, project_id
 
-    def _row(self, session, ident):
+    def _row(self, session: Session, ident: str) -> ArtifactRow | None:
         return session.scalar(select(ArtifactRow).where(
             ArtifactRow.id == ident, ArtifactRow.run_id == self.run_id,
             ArtifactRow.project_id == self.project_id, ArtifactRow.status == "READY",
@@ -155,9 +169,9 @@ class StageEvidenceReader:
             raise EvidenceReadError("invalid_hash", "缺少有效哈希")
         if local_content_digest(row.uri, row.sha256) is None:
             raise EvidenceReadError("invalid_uri", "内容地址与登记哈希不一致")
-        # A lookup and its digest must describe the very same bytes. Spool larger tables
-        # to disk so remote, non-seekable blob handles work without a full in-memory copy.
-        with tempfile.SpooledTemporaryFile(max_size=self.MAX_FILE_BYTES) as snapshot:
+        # Always decode the exact bytes that passed the digest check, without
+        # reopening a potentially non-seekable or mutable remote blob.
+        with _evidence_buffer(table=table, limit=self.MAX_FILE_BYTES) as snapshot:
             handle = self.blobs.open(row.sha256)
             if handle is None:
                 raise EvidenceReadError("content_missing", "内容缺失")
@@ -261,13 +275,36 @@ class StageEvidenceReader:
                 "problems": problems, "status": "incomplete" if problems else "verified"}
 
     def lookup_table(self, prior, entry, *, filters, columns, start_row=1, limit=8, record=None, quote=""):
-        """Only the current adopted version, scoped to this run and project, can supply record evidence."""
+        return self.lookup_table_pages(
+            prior, entry, filters=filters, columns=columns, start_row=start_row, limit=limit,
+            record=record, quote=quote, page_count=1,
+        )[0]
+
+    def lookup_table_pages(
+        self, prior: Mapping[str, Any], entry: Mapping[str, Any], *,
+        filters: Mapping[str, str], columns: list[str], page_count: int,
+        start_row: int = 1, limit: int = 8, record: int | None = None, quote: str = "",
+    ) -> list[dict[str, Any]]:
+        query = dict(filters=filters, columns=columns, start_row=start_row, limit=limit,
+                     record=record, quote=quote)
+        result = self.lookup_table_batch(prior, entry, [query], page_count=page_count)[0]
+        if isinstance(result, ValueError):
+            raise result
+        return result
+
+    def lookup_table_batch(
+        self, prior: Mapping[str, Any], entry: Mapping[str, Any], queries: list[dict[str, Any]],
+        *, page_count: int = 1,
+    ) -> list[list[dict[str, Any]] | ValueError]:
+        """Bind the whole batch to one freshly verified, currently adopted artifact."""
         ident = entry["artifact_id"]
         try:
             with Session(self.bind) as session:
                 if not any(stage == entry["stage"] and selected == ident
                            for stage, selected, _, _, _ in self._selection(session, prior, [])):
-                    raise ValueError("结果表不属于当前采用清单或该版本已登记恢复快照")
+                    raise EvidenceReadError(
+                        "artifact_unavailable", "结果表不属于当前采用清单或该版本已登记恢复快照"
+                    )
                 row = self._row(session, ident)
                 if row is None or row.sha256 != entry["sha256"]:
                     raise EvidenceReadError("artifact_unavailable", "结果表版本已变化或不可用")
@@ -281,16 +318,24 @@ class StageEvidenceReader:
                         except (ValueError, RecursionError) as exc:
                             raise EvidenceReadError("unreadable_text", "JSON 无法无歧义解析") from exc
                         with records:
-                            result = query_table(records, ",", filters, columns, start_row, limit, record, quote,
-                                                 json_values=True)
-                            if (result["matched"] == 0 and set(filters) == {"json_pointer"}
-                                    and record is None and not quote):
-                                hints = pointer_hints(records, filters["json_pointer"])
-                                if hints:
-                                    result["selector_hints"] = {"json_pointer": hints}
-                            return result
-                    return query_table(stream, "," if suffix == ".csv" else "\t",
-                                       filters, columns, start_row, limit, record, quote)
+                            results = query_table_batch(
+                                records, ",", queries, json_values=True, page_count=page_count,
+                            )
+                            missing = [
+                                (q["filters"]["json_pointer"], pages[0])
+                                for q, pages in zip(queries, results, strict=True)
+                                if not isinstance(pages, ValueError) and not pages[0]["matched"]
+                                and set(q["filters"]) == {"json_pointer"}
+                                and q.get("record") is None and not q.get("quote")
+                            ]
+                            hints = pointer_hints_many(records, [key for key, _ in missing])
+                            for key, page in missing:
+                                if hints.get(key):
+                                    page["selector_hints"] = {"json_pointer": hints[key]}
+                            return results
+                    return query_table_batch(
+                        stream, "," if suffix == ".csv" else "\t", queries, page_count=page_count,
+                    )
         except UnicodeDecodeError as exc:
             raise EvidenceReadError("unreadable_text", "结果表不是可读取的 UTF-8 文本") from exc
         except (OSError, SQLAlchemyError) as exc:

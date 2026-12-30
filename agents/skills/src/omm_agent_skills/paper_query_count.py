@@ -1,22 +1,33 @@
-"""Version-bound references to exact selection counts and integer totals."""
+"""Version-bound references to exact selection counts and fixed-point totals."""
 from __future__ import annotations
 
 import base64
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
+
+_Entry = Mapping[str, Any]
+_Filters = Mapping[str, str]
+_Selection = tuple[str, dict[str, Any]]
 
 
-def short_integer_quote(quote):
+def short_integer_quote(quote: object) -> bool:
     """The JSON reader can locate a short, unsigned integer in a scalar value."""
     return isinstance(quote, str) and re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", quote) is not None
 
 
-def valid_evidence_quote(quote, *, json_values):
-    return isinstance(quote, str) and (len(quote.strip()) >= 4 or (json_values and short_integer_quote(quote)))
+def valid_evidence_quote(quote: object, *, json_values: bool) -> bool:
+    return isinstance(quote, str) and (
+        len(quote.strip()) >= 4 or (json_values and short_integer_quote(quote))
+    )
 
 
-def _reference(entry, filters, *, record=None, quote="", sum_column=None):
-    selection = {"sha256": entry["sha256"], "filters": dict(filters)}
+def _reference(
+    entry: _Entry, filters: _Filters, *, record: int | None = None, quote: str = "",
+    sum_column: str | None = None,
+) -> str | None:
+    selection: dict[str, Any] = {"sha256": entry["sha256"], "filters": dict(filters)}
     if record is not None:
         selection["record"] = record
     if quote:
@@ -32,20 +43,24 @@ def _reference(entry, filters, *, record=None, quote="", sum_column=None):
     return source if statistic_selection(source, {entry["artifact_id"]: entry}) else None
 
 
-def count_reference(entry, filters, *, record=None, quote=""):
+def count_reference(
+    entry: _Entry, filters: _Filters, *, record: int | None = None, quote: str = "",
+) -> str | None:
     return _reference(entry, filters, record=record, quote=quote)
 
 
-def count_selection(source, tables):
+def count_selection(source: str, tables: Mapping[str, _Entry]) -> _Selection | None:
     return statistic_selection(source, tables) if "#count=" in source else None
 
 
-def statistic_selection(source, tables):
+def statistic_selection(source: str, tables: Mapping[str, _Entry]) -> _Selection | None:
     """Decode only canonical, bounded references to the currently verified artifact."""
     if len(source) > 16_384:
         return None
     match = re.fullmatch(r"artifact:([^#]+)#(count|sum)=([A-Za-z0-9_-]+)", source)
-    entry = tables.get(match[1]) if match else None
+    if not match:
+        return None
+    entry = tables.get(match[1])
     if not entry or not entry.get("hash_verified"):
         return None
     try:
@@ -85,20 +100,40 @@ def statistic_selection(source, tables):
         return None
 
 
-def integer_sum_source(entry, filters, column, total, matched, **selection):
-    if (not isinstance(total, str) or not re.fullmatch(r"0|-?[1-9][0-9]{0,95}", total)
+def sum_source(
+    entry: _Entry, filters: _Filters, column: str, statistic: str, total: str, matched: int,
+    **selection: Any,
+) -> dict[str, str] | None:
+    """A versioned selection has exactly one sum, regardless of its numeric type."""
+    patterns = {
+        "integer_sum": r"0|-?[1-9][0-9]{0,95}",
+        "decimal_sum": r"0|-?[1-9][0-9]{0,95}|-?(?:0|[1-9][0-9]{0,95})\.[0-9]{0,23}[1-9]",
+    }
+    if (statistic not in patterns or not isinstance(total, str)
+            or not re.fullmatch(patterns[statistic], total)
+            or (statistic == "decimal_sum" and entry["table"].get("format") == "json_pointer")
             or type(matched) is not int or not 0 < matched <= entry["table"]["rows"]):
         return None
     source = _reference(entry, filters, sum_column=column, **selection)
     if source is None:
         return None
     body = {"artifact_id": entry["artifact_id"], "sha256": entry["sha256"], "filters": dict(filters),
-            **selection, "column": column, "matched": str(matched), "integer_sum": total}
-    return {"id": source, "stage": entry["stage"], "role": "同一筛选范围内全部匹配记录的整数列合计。",
+            **selection, "column": column, "matched": str(matched), statistic: total}
+    label = "整数列" if statistic == "integer_sum" else "定点数列"
+    return {"id": source, "stage": entry["stage"],
+            "role": f"同一筛选范围内全部匹配记录的{label}合计。",
             "text": json.dumps(body, ensure_ascii=False, sort_keys=True)}
 
 
-def count_source(entry, filters, matched, **selection):
+def integer_sum_source(
+    entry: _Entry, filters: _Filters, column: str, total: str, matched: int, **selection: Any,
+) -> dict[str, str] | None:
+    return sum_source(entry, filters, column, "integer_sum", total, matched, **selection)
+
+
+def count_source(
+    entry: _Entry, filters: _Filters, matched: int, **selection: Any,
+) -> dict[str, str] | None:
     if type(matched) is not int or not 0 <= matched <= entry["table"]["rows"]:
         return None
     source = count_reference(entry, filters, **selection)
