@@ -15,6 +15,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO, Protocol, runtime_checkable
 
+from omm_agent_core.stream_digest import sha256_stream
+
 from .file_sharing import retry_shared_file
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -32,7 +34,7 @@ def _matches_digest(path: Path, digest: str) -> bool:
     if handle is None:
         return False
     with handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest() == digest
+        return sha256_stream(handle) == digest
 
 
 def _publish_blob(temporary: str, target: Path, digest: str) -> None:

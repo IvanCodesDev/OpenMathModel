@@ -135,8 +135,12 @@ class PromptRegistry:
         return registry
 
 
-#: agents/prompts relative to this file (agents/skills/src/omm_agent_skills/..)
-DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parents[3] / "prompts"
+# Wheels carry a private copy. Editable installs and the desktop runtime both
+# keep the repository layout. Never resolve templates relative to the caller.
+_PACKAGE = Path(__file__).resolve().parent
+DEFAULT_PROMPTS_DIR = _PACKAGE / "_prompts"
+if not DEFAULT_PROMPTS_DIR.is_dir():
+    DEFAULT_PROMPTS_DIR = _PACKAGE.parents[2] / "prompts"
 
 
 def load_default_registry() -> PromptRegistry:

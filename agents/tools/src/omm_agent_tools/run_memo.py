@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol
 
 from omm_agent_core import ToolResult
+from omm_agent_core.stream_digest import sha256_stream
 
 from .workspace import TaskWorkspace, WorkspaceViolation
 
@@ -140,7 +141,7 @@ class ExperimentReportMemo:
                 if stream is None:
                     return None
                 with stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != ref.sha256:
+                    if sha256_stream(stream) != ref.sha256:
                         return None
         except (OSError, ValueError, WorkspaceViolation):
             return None

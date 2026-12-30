@@ -24,6 +24,7 @@ dependencies = [
   "httpx>=0.27",
   "omm-contracts",
   "omm-agent-core",
+  "omm-agent-harness",
   # 六个建模阶段的真实 LLM 节点与提示词注册表
   "omm-agent-skills",
   # 实验阶段的 python 沙箱、工具注册表与调用记录器
@@ -59,6 +60,12 @@ pdf-ocr = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["omm_api*"]
+
+# Keep a self-contained Alembic tree for deployments without the source checkout.
+[tool.setuptools.data-files]
+"share/openmathmodel/api" = ["alembic.ini"]
+"share/openmathmodel/api/alembic" = ["alembic/env.py", "alembic/script.py.mako"]
+"share/openmathmodel/api/alembic/versions" = ["alembic/versions/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

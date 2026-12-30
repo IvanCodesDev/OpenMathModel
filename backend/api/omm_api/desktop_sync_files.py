@@ -10,6 +10,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from omm_agent_core.stream_digest import sha256_stream
+
 _DOS_NAME = re.compile(r"^(con|prn|aux|nul|com[¹²³1-9]|lpt[¹²³1-9])$", re.IGNORECASE)
 _PRIVATE_NAME = re.compile(
     r"(^|[._ -])(credential[s]?|secrets?|password[s]?|api[_-]?key|auth[_-]?token|"
@@ -102,7 +104,7 @@ def _same_file(path: Path, digest: str) -> bool:
     with path.open("rb") as handle:
         if not os.path.samestat(original, os.fstat(handle.fileno())):
             raise OSError("Mirror changed during verification")
-        return hashlib.file_digest(handle, "sha256").hexdigest() == digest
+        return sha256_stream(handle) == digest
 
 
 class Mirror:

@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 from .method_external import resolve_reviews, reviews_for_fields
 
@@ -49,11 +49,16 @@ def _line(value: object) -> bool:
     return type(value) is int and value > 0
 
 
-class MethodClaim(TypedDict):
+class _RequiredClaim(TypedDict):
     line: int
     text: str
     sha256: str
-    english: NotRequired[dict[str, str]]
+
+
+class MethodClaim(_RequiredClaim, total=False):
+    """Only the translation is optional, including on Python 3.10."""
+
+    english: dict[str, str]
 
 
 @dataclass(frozen=True)

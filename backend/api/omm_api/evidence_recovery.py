@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from omm_agent_core.stream_digest import sha256_stream
 from sqlalchemy import select
 
 from .events import append_event
@@ -147,7 +148,7 @@ def recover_validation_evidence(session, blobs, run_id, source_output_id, *, act
         if handle is None:
             raise ValueError("已登记恢复产物内容缺失")
         with handle:
-            if hashlib.file_digest(handle, "sha256").hexdigest() != spec.sha256:
+            if sha256_stream(handle) != spec.sha256:
                 raise ValueError("已登记恢复产物内容损坏")
         result["applied"] = True
         return result

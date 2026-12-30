@@ -30,9 +30,11 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+UTC = timezone.utc  # noqa: UP017 (Python 3.10)
 
 logger = logging.getLogger("omm.code_identity")
 
@@ -120,12 +122,26 @@ def default_roots(
 
 
 def find_repo_root(roots: Sequence[SourceRoot]) -> Path | None:
-    """源码所在的 git 工作树根（最近一个含 ``.git`` 目录或文件的祖先）；不在仓库里返回 None。"""
+    """Only attribute an execution to a checkout shared by all loaded sources.
+
+    A wheel installed in a checkout's .venv is independent of the outer HEAD.
+    Editable imports already resolve to the original source directories.
+    """
+    common = None
     for root in roots:
         for candidate in (root.directory, *root.directory.parents):
+            if candidate.name.casefold() in {"site-packages", "dist-packages"}:
+                return None
             if (candidate / ".git").exists():
-                return candidate
-    return None
+                if common is not None and common != candidate:
+                    return None
+                common = candidate
+                break
+            if (candidate / "pyvenv.cfg").is_file():
+                return None
+        else:
+            return None
+    return common
 
 
 def _display(path: Path, roots: Sequence[SourceRoot], repo_root: Path | None) -> str:
@@ -136,9 +152,16 @@ def _display(path: Path, roots: Sequence[SourceRoot], repo_root: Path | None) ->
             pass
     for root in roots:
         try:
-            return f"{root.directory.name}/{path.relative_to(root.directory).as_posix()}"
+            relative = path.relative_to(root.directory).as_posix()
         except ValueError:
             continue
+        # Mixed installations can contain two packages with the same basename.
+        # Do not discard the second file or expose deployment-specific paths.
+        name = root.directory.name
+        peers = list(dict.fromkeys(r.directory for r in roots if r.directory.name == name))
+        if len(peers) > 1:
+            name = f"{name}#{peers.index(root.directory) + 1}"
+        return f"{name}/{relative}"
     return path.as_posix()
 
 

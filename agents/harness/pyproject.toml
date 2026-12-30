@@ -6,7 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "omm-agent-harness"
 version = "0.1.0"
 description = "Agent Harness：ModelGateway（Provider/路由/结构化输出/录制回放）、BudgetGovernor 四级预算、TraceHub 运行跟踪；httpx 等三方依赖隔离在 core 之外（设计文档 §3.1/§4）"
-requires-python = ">=3.12"
+# The API and skills support 3.10. The development workspace still targets 3.12.
+requires-python = ">=3.10"
 dependencies = [
   "omm-agent-core",
   "httpx>=0.27",

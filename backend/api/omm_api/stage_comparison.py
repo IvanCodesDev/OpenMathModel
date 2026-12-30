@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from typing import Any, Literal
 
@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from .errors import ConflictError, NotFoundError
 from .orm import StageOutputRow
 from .stage_versions import verified_stage_content
+
+UTC = timezone.utc  # noqa: UP017 (Python 3.10)
 
 
 class VersionInfo(BaseModel):

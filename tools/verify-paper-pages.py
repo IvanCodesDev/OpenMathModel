@@ -69,7 +69,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         with args.pdf.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            pdf_digest = hashlib.sha256()
+            while chunk := stream.read(256 * 1024):
+                pdf_digest.update(chunk)
+            digest = pdf_digest.hexdigest()
             stream.seek(0)
             report = measure(PdfReader(stream), args.body, args.appendix, args.minimum, args.upper)
     except (OSError, ValueError, PdfReadError) as exc:

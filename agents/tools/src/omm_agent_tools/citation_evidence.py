@@ -8,9 +8,11 @@ import json
 import re
 import unicodedata
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlsplit
+
+UTC = timezone.utc  # noqa: UP017 (Python 3.10)
 
 _DOI = re.compile(r"(?<![A-Za-z0-9])10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.I)
 _CITATION = re.compile(
