@@ -187,7 +187,9 @@ class RecordingInvoker:
                 outcome["result"] = spec.handler(dict(arguments), ctx)
             except Exception as exc:  # noqa: BLE001 - tool bugs become failed results
                 outcome["result"] = ToolResult(
-                    status="failed", error=f"{type(exc).__name__}: {exc}"
+                    status="failed", error=f"{type(exc).__name__}: {exc}",
+                    # Separate host failures from errors reported by submitted code.
+                    output={"handler_exception": type(exc).__name__},
                 )
 
         thread = threading.Thread(target=target, daemon=True)

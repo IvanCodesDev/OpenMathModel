@@ -8,10 +8,11 @@ import itertools
 import json
 import math
 import os
+import re
 import runpy
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property, wraps
@@ -605,6 +606,36 @@ def _watch_drawn_artists():
     return observed
 
 
+def _missing_cjk(drawn: Iterable[object]) -> list[str]:
+    """Check visible text at export, even if tight_layout cached all warnings."""
+    from matplotlib import font_manager
+    from matplotlib.colors import to_rgba
+    from matplotlib.text import Text
+
+    coverage = {}
+    missing: set[str] = set()
+    for artist in drawn:
+        if not isinstance(artist, Text) or artist.get_usetex():
+            continue
+        text = artist.get_text()
+        chars = set(re.findall(r"[㐀-鿿豈-﫿]", text))
+        if not chars or not to_rgba(artist.get_color(), artist.get_alpha())[3]:
+            continue
+        props = artist.get_fontproperties()
+        if props not in coverage:
+            # Matplotlib resolves a generic sans-serif family to one face.
+            # An explicit list of families can provide multiple fallback faces.
+            resolve = getattr(font_manager.fontManager, "_find_fonts_by_props", None)
+            if resolve is None and len(props.get_family()) > 1:
+                continue
+            paths = resolve(props) if resolve else [font_manager.findfont(props)]
+            coverage[props] = [font_manager.get_font(path) for path in paths]
+        faces = coverage[props]
+        if faces:
+            missing.update(c for c in chars if not any(f.get_char_index(ord(c)) for f in faces))
+    return sorted(missing)[:16]
+
+
 def _observe_exports(module, root, records):
     canvas_type = module.FigureCanvasBase
     original = canvas_type.print_figure
@@ -632,6 +663,15 @@ def _observe_exports(module, root, records):
             nonlocal measured
             try:
                 measured = measure_layout(canvas.figure, event.renderer, drawn)
+                try:
+                    missing = _missing_cjk(drawn)
+                except Exception:
+                    # Optional font APIs vary by backend and Matplotlib version.
+                    missing = []
+                if missing:
+                    measured["missing_glyphs"] = missing
+                    if measured["status"] in {"checked", "unavailable"}:
+                        measured["status"] = "missing_glyphs"
             except Exception:
                 # The backend might not expose measurable text. Preserve the export.
                 measured = {"status": "unavailable"}

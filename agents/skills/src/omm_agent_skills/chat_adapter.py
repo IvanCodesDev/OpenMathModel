@@ -26,12 +26,22 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import re
-from collections.abc import Mapping, Sequence
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, NamedTuple, Protocol, TypeGuard, runtime_checkable
 
 from omm_agent_harness import Message, Reply, ToolCall, Usage
+from omm_agent_harness.loops import TABLE_PAGE_NOTE
 from omm_agent_harness.sandbox_agent import PYTHON_SOURCE_REQUEST
+
+from .review_reads import (
+    ReadFragment,
+    table_fragment,
+    table_read_hint,
+    verifier_card_limit,
+    visible_script_sources,
+)
 
 __all__ = [
     "ChatTextPort",
@@ -48,7 +58,7 @@ class ChatTextPort(Protocol):
     def chat_text(self, messages: list[dict[str, str]], *, label: str) -> str: ...
 
 
-def supports_chat(llm: Any) -> bool:
+def supports_chat(llm: Any) -> TypeGuard[ChatTextPort]:
     return callable(getattr(llm, "chat_text", None))
 
 
@@ -278,9 +288,171 @@ def to_wire_messages(messages: Sequence[Message]) -> list[dict[str, str]]:
     return wire
 
 
-def _compact_review_reads(messages: Sequence[Message], wire: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Keep full script evidence and the latest targeted read in a read-only review."""
+def _plain_read_request(content: str, page: Mapping[str, Any]) -> dict[str, Any] | None:
+    try:
+        request = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    if (not isinstance(request, dict) or set(request) != {"tool", "arguments"}
+            or request["tool"] != "ws_read" or not isinstance(request["arguments"], dict)):
+        return None
+    args = request["arguments"]
+    if (
+        set(args) <= {"path", "offset", "limit"} and args.get("path") == page.get("path")
+        and type(args.get("offset", 0)) is int and args.get("offset", 0) == page.get("offset")
+        and ("limit" not in args or (type(args["limit"]) is int and args["limit"] > 0))
+    ):
+        return args
+    return None
+
+
+class _TableLocator(NamedTuple):
+    message_index: int
+    path: str
+    offset: int
+    limit: int | None
+    next_offset: int | None
+
+
+def _fold_table_locators(
+    groups: list[list[_TableLocator]],
+    wire: list[dict[str, str]], omit: set[int],
+) -> None:
+    """Condense consecutive historical cursors, retaining order and gaps.
+
+    A locator is not a receipt of visible text and never counts as coverage.
+    Keep the first request and attach its subsequent locations to the reply.
+    """
+    for group in groups:
+        if len(group) < 2:
+            continue
+        summary = {
+            "path": group[0].path,
+            "reads": [[r.offset, r.limit, r.next_offset] for r in group],
+            "note": TABLE_PAGE_NOTE,
+        }
+        wire[group[0].message_index]["content"] = (
+            "[历史工具回执] 从上条请求起，连续的 ws_read 定位按执行顺序列出。"
+            "每项为 [offset, limit, next_offset]，空值沿用原回执或默认参数。"
+            "这些位置不说明全表已核验。\n" + json.dumps(summary, ensure_ascii=False)
+        )
+        for item in group[1:]:
+            omit.update((item.message_index - 1, item.message_index))
+
+
+def _reference_visible_text(
+    shown: dict[tuple[int, int, str], str], fragment: ReadFragment,
+    page: Mapping[str, Any], message: dict[str, str],
+) -> None:
+    """Reference a verbatim historical excerpt, keeping both paths and page metadata."""
+    if len(fragment.text) < 256:
+        return
+    key = (fragment.start, fragment.size, fragment.text)
+    original = shown.setdefault(key, fragment.path)
+    if original == fragment.path:
+        return
+    ref = {k: v for k, v in page.items() if k != "text"}
+    ref["text_ref"] = {"path": original, "offset": fragment.start, "length": len(fragment.text)}
+    compact = (
+        "[历史工具回执] 本次片段与上文 text_ref 所指位置逐字相同。"
+        "仅比对展示的文本，不代表两文件的其他内容或版本一致。\n"
+        + json.dumps(ref, ensure_ascii=False)
+    )
+    if len(compact) < len(message["content"]):
+        message["content"] = compact
+
+
+def _visible_review_scripts(
+    wire: list[dict[str, str]], scripts: Mapping[str, str] | None,
+) -> list[tuple[str, str, int]]:
+    """Locate actual rendered source, not a path or text remembered from another call."""
+    if not scripts or not wire or wire[0]["role"] != "system":
+        return []
+    return visible_script_sources(wire[0]["content"], scripts)
+
+
+def _reference_card_code(
+    sources: list[tuple[str, str, int]], fragment: ReadFragment,
+    page: Mapping[str, Any], message: dict[str, str], *, current_file: bool = False,
+) -> bool:
+    """Keep the read metadata and a verifiable coordinate into the present system message."""
+    if len(fragment.text) < 256 or not fragment.path.lower().endswith(".py"):
+        return False
+    locations = [(label, start) for label, code, start in sources
+                 if len(code) == fragment.size and code.startswith(fragment.text, fragment.start)]
+    if len(locations) != 1:
+        return False
+    label, start = locations[0]
+    ref = {k: v for k, v in page.items() if k != "text"}
+    ref["code_ref"] = {"source": label, "system_offset": start + fragment.start,
+                       "length": len(fragment.text)}
+    description = (
+        f"[工具执行结果] 本次读取的文件全文与上方{label}逐字相同，位置见 code_ref。"
+        "这只核对了脚本文本，计算方法和执行结果仍须审查。\n"
+        if current_file and fragment.start == 0 and fragment.end == fragment.size else
+        f"[历史工具回执] 本次片段与上方{label}自 offset={fragment.start} 起的对应文本相同。"
+        "仅核对所读区间，其他区间和文件身份仍须另行核实。\n"
+    )
+    compact = description + json.dumps(ref, ensure_ascii=False)
+    if len(compact) >= len(message["content"]):
+        return False
+    message["content"] = compact
+    return True
+
+
+def _fits_review_page(path: str, source: str, limit: int | float) -> bool:
+    # Count the JSON that the inner loop actually observes, including escaped
+    # newlines, quotes and the ws_read envelope. Desktop sets a finite budget.
+    expected = dict(path=path, offset=0, total_chars=len(source),
+                    truncated=False, next_offset=None, text=source)
+    return len(json.dumps(expected, ensure_ascii=False)) <= limit
+
+
+def _reference_full_check(
+    wire: list[dict[str, str]], messages: Sequence[Message], page: Any,
+    path: str, scripts: Mapping[str, str],
+) -> None:
+    """Link an implicit whole-file read only while this exact task card is visible."""
+    code = scripts.get("checks_code")
+    if (not code or len(messages) < 3 or not isinstance(page, dict)
+            or set(page) != {"path", "offset", "total_chars", "text", "truncated", "next_offset"}
+            or page["path"] != path or type(page["offset"]) is not int or page["offset"] != 0
+            or type(page["total_chars"]) is not int or page["total_chars"] != len(code)
+            or page["text"] != code or page["truncated"] is not False
+            or page["next_offset"] is not None
+            or wire[-1]["content"] != "[工具执行结果]\n" + messages[-1].content
+            or messages[-2].role != "assistant"
+            or _plain_read_request(messages[-2].content, page) != {
+                "path": path, "limit": len(code),
+            }):
+        return
+    sources = _visible_review_scripts(wire, scripts)
+    if any(label == "复核脚本" for label, _, _ in sources):
+        _reference_card_code(
+            sources, ReadFragment(path, len(code), 0, code), page, wire[-1], current_file=True,
+        )
+
+
+def _compact_review_reads(
+    messages: Sequence[Message], wire: list[dict[str, str]], *, tables: bool = False,
+    review_scripts: Mapping[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Keep full evidence and the latest targeted read in a read-only review."""
     prefixes: dict[str, str] = {}
+    sizes: dict[str, int] = {}
+    visible: tuple[ReadFragment, ...] = ()
+    # This index never outlives a single prompt. Shortened context cannot
+    # leave a reference to a page the reviewer no longer sees.
+    original_wire = wire
+    locations: dict[tuple[str, int, int], tuple[int, str]] = {}
+    if tables:
+        wire = [entry.copy() for entry in wire]
+    shown: dict[tuple[int, int, str], str] = {}
+    scripts: dict[tuple[int, int, str], str] = {}
+    card = _visible_review_scripts(wire, review_scripts) if tables else []
+    read_notes: set[tuple[str, str]] = set()
+    repeated_scripts = False
+    locators: list[list[_TableLocator]] = []
     omit: set[int] = set()
     for i, msg in enumerate(messages):
         if not i or msg.role != "tool" or messages[i - 1].role != "assistant":
@@ -297,40 +469,133 @@ def _compact_review_reads(messages: Sequence[Message], wire: list[dict[str, str]
             continue
         path, text = page.get("path"), page.get("text")
         offset, size = page.get("offset"), page.get("total_chars")
+        if (tables and isinstance(path, str) and isinstance(text, str)
+                and type(offset) is int and type(size) is int):
+            # A text_ref only names the path, offset and excerpt length.
+            # If that address has more than one version in this prompt, keep
+            # all originals, including aliases formed before the conflict.
+            address = (path, offset, len(text))
+            if locations.setdefault(address, (size, text)) != (size, text):
+                return original_wire
+        if (tables and i < len(messages) - 1
+                and page.keys() == {"path", "offset", "next_offset", "note"}
+                and page["note"] == TABLE_PAGE_NOTE
+                and wire[i]["content"] == "[工具执行结果]\n" + msg.content
+                and wire[i - 1]["content"] == messages[i - 1].content):
+            path, offset, end = page["path"], page["offset"], page["next_offset"]
+            args = _plain_read_request(messages[i - 1].content, page)
+            if (args and isinstance(path, str) and path and type(offset) is int and offset > 0
+                    and (end is None or (type(end) is int and end > offset))):
+                if not locators or locators[-1][-1][:2] != (i - 2, path):
+                    locators.append([])
+                locators[-1].append(_TableLocator(i, path, offset, args.get("limit"), end))
+            continue
+        if tables and page.get("table_preview") is True:
+            # Only fold an older, bare read if its complete slice remains in
+            # the current prompt. Memory of an earlier call is insufficient
+            # after the harness has shortened or folded the history.
+            visible, repeat = table_read_hint(visible, page)
+            if (i == len(messages) - 1 or wire[i]["content"] != "[工具执行结果]\n" + msg.content
+                    or wire[i - 1]["content"] != messages[i - 1].content
+                    or page.keys() - {"path", "text", "table_preview", "offset", "total_chars",
+                                      "next_offset", "usage", "truncated"}
+                    or not _plain_read_request(messages[i - 1].content, page)):
+                continue
+            if repeat:
+                omit.update((i - 1, i))
+                continue
+            fragment = table_fragment(page)
+            if fragment:
+                _reference_visible_text(shown, fragment, page, wire[i])
+            continue
         if (not isinstance(path, str) or not path.lower().endswith((".py", ".r", ".m"))
                 or not isinstance(text, str) or not text or type(offset) is not int or type(size) is not int
                 or offset < 0 or offset + len(text) > size):
             continue
+        if sizes.get(path) != size:
+            prefixes.pop(path, None)
+            sizes[path] = size
+        if page.get("truncated") is not (offset + len(text) < size) or (
+            page.get("next_offset") != offset + len(text)
+            and (page.get("truncated") or page.get("next_offset") is not None)
+        ):
+            prefixes.pop(path, None)
+            continue
+        original_request = messages[i - 1].content
+        lead, _, body = original_request.partition("{")
+        note = (path, lead.strip())
+        repeated_note = not note[1] or note in read_notes
+        plain = (
+            wire[i]["content"] == "[工具执行结果]\n" + msg.content
+            and wire[i - 1]["content"] == original_request
+            and page.keys() <= {
+                "path", "offset", "total_chars", "text", "next_offset", "truncated",
+            }
+            and _plain_read_request("{" + body, page) is not None
+        )
+        if plain and note[1]:
+            read_notes.add(note)
         prefix = prefixes.get(path, "")
         if offset == len(prefix):
             prefixes[path] = prefix + text
+            # A step script and its published copy can have different paths.
+            # Reference identical visible pages only. Never infer that either
+            # path has been fully read just from its counterpart.
+            if tables and plain and not note[1] and i < len(messages) - 1:
+                script = ReadFragment(path, size, offset, text)
+                # Never point a path alias at a receipt that is itself a reference.
+                if not _reference_card_code(card, script, page, wire[i]):
+                    _reference_visible_text(scripts, script, page, wire[i])
         elif len(prefix) == size and prefix.startswith(text, offset):
-            if wire[i]["content"] != "[工具执行结果]\n" + msg.content:
-                continue  # Preserve protocol warnings attached to the tool receipt.
+            if not plain or not repeated_note:
+                continue  # Preserve a new reviewer question or a tool/protocol warning.
             if i == len(messages) - 1:
                 # next_offset describes this fragment, not a gap in the evidence.
                 # Repeating that cursor can trigger another full scan in tiny pages.
-                fragment = {k: v for k, v in page.items() if k not in ("truncated", "next_offset")}
+                snippet = {k: v for k, v in page.items() if k not in ("truncated", "next_offset")}
                 wire[i]["content"] = (
-                    "[工具执行结果]\n" + json.dumps(fragment, ensure_ascii=False)
+                    "[工具执行结果]\n" + json.dumps(snippet, ensure_ascii=False)
                     + "\n[审稿提示] 上文已完整读取该脚本，本次定位的片段也完全一致，没有未读部分。"
                     "请停止翻阅此脚本。若无其他待核实文件，直接按原格式提交审稿结论。"
                 )
-                if omit:
+                if repeated_scripts:
                     wire.append({"role": "user", "content": (
                         "你已经多次复读已完整提供的脚本。请依据实际证据给出包含 verdict、findings、summary 的审稿 JSON。"
                         "核对发现矛盾时明确指出。若仍缺关键证据，只查尚未展示的内容。"
                     )})
             else:
                 omit.update((i - 1, i))
+                repeated_scripts = True
         elif offset < len(prefix) and not prefix.startswith(text, offset):
             prefixes.pop(path, None)
+    _fold_table_locators(locators, wire, omit)
     return [entry for i, entry in enumerate(wire) if i not in omit]
 
 
+def _review_sample(content: str, original: str, page: dict[str, Any]) -> str:
+    """Show all requested text and its position, without suggesting a full table scan."""
+    if (page.get("truncated") is True and type(page.get("total_chars")) is int
+            and page["total_chars"] > 8000 and page.get("text")
+            and type(page.get("offset")) is int):
+        sample = {k: v for k, v in page.items() if k not in ("next_offset", "usage")}
+        # Only the model-facing presentation changes. The cursor and full
+        # tool receipt stay available to the executor and audit trail.
+        content = content.replace(original, json.dumps(sample, ensure_ascii=False), 1)
+    return content + (
+        "\n[审稿提示] 这是抽查片段，未显示整表。"
+        "审阅全表计算请核对脚本、执行回执和上文的实测范围。"
+        "若有特定疑点，可指定 offset 和 limit 定位原始记录。"
+        "逐页抄读不能代替复算。证据不足时指出缺口，否则提交审稿结论。"
+    )
+
+
 def text_protocol_chat(
-    llm: ChatTextPort, *, label: str, on_call=None, python_script_turns: bool = False
-):
+    llm: ChatTextPort, *, label: str, on_call: Callable[[], None] | None = None,
+    python_script_turns: bool = False,
+    review_scripts: Mapping[str, str] | None = None,
+    checks_path: str = "",
+    observation_limit: int | float = math.inf,
+) -> Callable[[Sequence[Message]], Reply]:
     """把 ``chat_text`` 端口包成内环 ChatFn。
 
     ``on_call`` 是每次模型调用的计数回调（节点统计 llm_attempts 用）；
@@ -346,11 +611,14 @@ def text_protocol_chat(
     last_source_turn: Message | None = None
     consecutive_reads = 0
     repairing_python = False
-    reviewer = label.endswith("_review.default")
+    reviewer = label.endswith(("_review.default", "_review.calculation"))
     table_cursors: dict[str, int] = {}
+    table_history: tuple[ReadFragment, ...] = ()
+    script_cursor: tuple[str, int] | None = None
 
     def chat(messages: Sequence[Message]) -> Reply:
         nonlocal consecutive_reads, last_call_id, last_source_turn, repairing_python
+        nonlocal script_cursor, table_history
         if on_call is not None:
             on_call()
         same_wave = bool(
@@ -379,19 +647,57 @@ def text_protocol_chat(
                 and messages[index - 1] is reply_message
             ):
                 wire[index]["content"] += "\n\n" + note
+        next_history = table_history if same_wave else ()
         if reviewer:
-            wire = _compact_review_reads(messages, wire)
+            wire = _compact_review_reads(
+                messages, wire, tables=label.endswith("_review.calculation"),
+                review_scripts=review_scripts,
+            )
+            script_cursor = None
             if same_wave and state["tool"] == "ws_read":
                 try:
                     page = json.loads(messages[-1].content)
                 except (ValueError, RecursionError):
                     page = None
+                if state.pop("full_check", False) and review_scripts:
+                    _reference_full_check(wire, messages, page, checks_path, review_scripts)
                 if isinstance(page, dict) and page.get("table_preview") and isinstance(page.get("path"), str):
                     cursor = page.get("next_offset")
+                    note = ""
+                    if label.endswith("_review.calculation"):
+                        next_history, note = table_read_hint(
+                            next_history, page, include_overlap=True,
+                        )
                     if type(cursor) is int and cursor > 0:
                         table_cursors[page["path"]] = cursor
+                        if label.endswith("_review.calculation") and not note:
+                            wire[-1]["content"] = _review_sample(
+                                wire[-1]["content"], messages[-1].content, page,
+                            )
                     else:
                         table_cursors.pop(page["path"], None)
+                    if note:
+                        # next_offset follows this fragment, not necessarily
+                        # the first unread position. Keep the requested data
+                        # and any protocol warnings. The original receipt
+                        # and subsequent calls still use the actual cursor.
+                        fragment = {k: v for k, v in page.items() if k not in (
+                            "next_offset", "usage",
+                        )}
+                        wire[-1]["content"] = wire[-1]["content"].replace(
+                            messages[-1].content, json.dumps(fragment, ensure_ascii=False), 1,
+                        )
+                        wire[-1]["content"] += note
+                elif (isinstance(page, dict) and consecutive_reads >= 2
+                      and isinstance(page.get("path"), str)
+                      and page["path"].lower().endswith((".py", ".m", ".r"))
+                      and page.get("truncated") is True
+                      and type(page.get("next_offset")) is int
+                      and type(page.get("offset")) is int
+                      and page["next_offset"] > page["offset"] >= 0
+                      and isinstance(page.get("text"), str)
+                      and page["next_offset"] == page["offset"] + len(page["text"])):
+                    script_cursor = page["path"], page["next_offset"]
             elif not same_wave:
                 table_cursors.clear()
         missing_run = bool(messages and messages[-1].role == "user"
@@ -449,7 +755,8 @@ def text_protocol_chat(
                 "下一回合会收到真实执行结果。"
             )
         raw = llm.chat_text(wire, label=label)
-        parsed = None
+        table_history = next_history
+        parsed: tuple[dict[str, Any], bool] | None = None
         if raw.lstrip().startswith("```python"):
             fenced = re.fullmatch(r"```python[^\S\r\n]*\r?\n(.+?)\r?\n```", raw.strip(), re.DOTALL)
             if (request_script and fenced and fenced[1].strip()
@@ -495,11 +802,34 @@ def text_protocol_chat(
         # resume at the exact receipt cursor using the tool's normal page size
         # instead of carrying a tiny sample size through the whole table.
         normal_page = False
+        state["full_check"] = False
         if reviewer and name == "ws_read":
             path, offset, limit = arguments.get("path"), arguments.get("offset"), arguments.get("limit")
-            if (isinstance(path, str) and type(offset) is int and table_cursors.get(path) == offset
+            if (label == "validating_review.calculation" and checks_path and path == checks_path
+                    and set(arguments) == {"path"} and review_scripts
+                    and _plain_read_request(raw, {"path": path, "offset": 0}) == arguments):
+                # Do not page through a complete registered verifier already
+                # displayed to this reviewer. The actual file is still read
+                # through ws_read. Explicit ranges always keep their meaning.
+                source = review_scripts.get("checks_code", "")
+                visible = _visible_review_scripts(wire, review_scripts)
+                experiment = next((s for k, s, _ in visible if k == "实验脚本"), "")
+                if (3_000 < len(source) <= verifier_card_limit(experiment)
+                        and any(k == "复核脚本" for k, _, _ in visible)
+                        and _fits_review_page(path, source, observation_limit)):
+                    arguments = {**arguments, "limit": len(source)}
+                    normal_page = state["full_check"] = True
+            elif (isinstance(path, str) and type(offset) is int
+                    and table_cursors.get(path) == offset
                     and type(limit) is int and 0 < limit < 1000):
                 arguments = {k: v for k, v in arguments.items() if k != "limit"}
+                normal_page = True
+            elif (script_cursor == (path, offset) and type(offset) is int
+                  and type(limit) is int and 0 < limit < 1000):
+                # Reviewers sometimes carry a 100-character header probe
+                # through an entire source file. Keep the requested location,
+                # use a normal-size fragment and record the actual arguments.
+                arguments = {**arguments, "limit": 3000}
                 normal_page = True
         state["tool"] = name
         state["wrote_python"] = (

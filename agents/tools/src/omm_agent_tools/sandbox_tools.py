@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from omm_agent_core import ToolResult
+from omm_agent_core.sandbox_packages import PYTHON_PROBE_CANDIDATES
 
 from .registry import ToolCallContext, ToolHandler, ToolSpec
 from .runners import LANGUAGE_SPECS, LanguageProbe, local_languages, probe_language
@@ -52,17 +53,7 @@ WS_READ_DEFAULT_CHARS = 3_000
 #: env_probe 探测的第三方包候选：与实验提示词的 import 白名单同一来源口径
 #: （engine_glue 侧按 sys.executable 探测注入提示词；此处探测的是工具进程
 #: 自身，Tier0 沙箱与调用方共享解释器，两者事实一致）。
-ENV_PROBE_PACKAGE_CANDIDATES: tuple[str, ...] = (
-    "numpy",
-    "pandas",
-    "scipy",
-    "sklearn",
-    "statsmodels",
-    "matplotlib",
-    "networkx",
-    "sympy",
-    "torch",
-)
+ENV_PROBE_PACKAGE_CANDIDATES = PYTHON_PROBE_CANDIDATES
 
 
 def _deps_hash(packages: list[str]) -> str:
@@ -172,7 +163,21 @@ def _ws_read(
             return ToolResult(status="failed", error=str(exc))
         try:
             sheets = workspace.worksheet_paths(path) if workbook else []
-            text = "\n".join(sheets) if sheets else workspace.read_text(path)
+            if path.lower().endswith((".png", ".jpg", ".jpeg")):
+                raw = workspace.read_bytes(path)
+                if raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                    # The text tool cannot inspect pixels. Preserve a stable
+                    # observation so repeated redraws can be distinguished.
+                    return ToolResult(
+                        status="failed",
+                        error=(f"图片 {path} 是二进制文件，ws_read 不能查看图像。"
+                               "请核对生成脚本、产物和实测指标，不要重复读取相同图片。"),
+                        output={"binary_image": True, "path": path, "size_bytes": len(raw),
+                                "sha256": hashlib.sha256(raw).hexdigest()},
+                    )
+                text = raw.decode("utf8").replace("\r\n", "\n").replace("\r", "\n")
+            else:
+                text = "\n".join(sheets) if sheets else workspace.read_text(path)
         except WorkspaceViolation as exc:
             return ToolResult(status="failed", error=str(exc))
         except FileNotFoundError:

@@ -45,9 +45,11 @@ from typing import Any
 
 from omm_agent_core import ArtifactRef, ToolResult
 from omm_agent_core.ports import ArtifactStore
+from omm_agent_core.sandbox_packages import PYTHON_PROBE_CANDIDATES
 
 from .registry import ToolCallContext
 from .run_memo import ExperimentTrialMemo
+from .table_profile import cleaned_shape
 from .workspace import TaskWorkspace, WorkspaceArtifactStore, WorkspaceViolation
 
 __all__ = [
@@ -199,26 +201,12 @@ class LanguageSpec:
         ]
 
 
-#: 与 sandbox_tools.ENV_PROBE_PACKAGE_CANDIDATES 同一份候选（那边是顶层指纹的
-#: 出处，这边给 languages.python 用同一口径）。
-_PYTHON_PACKAGE_CANDIDATES: tuple[str, ...] = (
-    "numpy",
-    "pandas",
-    "scipy",
-    "sklearn",
-    "statsmodels",
-    "matplotlib",
-    "networkx",
-    "sympy",
-    "torch",
-)
-
 #: 在 ``python -I`` 与清洗环境下探测：与 python_run 同条件才是「生成的代码能不能 import」
 #: 的诚实答案（GPU 探针的同一教训：用户 site-packages 里的包在父进程 import 得到、
 #: 在 -I 下不行）。
 _PYTHON_PROBE_SCRIPT = (
     "import importlib.metadata as meta, importlib.util, json, platform\n"
-    f"cands = {json.dumps(list(_PYTHON_PACKAGE_CANDIDATES))}\n"
+    f"cands = {json.dumps(list(PYTHON_PROBE_CANDIDATES))}\n"
     "pk = [n for n in cands if importlib.util.find_spec(n) is not None]\n"
     "versions = {}\n"
     "for name in pk:\n"
@@ -246,7 +234,7 @@ PYTHON_SPEC = LanguageSpec(
     executables=(sys.executable,),
     version_argv=("--version",),
     probe_argv=("{executable}", "-I", "-X", "utf8", "-B", "-c", _PYTHON_PROBE_SCRIPT),
-    package_candidates=_PYTHON_PACKAGE_CANDIDATES,
+    package_candidates=PYTHON_PROBE_CANDIDATES,
     env_passthrough=("CUDA_VISIBLE_DEVICES",),
     env_overrides=(
         ("PYTHONIOENCODING", "utf-8"),
@@ -1273,9 +1261,8 @@ class SubprocessRunner:
             )
 
         step_dir_rel = f"steps/{ctx.step_id}"
-        script_path = self._workspace.write_text(
-            f"{step_dir_rel}/{self.spec.script_name}", code
-        )
+        script_name = f"{step_dir_rel}/{self.spec.script_name}"
+        script_path = self._workspace.write_text(script_name, code)
 
         scan_root = self._workspace.root
         before = self._workspace.file_states()
@@ -1377,9 +1364,27 @@ class SubprocessRunner:
                         return ToolResult(status="failed", error=f"独立复核脚本未打开{label}。"
                                           "请用同一脚本从原表重算，读取结果表逐项比较，禁止重写结果。"
                                           + "可读路径：" + "、".join(paths[:6]), output=streams)
-        captured, skipped, layouts = self._collect_artifacts(before, after, ctx, observations)
+        if completed.returncode == 0:
+            # Bind the runner's own input, never a value printed by the script.
+            # Compare bytes before publishing any products. Workspace tools
+            # normalize line endings, which would hide a change of version.
+            try:
+                staged = self._workspace.read_bytes(script_name)
+            except (OSError, WorkspaceViolation):
+                staged = None
+            if staged != code.encode("utf-8"):
+                return ToolResult(
+                    status="failed", output={**streams, **written},
+                    error="运行入口文件已改变或无法读取。本次结果未采用，请保留执行脚本原文。",
+                )
+            streams["executed_script_sha256"] = hashlib.sha256(staged).hexdigest()
+        captured, skipped, layouts, cleaned = self._collect_artifacts(
+            before, after, ctx, observations
+        )
         artifacts = tuple(captured.values())
-        layout_errors = [row for row in layouts if row["status"] in {"overlap", "clipped"}]
+        layout_errors = [
+            row for row in layouts if row["status"] in {"overlap", "clipped", "missing_glyphs"}
+        ]
         output: dict[str, Any] = {
             "exit_code": completed.returncode,
             **streams,
@@ -1391,6 +1396,8 @@ class SubprocessRunner:
             output["artifact_capture_complete"] = False
         if layouts:
             output["figure_layout"] = layouts
+        if cleaned:
+            output["cleaned_tables"] = cleaned
 
         if completed.returncode != 0:
             error = f"{self.spec.label} exited with code {completed.returncode}"
@@ -1486,6 +1493,13 @@ class SubprocessRunner:
                            "panel": "子图背景", "title": "标题",
                            "axis.x": "横轴名称", "axis.y": "纵轴名称", "axis.z": "Z 轴名称"}
             for row in layout_errors:
+                if row.get("missing_glyphs"):
+                    glyphs = "".join(row["missing_glyphs"])
+                    details.append(
+                        f"{row['path']} 中文缺字「{glyphs}」。请在创建图件前把已安装的中文字体"
+                        "（如 Microsoft YaHei、Noto Sans CJK SC、PingFang SC）放在西文字体前面。"
+                        "环境缺少中文字体时可用含义一致的英文标签"
+                    )
                 if row.get("overlaps"):
                     pair = row["overlaps"][0]
                     details.append(f"图件标题重叠：{row['path']}「{pair['first_text']}」与「{pair['second_text']}」"
@@ -1519,13 +1533,14 @@ class SubprocessRunner:
         after: dict[Path, tuple[int, int]],
         ctx: ToolCallContext,
         observations: list[dict[str, Any]] | None,
-    ) -> tuple[dict[str, ArtifactRef], list[str], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, ArtifactRef], list[str], list[dict[str, Any]], list[dict[str, Any]]]:
         artifacts: dict[str, ArtifactRef] = {}
+        cleaned: list[dict[str, Any]] = []
         skipped: list[str] = []
         layouts: list[dict[str, Any]] = []
         # Different devices or grob names can yield identical image bytes. A less
         # informative observation must not erase an established title collision.
-        rank = {"checked": 1, "clipped": 2, "overlap": 3}
+        rank = {"checked": 1, "missing_glyphs": 2, "clipped": 3, "overlap": 4}
         direct = {}
         ambiguous_clipping = set()
         title_collisions = {}
@@ -1547,6 +1562,15 @@ class SubprocessRunner:
         changed = sorted(path for path, state in after.items() if before.get(path) != state)
         captured_bytes = 0
         for path in changed:
+            relative = path.relative_to(self._workspace.root).as_posix()
+            # restore_source_inputs already rejected byte changes. A timestamp
+            # change alone must not turn a staged dependency into a lane output.
+            try:
+                if after[path][0] >= 0 and self._workspace.is_source_input(relative):
+                    continue
+            except (OSError, WorkspaceViolation) as exc:
+                skipped.append(f"{relative} ({exc})")
+                continue
             if len(artifacts) >= MAX_ARTIFACTS:
                 skipped.append(f"{path.name} (artifact limit {MAX_ARTIFACTS})")
                 continue
@@ -1557,7 +1581,6 @@ class SubprocessRunner:
             if captured_bytes + size > MAX_TOTAL_ARTIFACT_BYTES:
                 skipped.append(f"{path.name} (total artifact bytes over limit {MAX_TOTAL_ARTIFACT_BYTES})")
                 continue
-            relative = path.relative_to(self._workspace.root).as_posix()
             try:
                 content = self._workspace.read_snapshot_file(path, after[path])
             except (OSError, WorkspaceViolation) as exc:
@@ -1580,7 +1603,7 @@ class SubprocessRunner:
                         row["title_labels"] = collision["title_labels"]
                 if row is not None:
                     layouts.append({**row, "path": relative})
-                    if row["status"] in {"overlap", "clipped"}:
+                    if row["status"] in {"overlap", "clipped", "missing_glyphs"}:
                         continue
                 elif relative in observed_paths or artifact_kind(path.name) == "figure":
                     layouts.append({"path": relative, "status": "unverified"})
@@ -1593,8 +1616,13 @@ class SubprocessRunner:
                 media_type=media_type,
                 producer_step=ctx.step_id,
             )
+            if shape := cleaned_shape(content, relative):
+                ref = artifacts[relative]
+                cleaned.append({
+                    "path": relative, "artifact_id": ref.artifact_id, "sha256": ref.sha256, **shape,
+                })
             captured_bytes += len(content)
-        return artifacts, skipped, layouts
+        return artifacts, skipped, layouts, cleaned
 
 
 def describe_available(runners: Sequence[SubprocessRunner]) -> str:

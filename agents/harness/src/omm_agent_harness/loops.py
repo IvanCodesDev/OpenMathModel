@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +31,13 @@ from omm_agent_core.models import ToolResult
 
 from .budget import LoopBudget
 from .gateway import Message, Reply, ToolCall, Usage
+from .progress import (
+    RepetitionGuard,
+    fingerprint,
+    repeated_handler_error,
+    tool_mode,
+    tool_observation,
+)
 
 __all__ = [
     "ChatFn",
@@ -77,6 +84,8 @@ class LoopTask:
     validator: Validator
     parser: Parser = _default_parser
     budget: LoopBudget = field(default_factory=LoopBudget)
+    # Read-only reviewers may spend a remaining turn on a verdict, never another tool.
+    repeated_read_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +105,8 @@ class LoopOutcome:
     repairs_used: int
     usage: Usage
     last_error: str | None = None
+    stall_kind: str | None = None
+    stall_period: int = 0
 
     @property
     def ok(self) -> bool:
@@ -119,24 +130,6 @@ class _UsageTally:
             completion_tokens=self.completion,
             duration_ms=self.duration,
         )
-
-
-def _tool_signature(calls: Sequence[ToolCall]) -> str:
-    """Signature of one tool turn: (name, args_hash) tuples, order-sensitive."""
-    canonical = json.dumps(
-        [
-            [call.name, hashlib.sha256(
-                json.dumps(call.arguments, ensure_ascii=False, sort_keys=True, default=repr).encode("utf-8")
-            ).hexdigest()]
-            for call in calls
-        ],
-        ensure_ascii=False,
-    )
-    return "tools:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _answer_signature(content: str) -> str:
-    return "answer:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def _truncate(text: str, limit: int | float) -> str:
@@ -177,18 +170,50 @@ class _TablePage:
     size: int
 
 
+TABLE_PAGE_NOTE = "此前已读取此片段，可按路径与位置复查。整表计算请使用脚本。"
+_TABLE_HISTORY_CHARS = 8000
+
+
+def _prefix_of_visible_table(page: Mapping[str, Any], message: Message) -> bool:
+    """A smaller header probe should not evict a complete, unchanged review sample."""
+    size, text = page.get("total_chars"), page.get("text")
+    if (type(size) is not int or not isinstance(text, str)
+            or size + len(text) > _TABLE_HISTORY_CHARS
+            or not 0 < len(text) < size or page.get("truncated") is not True
+            or type(page.get("next_offset")) is not int or page.get("next_offset") != len(text)):
+        return False
+    try:
+        prior = json.loads(message.content)
+    except ValueError:
+        return False  # The model's original observation was itself truncated.
+    return (
+        isinstance(prior, dict) and prior.get("path") == page["path"]
+        and prior.get("truncated") is False and prior.get("next_offset") is None
+        and prior.get("total_chars") == size and prior.get("offset") == 0
+        and isinstance(prior.get("text"), str) and len(prior["text"]) == size
+        and prior["text"].startswith(text)
+    )
+
+
 def _remember_table_page(
     messages: list[Message], prior: dict[tuple[str, bool], _TablePage],
-    call: ToolCall, result: ToolResult,
+    call: ToolCall, result: ToolResult, *, review: bool,
 ) -> None:
     """Keep recent samples in context, with a header and reread location for older sheets."""
     page = result.output or {}
     if call.name != "ws_read" or not result.ok or not page.get("table_preview"):
         return
     path, offset = page.get("path"), page.get("offset")
-    if not isinstance(path, str) or not isinstance(offset, int):
+    if not isinstance(path, str) or type(offset) is not int:
         return
     key = (path, offset == 0)
+    if (review and offset == 0 and key in prior
+            and _prefix_of_visible_table(page, messages[prior[key].index])):
+        # Charge both observations against the existing four-page/8k budget.
+        # The complete table keeps the header slot, the probe uses the other.
+        complete = prior.pop(key)
+        prior[key] = complete
+        key = (path, False)
     previous = prior.pop(key, None)
     if previous:
         messages[previous.index] = previous.locator
@@ -196,13 +221,14 @@ def _remember_table_page(
     # Numeric workbook sheets can tokenize nearly one cell separator or digit per token.
     # Even fully read, short sheets should not accumulate as full prompt history.
     while prior and (
-        len(prior) >= 4 or sum(item.size for item in prior.values()) + len(sample) > 8000
+        len(prior) >= 4
+        or sum(item.size for item in prior.values()) + len(sample) > _TABLE_HISTORY_CHARS
     ):
         oldest = prior.pop(next(iter(prior)))
         messages[oldest.index] = oldest.locator
     locator = {
         "path": path, "offset": offset, "next_offset": page.get("next_offset"),
-        "note": "此前已读取此片段，可按路径与位置复查。整表计算请使用脚本。",
+        "note": TABLE_PAGE_NOTE,
     }
     if offset == 0:
         locator["first_line"] = sample.partition("\n")[0][:400]
@@ -259,52 +285,6 @@ def _unfinished_python_source(content: str) -> bool:
     return False
 
 
-class _NoProgressTracker:
-    """E331: repeated calls/answers or identical workspace inspection cycles."""
-
-    def __init__(self, k: int) -> None:
-        self._k = max(int(k), 1)
-        self._last: str | None = None
-        self._streak = 0
-        self._recent: list[tuple[str, str, bytes]] = []
-
-    def workspace_cycle(self, signature: str, calls: Sequence[ToolCall], results: Sequence[ToolResult]) -> bool:
-        # A run interleaved with reads never trips the consecutive-call guard.
-        # Require identical observations too. A changed page, metric, artifact
-        # or script is progress. Never infer a cycle across a write or failure.
-        if (len(calls) != 1 or len(results) != 1 or not results[0].ok
-                or calls[0].name not in {"ws_read", "ws_list", "python_run", "code_run"}):
-            self._recent.clear()
-            return False
-        name = calls[0].name
-        result = results[0]
-        output = dict(result.output or {})
-        if name in {"python_run", "code_run"}:
-            output.pop("run_budget", None)
-            output.pop("process_resources", None)
-        artifacts = [(ref.uri, ref.sha256) for ref in result.artifacts]
-        data = json.dumps([output, artifacts], sort_keys=True, ensure_ascii=False, default=repr)
-        self._recent.append((name, signature, hashlib.sha256(data.encode()).digest()))
-        # Keep only digests, bounded even for unlimited sandbox waves.
-        del self._recent[:-8 * self._k]
-        for width in range(2, len(self._recent) // self._k + 1):
-            block = self._recent[-width:]
-            if (any(tool in {"ws_read", "ws_list"} for tool, _, _ in block)
-                    and self._recent[-width * self._k:] == block * self._k):
-                return True
-        return False
-
-    def observe(self, signature: str) -> bool:
-        if signature.startswith("answer:"):
-            self._recent.clear()
-        if signature == self._last:
-            self._streak += 1
-        else:
-            self._last = signature
-            self._streak = 1
-        return self._streak >= self._k
-
-
 class _ToolFailStreakTracker:
     """E332: the SAME tool failing M times in a row (across turns)."""
 
@@ -315,7 +295,7 @@ class _ToolFailStreakTracker:
         self.last_error: str | None = None
 
     def observe(self, results: Sequence[ToolCall], outcomes: Sequence[ToolResult]) -> bool:
-        for call, outcome in zip(results, outcomes):
+        for call, outcome in zip(results, outcomes, strict=True):
             if outcome.ok:
                 self._tool = None
                 self._streak = 0
@@ -337,6 +317,9 @@ def run_inner_loop(
     chat: ChatFn,
     execute_tools: ToolExecutor | None = None,
     cancelled: Callable[[], bool] | None = None,
+    on_tool_turn: Callable[[bytes], None] | None = None,
+    execution_key: Callable[[Sequence[ToolCall], Sequence[ToolResult]], bytes | None] | None = None,
+    handler_failures: RepetitionGuard | None = None,
 ) -> LoopOutcome:
     """Drive one inner loop to a §5.3 exit. Never raises for model behavior.
 
@@ -353,12 +336,14 @@ def run_inner_loop(
     # submission or an exact duplicate can be shortened once its successor is visible.
     prior_sources: dict[str, tuple[int, Message, str | None]] = {}
     tally = _UsageTally()
-    no_progress = _NoProgressTracker(budget.no_progress_k)
+    no_progress = RepetitionGuard(budget.no_progress_k)
     fail_streak = _ToolFailStreakTracker(budget.tool_fail_m)
 
     llm_calls = 0
     repairs_used = 0
     turns = 0
+    final_read_period = 0
+    failed_read = False
 
     def outcome(
         status: str,
@@ -367,6 +352,8 @@ def run_inner_loop(
         value: dict[str, Any] | None = None,
         error_code: ErrorCode | None = None,
         last_error: str | None = None,
+        stall_kind: str | None = None,
+        stall_period: int = 0,
     ) -> LoopOutcome:
         return LoopOutcome(
             status=status,
@@ -378,6 +365,8 @@ def run_inner_loop(
             repairs_used=repairs_used,
             usage=tally.total(),
             last_error=last_error,
+            stall_kind=stall_kind,
+            stall_period=stall_period,
         )
 
     turn_limit = max(budget.max_turns, 1)  # UNLIMITED (inf) keeps going until an exit row
@@ -400,7 +389,20 @@ def run_inner_loop(
             tally.add(reply.usage)
 
             if reply.tool_calls:
-                signature = _tool_signature(reply.tool_calls)
+                if failed_read:
+                    return outcome(
+                        "exhausted", "tool_fail_streak",
+                        error_code=ErrorCode.LOOP_TOOL_FAIL_STREAK,
+                        last_error=fail_streak.last_error,
+                    )
+                if final_read_period:
+                    return outcome(
+                        "exhausted", "no_progress", error_code=ErrorCode.LOOP_NO_PROGRESS,
+                        last_error="只读核查重复后仍请求工具，未提交终答",
+                        stall_kind="tool", stall_period=final_read_period,
+                    )
+                # Snapshot inputs before an executor can normalize them in place.
+                signature = fingerprint([(call.name, call.arguments) for call in reply.tool_calls])
                 messages.append(
                     Message(role="assistant", content=reply.content or "")
                 )
@@ -427,8 +429,10 @@ def run_inner_loop(
                                 if successful_source is None or (results[0].ok and successful_source == source):
                                     messages[index] = old_summary
                             prior_sources[language] = len(messages) - 1, summary, source if results[0].ok else None
-                for call, result in zip(reply.tool_calls, results):
-                    _remember_table_page(messages, table_pages, call, result)
+                for call, result in zip(reply.tool_calls, results, strict=True):
+                    _remember_table_page(
+                        messages, table_pages, call, result, review=bool(task.repeated_read_prompt),
+                    )
                     messages.append(
                         Message(
                             role="tool",
@@ -436,30 +440,83 @@ def run_inner_loop(
                             tool_call_id=call.id,
                         )
                     )
+                if handler_failures is not None and (
+                    problem := repeated_handler_error(handler_failures, reply.tool_calls, results)
+                ):
+                    return outcome(
+                        "exhausted", "tool_fail_streak", error_code=ErrorCode.LOOP_TOOL_FAIL_STREAK,
+                        last_error=problem, stall_kind="handler_error", stall_period=1,
+                    )
                 if execute_tools is not None and fail_streak.observe(reply.tool_calls, results):
+                    if (task.repeated_read_prompt and turns < turn_limit
+                            and all(call.name == "ws_read" for call in reply.tool_calls)):
+                        failed_read = True
+                        messages.append(Message(
+                            role="user",
+                            content="连续读取失败，无法读取的内容不能作为证据。"
+                            "工具核查已结束，请仅根据已读记录提交终答 JSON，"
+                            "缺少必要证据时必须指出，不得默认通过。",
+                        ))
+                        break
                     return outcome(
                         "exhausted",
                         "tool_fail_streak",
                         error_code=ErrorCode.LOOP_TOOL_FAIL_STREAK,
                         last_error=fail_streak.last_error,
                     )
-                if no_progress.observe(signature) or no_progress.workspace_cycle(signature, reply.tool_calls, results):
+                # The sandbox can attest to the actual executed inputs and raw results.
+                # In particular, generated repair instructions contain a changing source hash.
+                observed = execution_key(reply.tool_calls, results) if execution_key else None
+                turn = observed or signature + tool_observation(reply.tool_calls, results)
+                if on_tool_turn is not None:
+                    on_tool_turn(turn)
+                mode = "inspection" if observed else tool_mode(
+                    reply.tool_calls, results, allow_runners=execution_key is None
+                )
+                period = no_progress.observe(turn, mode)
+                if (
+                    period and task.repeated_read_prompt and turns < turn_limit
+                    and len(results) == len(reply.tool_calls)
+                    and tool_mode(reply.tool_calls, results, allow_runners=False) == "inspection"
+                ):
+                    final_read_period = period
+                    messages.append(Message(role="user", content=task.repeated_read_prompt))
+                    break
+                if period:
                     return outcome(
                         "exhausted",
                         "no_progress",
                         error_code=ErrorCode.LOOP_NO_PROGRESS,
-                        last_error="连续多轮重复相同的工具调用，判定无进展",
+                        last_error=f"每 {period} 轮重复相同的工具调用和结果，未获得新证据",
+                        stall_kind="tool",
+                        stall_period=period,
                     )
+                if observed and turns < turn_limit and no_progress.nearing_limit():
+                    messages.append(Message(
+                        role="user",
+                        content=(
+                            "提交内容和反馈已重复，未获得新证据。已完成请直接给出终答。"
+                            "否则请核对报错、数据字段和指标，修正后再运行。只改注释或排版没有帮助。"
+                        ),
+                    ))
                 break  # tool round complete → next turn
 
             content = reply.content or ""
             problems: str | None = None
             value: Any = None
+            answer = None
+            # A one-shot task with just one repair cannot reach the default K=3.
+            track_answer = budget.repairs + 1 >= budget.no_progress_k
             try:
                 value = task.parser(content)
             except ValueError as exc:  # includes json.JSONDecodeError
                 problems = f"not valid JSON: {exc}"
+                if track_answer:
+                    answer = fingerprint(("unparsed", content.strip()))
             if problems is None:
+                # Validators can mutate the candidate. Compare the actual parsed submission.
+                if track_answer:
+                    answer = fingerprint(("parsed", value))
                 issues = task.validator(value)
                 if not issues:
                     if not isinstance(value, dict):
@@ -469,12 +526,19 @@ def run_inner_loop(
                 else:
                     problems = "; ".join(issues)
 
-            if no_progress.observe(_answer_signature(content)):
+            if answer is None:
+                no_progress.reset()
+                period = 0
+            else:
+                period = no_progress.observe(answer, "invalid_answer")
+            if period:
                 return outcome(
                     "exhausted",
                     "no_progress",
                     error_code=ErrorCode.LOOP_NO_PROGRESS,
-                    last_error="连续多轮输出完全相同且未通过校验，判定无进展",
+                    last_error="连续多轮输出重复的无效答案，判定无进展",
+                    stall_kind="invalid_answer",
+                    stall_period=period,
                 )
             if repairs_used < budget.repairs:
                 repairs_used += 1

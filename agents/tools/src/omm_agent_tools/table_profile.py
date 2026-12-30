@@ -25,7 +25,7 @@ from omm_agent_core.csv_coverage import csv_coverage
 from .registry import ToolCallContext, ToolSpec
 from .workspace import TaskWorkspace, WorkspaceViolation
 
-__all__ = ["PROFILE_MAX_ROWS", "profile_csv_text", "table_profile_spec"]
+__all__ = ["PROFILE_MAX_ROWS", "cleaned_shape", "profile_csv_text", "table_profile_spec"]
 
 #: 统计的行数上限（超出部分不读，truncated=true）。
 PROFILE_MAX_ROWS = 50_000
@@ -51,6 +51,39 @@ def _parse_number(value: str) -> float | None:
         return number if math.isfinite(number) else None
     except ValueError:
         return None
+
+
+def cleaned_shape(content: bytes, path: str) -> dict[str, Any] | None:
+    """Measure a complete, rectangular export from the exact bytes sent to storage."""
+    if not path.startswith("cleaned/") or not path.lower().endswith((".csv", ".tsv")):
+        return None
+    try:
+        text = content.decode("utf-8-sig")
+        header = text[:1202].partition("\n")[0].removesuffix("\r")
+        if not header or len(header) > 1200 or "\x00" in text or "\r" in header:
+            return None
+        delimiter = "\t"
+        if not path.lower().endswith(".tsv"):
+            # Sniffer can pick a punctuation mark repeated in data cells. Only
+            # infer a separator when the header itself is unambiguous.
+            separators = [sep for sep in ",;\t" if sep in header]
+            if len(separators) > 1:
+                return None
+            delimiter = separators[0] if separators else ","
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+        names = next(reader)
+        if (reader.line_num != 1 or len({name.strip() for name in names}) != len(names)
+                or not all(name.strip() for name in names)
+                or not any(any(c.isalpha() for c in name) for name in names)):
+            return None
+        rows = 0
+        for record in reader:
+            if len(record) != len(names) or rows >= PROFILE_MAX_ROWS:
+                return None
+            rows += 1
+    except (UnicodeDecodeError, csv.Error, StopIteration):
+        return None
+    return {"header": header, "delimiter": delimiter, "rows": rows}
 
 
 def profile_csv_text(text: str, *, max_rows: int = PROFILE_MAX_ROWS) -> dict[str, Any]:

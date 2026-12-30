@@ -30,7 +30,7 @@ import time
 import tokenize
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -1058,6 +1058,7 @@ class ChatOutcome:
     fallback_used: bool = False
     incomplete_script: bool = False
     repeated_review: bool = False
+    stalled_newlines: bool = False
 
 
 def _log_call(endpoint: LlmEndpoint, model: str, status: str, elapsed_ms: int, usage: dict[str, int]) -> None:
@@ -1148,19 +1149,58 @@ def _consecutive_read_end(text: str) -> int | None:
         return None
     decoder = json.JSONDecoder()
     start = len(text) - len(text.lstrip())
-    for allowed in (("ws_list", "ws_read"), ("ws_read",)):
+    # After narration require a later page of the same file, or a repeated
+    # interleaved read cycle. Two distinct reads alone can be illustrative.
+    narrated = not text.startswith("{", start)
+    if narrated:
+        start = text.find("{")
+        if (not 0 < start <= AGENT_NOTE_MAX_CHARS or not lead_in_note(text)
+                or any(ch in text[:start] for ch in ("<", "[", "~" * 3, "\x60" * 3))):
+            return None
+    sequence: list[tuple[str, int]] = []
+    for index in range(4 if narrated else 2):
         try:
             call, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
             return None
+        allowed = ("ws_list", "ws_read") if not index and not narrated else ("ws_read",)
         if not isinstance(call, dict) or call.get("tool") not in allowed:
             return None
+        if narrated:
+            args = call.get("arguments")
+            if not isinstance(args, dict):
+                return None
+            path, offset = args.get("path"), args.get("offset", 0)
+            if (not isinstance(path, str) or not path.strip() or type(offset) is not int
+                    or offset < 0):
+                return None
+            # A common opening is a plain read, a small header probe at
+            # the same offset, then an invented page. Two header reads by
+            # themselves are insufficient. Wait for a complete, advancing
+            # request for that same file, retaining the original envelope.
+            if sequence and path == sequence[0][0] and len(set(sequence)) == 1:
+                if offset > sequence[0][1]:
+                    return end
+                if offset < sequence[0][1] or index == 3:
+                    return None
+            elif index >= 2:
+                if sequence[0] == sequence[1]:
+                    return None
+                earlier, previous = sequence[index - 2]
+                if path != earlier or offset < previous:
+                    return None
+            sequence.append((path, offset))
         start = end + len(text[end:]) - len(text[end:].lstrip())
     return end
 
 
+_TOOL_BOUNDARY = re.compile(
+    r'"(?:ws_read|ws_list|python_run|code_run)"\s*,|"(?:ws_write|python_run|code_run)"'
+)
+
+
 def _request_before_speculation(text: str) -> int | None:
-    """Stop before a predicted script or file whose prerequisite has not run."""
+    """Keep the first tool request when a model predicts actions before its receipt."""
     start = len(text) - len(text.lstrip())
     try:
         call, end = json.JSONDecoder().raw_decode(text, start)
@@ -1168,13 +1208,19 @@ def _request_before_speculation(text: str) -> int | None:
         return None
     if not isinstance(call, dict) or not isinstance(call.get("arguments"), dict):
         return None
-    next_tool = re.match(r'\s*\{\s*"tool"\s*:\s*"(python_run|code_run|ws_write)"', text[end:])
+    next_tool = re.match(
+        r'\s*\{\s*"tool"\s*:\s*"(python_run|code_run|ws_write|ws_read|ws_list)"', text[end:],
+    )
     if next_tool is None:
         return None
     if call.get("tool") == "ws_read" and next_tool[1] in ("python_run", "code_run"):
         path = call["arguments"].get("path")
         return end if isinstance(path, str) and path.strip() else None
-    if call.get("tool") in ("python_run", "code_run") and next_tool[1] == "ws_write":
+    if call.get("tool") in ("python_run", "code_run"):
+        # A new read or another run is a prediction too. Require a following
+        # field for these headers so a bare tool name is not enough.
+        if next_tool[1] != "ws_write" and not text[end + next_tool.end():].lstrip().startswith(","):
+            return None
         code = call["arguments"].get("code")
         return end if isinstance(code, str) and code.strip() else None
     return None
@@ -1197,6 +1243,38 @@ def _request_before_simulated_receipt(text: str) -> str | None:
 
 
 _PYTHON_TOOL_CODE = re.compile(r'^\s*\{\s*"tool"\s*:\s*"python_run"\s*,\s*"arguments"\s*:\s*\{\s*"code"\s*:\s*"')
+
+
+_BLANK_RUN = 128
+_NEWLINE_LOOPS = tuple(newline * _BLANK_RUN for newline in ("\n", "\\n", "\r\n", "\\r\\n"))
+
+
+def _stalled_tool_lines(parts: list[str]) -> bool:
+    """Check only a pure newline loop or blank lines outside a Python string.
+
+    The JSON envelope can itself be unfinished. Never dispatch its prefix.
+    """
+    text = "".join(parts)
+    if not text.replace("\\r\\n", "\n").replace("\\n", "\n").strip():
+        return True
+    if match := _PYTHON_TOOL_CODE.match(text):
+        try:
+            body = json.loads('"' + text[match.end():] + '"')
+        except (ValueError, RecursionError):
+            return False
+    else:
+        opening, _, body = text.lstrip().partition("\n")
+        if opening.strip() != "\x60\x60\x60python" or "\n\x60\x60\x60" in body:
+            return False
+    if not body.endswith(("\n" * _BLANK_RUN, "\r\n" * _BLANK_RUN)):
+        return False
+    try:
+        # An open multiline literal can contain a long intentional blank region.
+        for _ in tokenize.generate_tokens(io.StringIO(body).readline):
+            pass
+    except (tokenize.TokenError, SyntaxError):
+        return False
+    return True
 
 
 def _repeated_comment_count(lines: list[str]) -> int:
@@ -1266,6 +1344,59 @@ def _repeated_review_quote(tail: str, prompt: str) -> bool:
     return len(normalized) == 1 and "；".join(recent) not in prompt
 
 
+def _local_stream_usage(endpoint: LlmEndpoint) -> bool:
+    """Only opt in on loopback. Remote gateways keep their existing request body."""
+    if not _openai_family(endpoint.protocol):
+        return False
+    if endpoint.host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(endpoint.host).is_loopback
+    except ValueError:
+        return False
+
+
+@contextmanager
+def _chat_stream(
+    endpoint: LlmEndpoint, url: str, headers: dict[str, str], body: dict[str, Any],
+) -> Iterator[tuple[httpx.Response, bool]]:
+    with _client(CHAT_READ_TIMEOUT_S, url) as client:
+        if _local_stream_usage(endpoint):
+            request = {**body, "stream_options": {"include_usage": True}}
+            with client.stream("POST", url, headers=headers, json=request) as response:
+                # Retry only a rejected optional field, never a partial generation.
+                if response.status_code not in (400, 422) or not re.search(
+                    rb"\b(?:stream_options|include_usage)\b", response.read(), re.I
+                ):
+                    yield response, True
+                    return
+        with client.stream("POST", url, headers=headers, json=body) as response:
+            yield response, False
+
+
+def _usage_tail(lines: Iterator[str], usage: dict[str, int]) -> None:
+    """After finish_reason, a local server can send a usage-only event before [DONE]."""
+    if usage.get("prompt_tokens") and usage.get("completion_tokens"):
+        return
+    try:
+        for line in lines:
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                event = json.loads(payload)
+            except json.JSONDecodeError:
+                break
+            if isinstance(event, dict) and not event.get("choices"):
+                usage.update(_normalize_usage("openai", event.get("usage")))
+            break
+    except httpx.TransportError:
+        # The answer was already finalized. Missing accounting falls back to estimates.
+        return
+
+
 def stream_complete_with_fallback(
     config: LlmConfig,
     messages: list[dict[str, str]],
@@ -1301,6 +1432,8 @@ def stream_complete_with_fallback(
         response_opening = ""
         unchecked_chars = 0
         incomplete_script = False
+        blank_tail = ""
+        blank_checked = stalled_newlines = False
         repeated_review = False
         review_tail = ""
         reasoning_parts: list[str] = []
@@ -1308,15 +1441,14 @@ def stream_complete_with_fallback(
         plain_lines: list[str] = []
         actual_model = ""
         try:
-            with _client(CHAT_READ_TIMEOUT_S, url) as client, client.stream(
-                "POST", url, headers=headers, json=body
-            ) as response:
+            with _chat_stream(endpoint, url, headers, body) as (response, include_usage):
                 if response.status_code == 429:
                     raise ApiError(429, "LLM_RATE_LIMITED", f"接口「{endpoint.name}」触发限流（HTTP 429）")
                 if response.status_code >= 400:
                     response.read()
                     raise _upstream_error(endpoint, response)
-                for line in response.iter_lines():
+                lines = iter(response.iter_lines())
+                for line in lines:
                     if not line.startswith("data:"):
                         # 个别网关忽略 stream 标志直接回整段 JSON：攒下来按非流式解析
                         if line.strip():
@@ -1345,13 +1477,12 @@ def stream_complete_with_fallback(
                                     if on_delta is not None and final_delta:
                                         on_delta("text", final_delta)
                                     break
-                            # Scripts predicted before a read receipt and rows predicted
-                            # before a run receipt are never dispatched by the adapter.
+                            # The adapter can only dispatch the first request.
+                            # A script can be much longer than the read prefix.
                             recent = receipt_tail + delta
-                            predicted_run = previous_size < 4096 and (
-                                '"python_run"' in recent or '"code_run"' in recent
-                            )
-                            if '"ws_write"' in recent or predicted_run:
+                            if any(
+                                m.end() > len(receipt_tail) for m in _TOOL_BOUNDARY.finditer(recent)
+                            ):
                                 previous = "".join(text_parts)
                                 end = _request_before_speculation(previous + delta)
                                 if end is not None:
@@ -1359,7 +1490,7 @@ def stream_complete_with_fallback(
                                         on_delta("text", delta[:end - len(previous)])
                                     text_parts = [(previous + delta)[:end]]
                                     break
-                            receipt_tail = recent[-max(len("[工具执行结果]\r\n"), len('"python_run"')):]
+                            receipt_tail = recent[-32:]
                             if "[工具执行结果]\n" in recent or "[工具执行结果]\r\n" in recent:
                                 previous = "".join(text_parts)
                                 request = _request_before_simulated_receipt(previous + delta)
@@ -1376,6 +1507,17 @@ def stream_complete_with_fallback(
                             if "；" in delta and _repeated_review_quote(review_tail, review_prompt):
                                 repeated_review = True
                                 break
+                        if text_tool_protocol:
+                            # Keep a bounded tail across SSE chunks, including split escapes.
+                            blank_tail = (blank_tail + delta)[-4 * _BLANK_RUN:]
+                            if not blank_tail.endswith(_NEWLINE_LOOPS):
+                                if delta.strip("\\rn\r\n"):
+                                    blank_checked = False
+                            elif not blank_checked:
+                                blank_checked = True
+                                if _stalled_tool_lines(text_parts):
+                                    stalled_newlines = True
+                                    break
                         if text_tool_protocol and len(response_opening) < 160:
                             response_opening = (response_opening + delta)[:160]
                         encoded = bool(_PYTHON_TOOL_CODE.match(response_opening))
@@ -1388,6 +1530,8 @@ def stream_complete_with_fallback(
                                     incomplete_script = True
                                     break
                     if done:
+                        if include_usage and line[5:].strip() != "[DONE]":
+                            _usage_tail(lines, usage)
                         break
             if not emitted and plain_lines:
                 # 非流式兜底：网关无视 stream=true 时按普通响应解析，不让整次调用报废
@@ -1410,6 +1554,7 @@ def stream_complete_with_fallback(
                 text="".join(text_parts),
                 incomplete_script=incomplete_script,
                 repeated_review=repeated_review,
+                stalled_newlines=stalled_newlines,
                 model=actual_model or (model or endpoint.model),
                 endpoint=endpoint,
                 reasoning="".join(reasoning_parts),
@@ -1473,7 +1618,7 @@ def stream_events(
         emitted = False
         usage: dict[str, int] = {}
         try:
-            with _client(CHAT_READ_TIMEOUT_S, url) as client, client.stream("POST", url, headers=headers, json=body) as response:
+            with _chat_stream(endpoint, url, headers, body) as (response, include_usage):
                 if response.status_code == 429:
                     raise ApiError(429, "LLM_RATE_LIMITED", f"接口「{endpoint.name}」触发限流（HTTP 429）")
                 if response.status_code >= 400:
@@ -1488,7 +1633,8 @@ def stream_events(
                     "fallback_used": index > 0,
                     **(extra_meta or {}),
                 }
-                for line in response.iter_lines():
+                lines = iter(response.iter_lines())
+                for line in lines:
                     if not line.startswith("data:"):
                         continue
                     delta, reasoning, done, usage_update = parse_stream_data(endpoint.protocol, line[5:].strip())
@@ -1500,6 +1646,8 @@ def stream_events(
                         emitted = True
                         yield {"type": "delta", "text": delta}
                     if done:
+                        if include_usage and line[5:].strip() != "[DONE]":
+                            _usage_tail(lines, usage)
                         break
             elapsed_ms = int((time.monotonic() - started) * 1000)
             _log_call(endpoint, model or endpoint.model, "ok", elapsed_ms, usage)
@@ -1909,7 +2057,7 @@ class EngineLlmPort:
         messages: list[dict[str, str]],
         repair: bool,
         text_tool_protocol: bool = False,
-    ) -> ChatOutcome:
+    ) -> tuple[ChatOutcome, int]:
         """整次调用粒度的瞬态故障自愈：断连 / 超时 / 限流时重来一次调用。
 
         流式生成中途上游断连（peer closed connection 等）在传输层不做接口
@@ -1935,7 +2083,9 @@ class EngineLlmPort:
                 "kind": "llm_call_started",
                 "prompt_id": prompt_id,
                 "repair": repair,
+                "transport_attempt": attempt,
             })
+            started = time.monotonic()
             try:
                 if self._config.stream:
                     # 流式：思考与正文增量按秒级批量进事件流，工作台实时可见；
@@ -1948,8 +2098,9 @@ class EngineLlmPort:
                         review_prompt=messages[-1]["content"] if prompt_id == "paper_semantics.default" else "",
                     )
                     deltas.flush()
-                    return outcome
-                return complete_with_fallback(self._config, messages, chain=chain)
+                else:
+                    outcome = complete_with_fallback(self._config, messages, chain=chain)
+                return outcome, attempt
             except Exception as error:
                 # 失败也要给事件流一个收尾：没有这条事件，工作台的走秒思考行会
                 # 永远悬挂（页面重进时还会堆出一排同秒走时的僵尸行）。
@@ -1958,6 +2109,9 @@ class EngineLlmPort:
                     "kind": "llm_call_failed",
                     "prompt_id": prompt_id,
                     "error": message[:300],
+                    "repair": repair,
+                    "transport_attempt": attempt,
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
                 })
                 last_error = error
                 if attempt < ENGINE_CALL_MAX_ATTEMPTS and _is_transient(error):
@@ -2007,10 +2161,13 @@ class EngineLlmPort:
             )
         messages = [{"role": "user", "content": prompt}]
         with self._lane_admission(node_id):
-            outcome = self._complete_with_transport_retry(
+            outcome, attempt = self._complete_with_transport_retry(
                 prompt_id, node_id, messages, repair=bool(repair_error)
             )
-            text = self._account_and_emit(prompt_id, node_id, outcome, prompt_text=prompt)
+            text = self._account_and_emit(
+                prompt_id, node_id, outcome, prompt_text=prompt,
+                repair=bool(repair_error), transport_attempt=attempt,
+            )
             if outcome.repeated_review:
                 # Return no parseable fragment. The existing one-repair loop must
                 # validate a fresh, complete review before accepting any findings.
@@ -2046,8 +2203,18 @@ class EngineLlmPort:
             ensure_ascii=False,
         )
         with self._lane_admission(node_id):
-            outcome = self._complete_with_transport_retry(label, node_id, wire, repair=False, text_tool_protocol=True)
-            text = self._account_and_emit(label, node_id, outcome, prompt_text=canonical)
+            outcome, attempt = self._complete_with_transport_retry(
+                label, node_id, wire, repair=False, text_tool_protocol=True,
+            )
+            text = self._account_and_emit(
+                label, node_id, outcome, prompt_text=canonical,
+                repair=False, transport_attempt=attempt,
+            )
+        if outcome.stalled_newlines:
+            note = ("模型持续输出空行，已停止接收。脚本未执行。"
+                    "请重新提交完整工具请求，避免连续空行。")
+            self._emit({"kind": "agent_note", "prompt_id": label, "text": note})
+            return note
         if outcome.incomplete_script:
             note = "源码生成时反复输出同一段注释，已停止接收。脚本未执行。请简化说明并重新提交完整实现。"
             self._emit({"kind": "agent_note", "prompt_id": label, "text": note})
@@ -2063,6 +2230,9 @@ class EngineLlmPort:
         node_id: Optional[str],
         outcome: ChatOutcome,
         prompt_text: str,
+        *,
+        repair: bool,
+        transport_attempt: int,
     ) -> str:
         """调用成功后的统一出口（complete 与 chat_text 共用）：用量补齐与
         记账、思考/调用摘要事件、prompt 指纹。"""
@@ -2112,6 +2282,10 @@ class EngineLlmPort:
         self._emit({
             "kind": "llm_call",
             "prompt_id": prompt_id,
+            # Sibling lanes can use the same prompt concurrently. Label the
+            # actual return instead of joining it to the last observed start.
+            "repair": repair,
+            "transport_attempt": transport_attempt,
             "model": outcome.model,
             "endpoint": outcome.endpoint.name,
             "elapsed_ms": outcome.elapsed_ms,
@@ -2122,6 +2296,7 @@ class EngineLlmPort:
             "prompt_hash": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
             **({"tokens_estimated": True} if estimated else {}),
             **({"repeated_review": True} if outcome.repeated_review else {}),
+            **({"stalled_newlines": True} if outcome.stalled_newlines else {}),
             # 审计留痕：这次的「回答」是从思考通道里取回的，不是正文通道给的
             **({"answer_from_reasoning": True} if salvaged else {}),
             # ADR-0015：这一步归哪类任务、是否命中了设置中心的任务类型定向
