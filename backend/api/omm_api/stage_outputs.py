@@ -28,7 +28,7 @@ from omm_agent_core import (
     WORK_SEQUENCE, AgentEvent, ArtifactRef, EventType, ReduceError, SequenceError,
     StepStatus, TransitionError, replay_events,
 )
-from omm_agent_core.validation import validation_decision
+from omm_agent_core.validation import reconcile_assumptions, validation_decision
 from omm_agent_skills.figures import figure_inventory
 from omm_agent_skills.frozen_numbers import (
     NUMBER_PATTERN, normalize_number_token, rounds_to_allowed, section_measurements,
@@ -84,12 +84,23 @@ def superseded_step_ids(steps: Iterable[StepRunRow]) -> set[str]:
     return seen - {step_id for _, step_id in latest.values()}
 
 
+def matches_artifact_ref(row: ArtifactRow, ref: ArtifactRef) -> bool:
+    """The registered file must still be the exact output of the original lane."""
+    return (
+        row.producer_step == ref.producer_step and row.id == ref.artifact_id
+        and row.uri == ref.uri and row.sha256 == ref.sha256 and row.size_bytes == ref.size
+        and row.media_type == ref.media_type
+        and row.kind == contract_artifact_kind(ref.kind, row.name)
+    )
+
+
 @dataclass(frozen=True)
 class RestoredArtifact:
-    """A failed attempt's checkpoint, republished by a successful join."""
+    """A checkpoint carried into a successful join, bound to its original producer."""
 
     lane_id: str
     ref: ArtifactRef
+    origin_status: str
 
     def matches(
         self, row: ArtifactRow, origin: StepRunRow | None, current: StepRunRow | None,
@@ -98,11 +109,10 @@ class RestoredArtifact:
         return (
             origin is not None and current is not None and current.status == "SUCCEEDED"
             and current.node == origin.node and current.attempt > origin.attempt
-            and origin.status == "FAILED" and row.run_id == origin.run_id == current.run_id
-            and row.producer_step == origin.id == ref.producer_step and row.id == ref.artifact_id
-            and row.uri == ref.uri and row.sha256 == ref.sha256 and row.size_bytes == ref.size
-            and row.media_type == ref.media_type
-            and row.kind == contract_artifact_kind(ref.kind, row.name)
+            and origin.status == self.origin_status
+            and self.origin_status in ("FAILED", "SUCCEEDED")
+            and row.run_id == origin.run_id == current.run_id
+            and row.producer_step == origin.id and matches_artifact_ref(row, ref)
         )
 
 
@@ -409,8 +419,12 @@ def _restore_checkpoint_artifacts(
         adopted = _adopted_artifact_ids(state.outputs.get(key)) or set()
         adopted.intersection_update(joined[state.step_id])
         published = {ref.artifact_id: ref for ref in step.artifacts if ref.artifact_id in adopted}
-        previous = steps[retries[state.step_id]]
+        previous = steps.get(retries[state.step_id])
+        if previous is None:
+            continue
         for lane, record in previous.lanes.items():
+            if step.lanes.get(lane) != record:
+                continue
             body = outputs.get(lane)
             if (not isinstance(body, dict) or body != record.get("outputs")
                     or not record.get("workspace") or record["workspace"] != workspaces.get(lane)):
@@ -418,8 +432,11 @@ def _restore_checkpoint_artifacts(
             # Locate the first attempt that actually ran this lane, not a
             # later failed attempt which itself resumed the same checkpoint.
             origin = previous
-            while origin.step_id in retries and lane in steps[retries[origin.step_id]].lanes:
-                origin = steps[retries[origin.step_id]]
+            while origin.step_id in retries:
+                earlier = steps.get(retries[origin.step_id])
+                if earlier is None or earlier.lanes.get(lane) != record:
+                    break
+                origin = earlier
             report = body.get(key)
             if isinstance(report, dict) and "adopted_artifacts" not in report:
                 # Match join_lanes' legacy rule. Never widen an explicit empty adoption list.
@@ -431,7 +448,9 @@ def _restore_checkpoint_artifacts(
                 ref = published.get(raw["artifact_id"])
                 if (ref and ref.artifact_id in chosen and ref.producer_step == origin.step_id
                         and raw == ref.to_dict()):
-                    state.restored[ref.artifact_id] = RestoredArtifact(lane, ref)
+                    state.restored[ref.artifact_id] = RestoredArtifact(
+                        lane, ref, origin.status.value
+                    )
 
 
 def _cleaning_outputs(
@@ -1113,7 +1132,7 @@ def _robustness_report(raw: Any) -> Optional[dict[str, Any]]:
 def _validation_report(state: Optional[StageState]) -> Optional[dict[str, Any]]:
     if state is None:
         return None
-    outputs = state.outputs
+    outputs = reconcile_assumptions(state.outputs)
     if outputs.get("verdict") not in _VERDICTS:
         # sim 节点没有 verdict；契约 enum 不接受空串兜底，报告整体视为未产出
         return None

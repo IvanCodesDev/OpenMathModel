@@ -87,9 +87,17 @@ def paper_evidence_note(previous: Mapping) -> str:
 def request_findings(requests: list[dict]) -> list[dict]:
     labels = {"experiment": "实验", "validation": "检验", "data": "外部数据",
               "reference": "文献", "unspecified": "待分类"}
-    return [{"scope": row["scope"], "kind": "evidence_gap", "numbers": [],
-             "detail": f"写作阶段报告的待补证据（{labels[row['kind']]}）：{row['detail']}。需补充或核实后定稿。"}
-            for row in requests]
+    findings = []
+    for row in requests:
+        detail = row["detail"].rstrip()
+        if not detail.endswith(("。", "？", "！", ".", "?", "!")):
+            detail += "。"
+        findings.append({
+            "scope": row["scope"], "kind": "evidence_gap", "numbers": [],
+            "detail": (f"写作阶段报告的待补证据（{labels[row['kind']]}）："
+                       f"{detail}需补充或核实后定稿。"),
+        })
+    return findings
 
 
 def paper_repair_plan(source_evidence: Mapping | None, requests: list[dict]) -> dict | None:

@@ -37,17 +37,14 @@ from .graph import (
     ShadowComparator,
     modeling_v2,
 )
+from .lane_recovery import checkpoint_source, paper_repair_context, reusable_lanes
 from .modeling_lanes import join_lanes, lane_context, lane_tables
+from .models import INTERRUPTED_STEP_ERROR as INTERRUPTED_STEP_ERROR
 from .models import AgentEvent, EventType, StepRun, StepStatus, TaskRunSnapshot
 from .nodes import NodeContext, NodeRegistry, NodeResult
 from .ports import Clock, EventSink, IdGenerator, NodeServices
 from .reducer import apply_event
 from .states import TaskState, WORK_SEQUENCE, WORK_STATES
-
-#: Error recorded on a step that was still RUNNING when its executor died
-#: (``heal_interrupted``). Control planes match on it to classify the failure
-#: as transient and to count crash loops — keep the wording stable.
-INTERRUPTED_STEP_ERROR = "interrupted: executor lost before completion"
 
 
 @dataclass
@@ -259,6 +256,13 @@ class TaskRunEngine:
                 questions = scheduler.runtime_inputs(snapshot, target)
         except AgentError as exc:
             failure = NodeResult.failed(str(exc), error_code=exc.code.value)
+        initial_evidence = None
+        if (target is TaskState.PAPER_WRITING and not plan and not continuing
+                and failure is None and target.value not in snapshot.outputs):
+            initial_evidence, redo = self._paper_preflight(snapshot)
+            if redo is not None:
+                self._record(snapshot, EventType.RUN_REDO, redo, events)
+                return AdvanceOutcome(AdvanceOutcome.ADVANCED, snapshot, events)
         order = [q["id"] for q in questions]
         if continuing and active is not None:
             step = active
@@ -269,8 +273,7 @@ class TaskRunEngine:
                 "step_id": self._ids.new_id("step"), "state": target.value,
                 "attempt": snapshot.attempts_for(target) + 1,
                 **({"node_id": target.value.lower(), "lane_order": order} if order else {}),
-                **({"resume_lanes_from": active.step_id} if active and active.state is target
-                   and active.step_id == snapshot.retry_lane_step_id and active.lane_order == order else {}),
+                **(self._lane_checkpoints(snapshot, target, order) if order else {}),
             }, events)
             step = snapshot.steps[-1]
         step_id, attempt = step.step_id, step.attempt
@@ -282,7 +285,7 @@ class TaskRunEngine:
                 return AdvanceOutcome(joined, snapshot, events)
             result = joined
         else:
-            result = self._run_node(snapshot, target, step_id, attempt)
+            result = self._run_node(snapshot, target, step_id, attempt, initial_evidence)
             if isinstance(result, DeviceExecutionPending):
                 self._device_wait(snapshot, step, None, result.job_id, events)
                 return AdvanceOutcome(AdvanceOutcome.IDLE, snapshot, events)
@@ -700,7 +703,7 @@ class TaskRunEngine:
         checkpoint = self._services.extras.get("device_checkpoint_job")
         if checkpoint:
             with self._event_lock:
-                job = checkpoint(step.step_id, lane)
+                job: str | None = checkpoint(step.step_id, lane)
             if job:
                 return job
         return step.device_waits.get(lane or "", {}).get("job_id")
@@ -727,6 +730,54 @@ class TaskRunEngine:
                 **({"lane_id": lane, "workspace": workspace} if lane is not None else {}),
             }, events)
 
+    def _paper_preflight(
+        self, snapshot: TaskRunSnapshot,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Check registered inputs before creating a paper workspace or starting a draft."""
+        inspect = self._services.extras.get("paper_source_preflight")
+        if (not callable(inspect) or not isinstance(self._scheduler, GraphScheduler)
+                or self._scheduler.spec.workflow_version != "modeling-v2"):
+            return None, None
+        try:
+            evidence, repair = inspect(snapshot.outputs, self._services)
+        except Exception:
+            # A read outage is not evidence of damage. Use the regular node error path.
+            return None, None
+        if not repair:
+            return evidence, None
+        state = TaskState.PAPER_WRITING
+        target = repair["target_state"]
+        result = NodeResult.succeeded(outputs={"source_repair_target": target})
+        permit, _ = self._auto_iteration(snapshot, state, result, snapshot.attempts_for(state) + 1)
+        if permit is None or permit.target_state is None or permit.target_state.value != target:
+            return evidence, None
+        return None, {
+            "target_state": target, "from_state": state.value, "auto": True,
+            "reason": "写作前核验发现已采用的原始证据缺失或损坏，先修复来源再撰写论文",
+            "paper_source_repair": {"problems": repair["problems"]},
+            **permit.event_fields(),
+        }
+
+    def _lane_checkpoints(
+        self, snapshot: TaskRunSnapshot, state: TaskState, order: list[str],
+    ) -> dict[str, Any]:
+        source = checkpoint_source(snapshot, state)
+        if source is None or source.lane_order != order:
+            return {}
+        verify = self._services.extras.get("verify_lane_checkpoints")
+        if not callable(verify):
+            # Preserve legacy in-memory retry semantics. Automatic source repair
+            # always requires a verifier, even when the step succeeded previously.
+            if source.status is StepStatus.FAILED:
+                return {"resume_lanes_from": source.step_id}
+            return {}
+        paper = paper_repair_context(snapshot) if source.status is StepStatus.SUCCEEDED else None
+        candidates = verify(source, paper)
+        keep = reusable_lanes(snapshot, source, candidates)
+        if not keep:
+            return {}
+        return {"resume_lanes_from": source.step_id, "resume_lane_ids": keep}
+
     def _advance_lanes(
         self, snapshot: TaskRunSnapshot, step: StepRun, questions: list[dict[str, Any]],
         events: list[AgentEvent],
@@ -742,7 +793,7 @@ class TaskRunEngine:
             return step.status is StepStatus.RUNNING and not snapshot.paused
 
         def ready(slots: int) -> list[dict[str, Any]]:
-            available = []
+            available: list[dict[str, Any]] = []
             if not can_dispatch():
                 return available
             for key, question in remaining.items():
@@ -781,6 +832,12 @@ class TaskRunEngine:
                 return workspace
 
         def checkpoint(key: str, workspace: str, result: NodeResult | DeviceExecutionPending) -> NodeResult | None:
+            fingerprint = self._services.extras.get("lane_workspace_digest")
+            digest = None
+            if (callable(fingerprint) and step.state is TaskState.EXPERIMENTING
+                    and not isinstance(result, DeviceExecutionPending)
+                    and result.status in (NodeResult.SUCCEEDED, NodeResult.NEEDS_REVIEW)):
+                digest = fingerprint(workspace)
             with self._event_lock:
                 # A concurrent cancel or redo has already closed this attempt.
                 if step.status is not StepStatus.RUNNING:
@@ -804,6 +861,8 @@ class TaskRunEngine:
                     "outputs": result.outputs, "workspace": workspace, "review_meta": result.review_meta,
                     "review_reason": result.review_reason, "artifacts": [a.to_dict() for a in result.artifacts],
                 }
+                if digest:
+                    record["workspace_sha256"] = digest
                 self._record(snapshot, EventType.LANE_SUCCEEDED, {**identity, "lane_id": key, "result": record}, events)
                 return None
 
@@ -864,7 +923,8 @@ class TaskRunEngine:
             return NodeResult.failed(str(exc))
 
     def _run_node(
-        self, snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int
+        self, snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int,
+        initial_evidence: dict[str, Any] | None = None,
     ) -> NodeResult | DeviceExecutionPending:
         ctx = NodeContext.for_step(snapshot, state, step_id, attempt)
         services = self._services
@@ -884,6 +944,10 @@ class TaskRunEngine:
                 str(ctx.prior_outputs["EXPERIMENTING"].get("experiment_summary", "")) + "\n" +
                 "\n".join(f"{label} 数据：data/lane-inputs/{i}/" for i, label in enumerate(deps, 1))
             }})
+        if initial_evidence is not None:
+            services = replace(
+                services, extras={**services.extras, "paper_initial_evidence": initial_evidence}
+            )
         return self._invoke(ctx, services)
 
     def _invoke(self, ctx: NodeContext, services: NodeServices) -> NodeResult | DeviceExecutionPending:

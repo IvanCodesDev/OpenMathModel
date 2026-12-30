@@ -235,25 +235,34 @@ class TaskWorkspace:
         run_key = hashlib.sha256(self.run_id.encode()).hexdigest()[:24]
         return self.root.parent / ".lanes" / run_key
 
+    @staticmethod
+    def _lane_name(key: str) -> str:
+        return hashlib.sha256(key.encode()).hexdigest()[:24]
+
+    def existing_lane(self, key: str) -> TaskWorkspace:
+        """Open a checkpoint without creating a missing lane or restoring any inputs."""
+        base = self._lane_base()
+        name = self._lane_name(key)
+        path = base / name
+        if not path.is_dir() or path.resolve() != path.absolute():
+            raise WorkspaceViolation("待恢复的分支工作区不存在或已被替换")
+        return TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=name)
+
     def for_lane(self, key: str, experiment: str | None, dependencies: dict[str, list[ArtifactRef]],
                  read_artifact: Callable[[ArtifactRef], BinaryIO | None], *, paper: bool = False,
                  resume: bool = False) -> TaskWorkspace:
         """Materialize an isolated attempt from the accepted experiment and dependency files."""
-        def digest(token: str) -> str:
-            return hashlib.sha256(token.encode()).hexdigest()[:24]
-
-        base = self._lane_base()
         if resume:
             # The key comes from the original LANE_STARTED event. Never create an
             # empty replacement for the files that a replayed ws_write already produced.
-            path = base / digest(key)
-            if not path.is_dir() or path.resolve() != path.absolute():
-                raise WorkspaceViolation("待恢复的分支工作区不存在或已被替换")
-            target = TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
+            target = self.existing_lane(key)
             target._source_inputs.update(self._source_inputs)
             target.restore_source_inputs()
             return target
-        target = TaskWorkspace(base, self.run_id, self.quota_bytes, directory_name=digest(key))
+        base = self._lane_base()
+        target = TaskWorkspace(
+            base, self.run_id, self.quota_bytes, directory_name=self._lane_name(key)
+        )
         if any(target.root.iterdir()):
             raise WorkspaceViolation("分支工作区标识已使用")
         size = 0
@@ -281,7 +290,8 @@ class TaskWorkspace:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(file, dest)
 
-        copy(self.root if experiment is None else base / digest(experiment), shared=experiment is None)
+        source = self.root if experiment is None else self.existing_lane(experiment).root
+        copy(source, shared=experiment is None)
         folder = "validation-inputs" if experiment else "lane-inputs"
         for path, ref in dependency_files(dependencies, folder):
             if target.exists(path):

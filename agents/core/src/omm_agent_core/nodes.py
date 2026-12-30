@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, runtime_checkable
 
-from .models import ArtifactRef, StepStatus, TaskRunSnapshot
+from .models import INTERRUPTED_STEP_ERROR, ArtifactRef, StepStatus, TaskRunSnapshot
 from .ports import NodeServices
 from .states import TaskState
 
@@ -81,6 +81,31 @@ def _criterion_sources(snapshot: TaskRunSnapshot, state: TaskState, lane_id: str
     return result
 
 
+def _interrupted_start(
+    snapshot: TaskRunSnapshot, state: TaskState, step_id: str, attempt: int,
+) -> bool:
+    """True only for a fresh start whose predecessors were all lost executors.
+
+    A genuine failure, a selected result or a user revision before a crash
+    must not turn into a first attempt just because the last worker died.
+    """
+    if (attempt < 2 or snapshot.iteration_feedback or snapshot.revision_round
+            or state.value in snapshot.outputs or len(snapshot.steps) < attempt):
+        return False
+    *previous, current = snapshot.steps[-attempt:]
+    return (
+        current.step_id == step_id and current.status is StepStatus.RUNNING
+        and current.state is state and current.attempt == attempt
+        and not current.lane_order and not current.device_waits
+        and all(
+            step.state is state and step.attempt == index
+            and step.status is StepStatus.FAILED and step.error == INTERRUPTED_STEP_ERROR
+            and not step.lane_order and not step.device_waits and not step.outputs
+            for index, step in enumerate(previous, 1)
+        )
+    )
+
+
 @dataclass(frozen=True)
 class NodeContext:
     run_id: str
@@ -104,6 +129,9 @@ class NodeContext:
     criterion_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     previous_lane_error: str | None = None
     previous_lane_source: ArtifactRef | None = None
+    #: Derived only from the event log. Never reuse a prior script or output
+    #: on this basis. Rebind the inputs and run the initial checks from zero.
+    restarting_after_interruption: bool = False
 
     @staticmethod
     def for_step(
@@ -118,6 +146,9 @@ class NodeContext:
             inputs=dict(snapshot.inputs),
             prior_outputs={key: dict(value) for key, value in snapshot.outputs.items()},
             review_decisions=dict(snapshot.review_decisions),
+            restarting_after_interruption=lane_id is None and _interrupted_start(
+                snapshot, state, step_id, attempt,
+            ),
             initial_check_criteria=_initial_check_criteria(snapshot, state, lane_id),
             criterion_sources=_criterion_sources(snapshot, state, lane_id),
             iteration_feedback=(

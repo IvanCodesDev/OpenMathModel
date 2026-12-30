@@ -141,6 +141,7 @@ from .stage_outputs import REQUIRED_OUTPUT_KEYS, STAGE_OUTPUT_SCHEMA_IDS, invali
 from .usage import budget_exhausted, is_free_endpoint, record_usage
 from .workbook_input import stage_workbook, workbook_source_notes
 from .paper_pagination import PaperPaginator
+from .lane_checkpoints import LaneCheckpoints
 from .stage_evidence import StageEvidenceReader
 from .workflow import NODE_COMPLETED, STAGE_LABELS, STAGES
 
@@ -1707,6 +1708,14 @@ def _project(
             AgentEventType.step_started.value,
             {"node": node, "attempt": attempt, "label": STAGE_LABELS.get(node, node)},
         )
+        if reused := payload.get("resume_lane_ids"):
+            remaining = len(payload["lane_order"]) - len(reused)
+            label = STAGE_LABELS.get(node, node)
+            note = f"{label}已复用 {len(reused)} 个子问题的结果。还需重跑 {remaining} 个。"
+            append_event(session, run.id, AgentEventType.run_log.value, {
+                "kind": "agent_note", "node": node, "step_id": payload["step_id"],
+                "text": note, "message": note,
+            })
         return
 
     if kind is EventType.STEP_WAITING_FOR_DEVICE:
@@ -2060,7 +2069,11 @@ def _project(
         # 「用户要求」四个字不能安在图替人做的决定上；有迭代许可时把第几轮 / 上限写进去。
         auto = payload.get("auto") is True
         rounds = _rounds_suffix(payload)
-        if auto:
+        if auto and payload.get("paper_source_repair"):
+            node_note = f"写作前修复原始证据{rounds}"
+            status_reason = f"写作前核验发现原始证据缺失或损坏，正在从「{label}」修复{rounds}"
+            superseded_kind = "auto_redo"
+        elif auto:
             from_label = _stage_label(payload.get("from_state"))
             node_note = f"图自动回退重做{rounds}"
             status_reason = f"「{from_label}」未达标，图按条件边自动从「{label}」重做{rounds}"
@@ -2600,6 +2613,13 @@ def open_engine(
             get_blobstore(), session.get_bind().engine, run.id, run.project_id
         )
         shared = TaskWorkspace(runtime_settings().workspaces_dir, run.id)
+        if {"device_first_run", "device_replay"}.isdisjoint(run.params or {}):
+            checkpoints = LaneCheckpoints(shared, services.extras["stage_evidence_reader"])
+            services.extras["verify_lane_checkpoints"] = checkpoints.verify
+            services.extras["lane_workspace_digest"] = checkpoints.digest
+        else:
+            # Each device job must still bind to its own execution and baseline.
+            services.extras["verify_lane_checkpoints"] = lambda step, paper: set()
         restore_cleaned = _cleaned_file_restorer(session, snapshot, get_blobstore())
         services.extras["restore_cleaned_files"] = partial(restore_cleaned, shared)
         invoker = _build_tool_invoker(

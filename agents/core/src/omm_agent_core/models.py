@@ -17,6 +17,10 @@ from typing import Any
 
 from .states import TaskState
 
+#: Durable marker for a RUNNING step lost with its executor. Recovery and
+#: control planes depend on its exact spelling when replaying past runs.
+INTERRUPTED_STEP_ERROR = "interrupted: executor lost before completion"
+
 
 class StepStatus(str, Enum):
     PENDING = "PENDING"

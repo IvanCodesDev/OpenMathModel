@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any
 
+from .lane_recovery import checkpoint_source, reusable_lanes
 from .models import (
     AgentEvent,
     ArtifactRef,
@@ -119,15 +120,31 @@ def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
         )
     # 新步骤开始意味着 retry 已被兑现；清掉重跑标志，重放才能收敛（否则每次
     # 重放 RUN_RETRIED 都会重新置位，导致该状态被无限重跑）。
-    previous = snapshot.steps[-1] if snapshot.steps else None
     saved_lanes = {}
+    published = []
     if origin := payload.get("resume_lanes_from"):
-        if (origin != snapshot.retry_lane_step_id or previous is None or origin != previous.step_id
-                or previous.state is not state or previous.status is not StepStatus.FAILED
-                or not previous.failed_lane_id or previous.lane_order != payload.get("lane_order")
+        previous = checkpoint_source(snapshot, state)
+        if (previous is None or origin != previous.step_id
+                or previous.lane_order != payload.get("lane_order")
                 or previous.attempt + 1 != payload["attempt"]):
             raise ReduceError("lane checkpoints do not belong to the retried step")
-        saved_lanes = deepcopy(previous.lanes)
+        if "resume_lane_ids" not in payload and previous.status is StepStatus.FAILED:
+            saved_lanes = deepcopy(previous.lanes)  # Legacy, all-or-nothing retry.
+        else:
+            keys = payload.get("resume_lane_ids")
+            if (not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys)
+                    or keys != reusable_lanes(snapshot, previous, set(keys))):
+                raise ReduceError("invalid or dependency-incomplete lane checkpoints")
+            saved_lanes = {k: deepcopy(previous.lanes[k]) for k in keys}
+        # A successful join already published these IDs. Carry their original
+        # references through subsequent retries without issuing duplicate events.
+        refs = {raw["artifact_id"]: raw for record in saved_lanes.values()
+                for raw in record.get("artifacts", ())}
+        published = [
+            ref for ref in previous.artifacts if refs.get(ref.artifact_id) == ref.to_dict()
+        ]
+    elif "resume_lane_ids" in payload:
+        raise ReduceError("lane checkpoints require an origin")
     snapshot.retry_lane_step_id = None
     snapshot.force_rerun = False
     # 该状态重新执行时，其历史闸门决策随旧产出一并失效（新产出需要新决策）。
@@ -141,6 +158,7 @@ def _on_step_started(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
             started_at=event.created_at,
             lane_order=list(payload.get("lane_order", [])),
             lanes=saved_lanes,
+            artifacts=published,
         )
     )
 
@@ -477,6 +495,18 @@ def _on_run_redo(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
         raise ReduceError(
             f"redo recorded from {recorded_from} but the run is in {source.value}"
         )
+    repair = payload.get("paper_source_repair")
+    if repair is not None:
+        problems = repair.get("problems") if isinstance(repair, dict) else None
+        if (source is not TaskState.PAPER_WRITING or payload.get("auto") is not True
+                or target not in (TaskState.EXPERIMENTING, TaskState.VALIDATING)
+                or source.value in snapshot.outputs
+                or not isinstance(problems, list) or not problems
+                or not all(isinstance(p, dict) and p.get("stage") in ("EXPERIMENTING", "VALIDATING")
+                           and p.get("code") and p.get("detail") for p in problems)
+                or target.value != ("EXPERIMENTING" if any(p["stage"] == "EXPERIMENTING" for p in problems)
+                                    else "VALIDATING")):
+            raise ReduceError("invalid paper source repair event")
     for step in snapshot.steps:
         if step.status is StepStatus.RUNNING:
             step.status = StepStatus.CANCELLED
@@ -500,6 +530,13 @@ def _on_run_redo(snapshot: TaskRunSnapshot, event: AgentEvent) -> None:
         via_edge=payload.get("via_edge"),
         iteration=payload.get("iteration"),
     )
+    # A preflight repair has no manuscript to withdraw. Keep only the registered
+    # defects in feedback, never a synthetic PAPER_WRITING output or stage version.
+    if repair is not None:
+        assert snapshot.iteration_feedback is not None
+        pending = snapshot.iteration_feedback.setdefault("pending_paper_evidence", {})
+        pending["source_repair_target"] = target.value
+        pending["source_evidence"] = {"status": "incomplete", "problems": repair["problems"]}
     _discard_from(snapshot, target)
 
 
