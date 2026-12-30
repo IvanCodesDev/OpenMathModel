@@ -45,6 +45,12 @@ class Assets(HTMLParser):
 def web_assets(resources: Path) -> dict[str, bytes]:
     web = resources / "web"
     require(not (web / "paper-files").exists(), "local paper cache must stay outside the bundle")
+    for root in (web, resources / "runtime/omm"):
+        require(
+            all(path.match("problem-files/*/problem.pdf") for path in root.rglob("*.pdf")),
+            "unexpected paper PDF in application resources",
+        )
+        require(not any(root.rglob("paper-cache")), "unexpected paper cache in application resources")
     html = (web / "index.html").read_bytes()
     require(b"data-omm-desktop" in html, "missing desktop layout marker")
     # A Git LFS pointer can survive byte-for-byte package comparison.

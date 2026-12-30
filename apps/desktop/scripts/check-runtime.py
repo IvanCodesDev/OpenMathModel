@@ -19,6 +19,7 @@ def check(condition: bool, detail: str) -> None:
 def check_knowledge(code: Path) -> dict:
     from omm_agent_tools.knowledge import load_knowledge_library
     from omm_api.conversation_agent import prepare_reply
+    from omm_api.desktop_paper_catalog import validate_snapshot
     from omm_api.desktop_papers import paper_index
     from omm_api.knowledge_citations import KnowledgeCitations
 
@@ -34,6 +35,7 @@ def check_knowledge(code: Path) -> dict:
     )
     check((data / "method-cases.json").is_file(), "missing reviewed cases")
     snapshot = json.loads((data / "knowledge-library.json").read_bytes())
+    validate_snapshot(snapshot)
     originals = [
         row for row in snapshot["papers"] if row.get("source_file_bytes")
         and (row.get("source_sha256") or row.get("source_git_blob_sha"))
@@ -179,6 +181,87 @@ def check_stage_versions() -> None:
     engine.dispose()
 
 
+def check_annotations() -> None:
+    """Check the packaged API against an isolated desktop database, without a model."""
+    from datetime import UTC, datetime
+
+    from omm_api.annotation_queries import annotation_command, annotation_reply
+    from omm_api.db import Database
+    from omm_api.evidence_recovery import output_hash
+    from omm_api.orm import ProjectRow, StageOutputRow, TaskRunRow
+    from omm_api.stage_annotations import list_annotations
+
+    database = Database("sqlite://")
+    database.create_all()
+    now = datetime.now(UTC)
+    with database.session_factory.begin() as db:
+        db.add(ProjectRow(id="p", owner="owner", name="probe", created_at=now, updated_at=now))
+        db.add(TaskRunRow(id="run_probe", project_id="p", goal="probe", workflow_version="v1",
+                          status="completed", created_at=now, updated_at=now))
+        data = {"metrics": {"error": 0.1}}
+        db.add(StageOutputRow(
+            id="probe", run_id="run_probe", node="EXPERIMENTING", version=1,
+            schema_id="experimenting.outputs.v1", content_hash=output_hash(data),
+            content=data, created_at=now, status="current",
+        ))
+    with database.session_factory.begin() as db:
+        command = annotation_command("批注 实验 v1 /metrics/error：复查单位")
+        for _ in range(2):
+            reply = annotation_reply(db, "owner", "run_probe", command)
+            check("已保存" in reply, "annotation save")
+    with database.session_factory() as db:
+        items = list_annotations(db, "owner").items
+        check(len(items) == 1 and items[0].path == "/metrics/error", "annotation retry")
+        check(not list_annotations(db, "other").items, "annotation isolation")
+    database.dispose()
+
+
+def check_templates() -> int:
+    """Exercise shipped method cards, file exchange and a full-table check offline."""
+    from omm_api.db import Database
+    from omm_api.method_templates import (
+        BUILTINS,
+        export_template,
+        get_template,
+        import_template,
+        list_templates,
+        remove_template,
+        save_template,
+    )
+    from omm_api.models import User
+    from omm_api.template_rules import TableBinding, inspect_input
+
+    database = Database("sqlite://")
+    database.create_all()
+    try:
+        with database.session_factory.begin() as db:
+            owner = "probe"
+            db.add(User(id=owner, email="probe@example.invalid", name=owner, password_hash="!"))
+            db.flush()
+            page = list_templates(db, owner, offset=0, limit=100)
+            check({item.id for item in page.items} == set(BUILTINS), "missing built-in templates")
+            for item in page.items:
+                template = get_template(db, owner, item.id)
+                check(template.guide is not None, "missing method guide")
+                restored = import_template(db, owner, export_template(template))
+                check(restored == template, "method template round trip")
+            rule = BUILTINS["linear-regression"].model_copy(update={"name": "离线模板核对"})
+            personal = save_template(db, owner, rule)
+            data = export_template(personal)
+            remove_template(db, owner, personal.id)
+            restored = import_template(db, owner, data)
+            check(restored == personal, "personal template restore")
+            binding = TableBinding(artifact_id="a", columns={"x": "x", "y": "y"})
+            source = b"x,y\n1,2\n2,4\n3,6\n"
+            result = inspect_input(restored.definition, binding, source, "sample.csv")
+            check(result.status == "matched" and result.rows == 3, "template input")
+            result = inspect_input(restored.definition, binding, source + b"4,?\n", "sample.csv")
+            check(result.status == "mismatch" and result.columns[1].invalid == 1, "last record")
+            return page.total
+    finally:
+        database.dispose()
+
+
 def check_panel() -> str:
     from omm_agent_core.graph import GraphScheduler, modeling_v2
     from omm_agent_core.review_patch import PIN, approval, pin_inputs
@@ -248,6 +331,32 @@ def omm_finalize(params):
         return study["evaluations"]
 
 
+def check_desktop_research() -> None:
+    # Use the sidecar's startup order and isolated settings, without contacting a provider.
+    probe = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from omm_api.desktop_host import _environment
+_environment()
+from omm_api.desktop_workspace import workspace_settings
+from omm_agent_tools.web_research import PublicWeb, research_request
+with TemporaryDirectory() as tmp:
+    settings = workspace_settings(Path(tmp), bytes(32))
+    assert settings.web_research_enabled and PublicWeb.from_environment().enabled
+    web = PublicWeb(settings.web_research_enabled)
+    with patch("omm_agent_tools.web_research._search", return_value=[]) as search:
+        for choice in (False, None):
+            assert research_request("https://example.org/", choice) is None
+            assert web.research("https://example.org/", selected=choice) is None
+        assert web.research("do not browse", selected=True) is None
+        search.assert_not_called()
+        web.research("math modeling competition", selected=True)
+        search.assert_called_once()
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", probe], check=True, timeout=60)
+
+
 def main() -> None:
     target = Path(sys.argv[1]).resolve()
     check(sys.flags.isolated and sys.flags.no_user_site, "Python isolation is disabled")
@@ -281,7 +390,9 @@ def main() -> None:
     prompts = load_default_registry().ids()
     check(bool(prompts), "prompt registry")
     knowledge = check_knowledge(code)
+    check_desktop_research()
     check_stage_versions()
+    check_annotations()
     check(PYTHON_SPEC.executables == (sys.executable,), "sandbox interpreter")
     child = """
 import io
@@ -308,6 +419,7 @@ if not buf.getvalue().startswith(b'\\x89PNG'):
                 "python": platform.python_version(),
                 "prompts": len(prompts),
                 "knowledge": knowledge,
+                "method_templates": check_templates(),
                 "review_proposal_sha256": check_panel(),
                 "study_evaluations": check_study(),
                 "science": "csv,regression,png",

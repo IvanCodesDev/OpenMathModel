@@ -52,6 +52,8 @@ GitHub 论文按指定提交读取，必要时尝试 jsDelivr 镜像。泰迪杯
 
 0.1.9 可在任务对话中输入「查看方案版本历史」「对比实验最近两版」或「对比论文 v1 和 v2」。只读取本任务已保存的阶段输出，支持指定子问题和分页。[查看对比规则和范围](../../docs/development/stage-comparison.md)。
 
+0.1.10 可在任务对话输入「批注 论文 v2：核对摘要中的样本数」，再输入「查看论文 v2 批注」。个人批注保存在工作区内，随任务清理，不随桌面文件同步上传。[个人批注用法](../../docs/development/stage-annotations.md)。
+
 ## 开始使用
 
 Windows 版直接打开建模页面。按 F10 或右键单击左上角的水母标志，可打开「工作区」和「帮助」菜单。拖动右上角三个窗口按钮左侧的空白处可移动窗口，双击可在最大化和还原之间切换。侧栏和正文外沿使用轻微的半透明浅灰底，正文保持白底。实际透光效果取决于 Windows 的透明效果设置。
@@ -100,7 +102,7 @@ uv run --no-project --managed-python --python 3.12.13 python -I apps/desktop/scr
 - 同步提升 `package.json` 与 Cargo 版本并刷新锁文件。收集各平台生成的更新包及同名 `.sig`。为两个 Mac 架构使用不同文件名。按实际发布平台传入参数，校验文件、签名及绑定版本后生成静态清单。
 
 ```sh
-node apps/desktop/scripts/update-manifest.mjs https://example.org/downloads/ windows-x86_64=OpenMathModel_0.1.9_x64-setup.exe darwin-aarch64=OpenMathModel-arm64.app.tar.gz darwin-x86_64=OpenMathModel-x64.app.tar.gz > latest.json
+node apps/desktop/scripts/update-manifest.mjs https://example.org/downloads/ windows-x86_64=OpenMathModel_0.1.10_x64-setup.exe darwin-aarch64=OpenMathModel-arm64.app.tar.gz darwin-x86_64=OpenMathModel-x64.app.tar.gz > latest.json
 ```
 
 发布时先上传包，最后更新清单。安装前需要用户确认。校验失败时保留当前应用。
