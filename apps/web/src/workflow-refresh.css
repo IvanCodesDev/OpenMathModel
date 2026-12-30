@@ -6599,8 +6599,8 @@ html[data-reduce-motion="on"] .editor-page .editor-stream-caret {
   .new-screen[data-home-chat="on"] .home-chat-thread { padding-top: 72px; }
 }
 
-/* Only an empty composer waiting for the current reply uses the single row. */
-.composer[data-awaiting-reply]:not(:has(.composer-attachments:not([hidden]), .composer-context-chips:not([hidden]))) {
+/* The native desktop keeps the full composer throughout generation. */
+:where(html:not([data-omm-desktop])) .composer[data-awaiting-reply]:not(:has(.composer-attachments:not([hidden]), .composer-context-chips:not([hidden]))) {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas: "tools field model send";

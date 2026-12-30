@@ -138,6 +138,24 @@ html:root :is(.nav-item:hover, .new-task-button:hover, .recent-link:hover, .rece
   color: var(--ink);
 }
 
+/* Let the desktop backdrop tint the selection. The fine edge keeps it
+   visible even when the window behind the sidebar is white. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (not (prefers-reduced-transparency: reduce)) {
+  html[data-omm-desktop]:not([data-contrast="high"]) .sidebar :is(.new-task-button, .nav-item, .recent-link):hover {
+    background: rgb(255 255 255 / 32%);
+    box-shadow: inset 0 0 0 1px rgb(16 23 32 / 4%);
+  }
+
+  html[data-omm-desktop]:not([data-contrast="high"]) .sidebar :is(.new-task-button, .nav-item).active {
+    background: rgb(255 255 255 / 58%);
+    box-shadow: inset 0 0 0 1px rgb(16 23 32 / 8%);
+  }
+
+  html[data-omm-desktop]:not([data-contrast="high"]) .sidebar :is(.new-task-button, .nav-item).active:hover {
+    background: rgb(255 255 255 / 76%);
+  }
+}
+
 html:root :is(.recent, .profile-row) { border-color: var(--line); }
 html:root .process-nav .nav-item:not(.active) i { background: var(--soft); }
 
