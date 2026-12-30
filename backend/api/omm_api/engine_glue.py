@@ -1145,36 +1145,42 @@ def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional
 
     只有**没交稿**的那趟才算检查点：节点发布草稿时会发 paper_published，
     之后人在 G4 / 修订门要求「从论文撰写重做」，输入指纹多半原样不变（用户的
-    修改要求走运行中备注注入提示词，不进指纹）——若仍把已交稿那趟的章节当
+    未追加新的写作要求）——若仍把已交稿那趟的章节当
     断点续写，重做就成了原样重发。崩溃 / 失败重试没有发布标记，照旧续写。
     """
 
     def read() -> Optional[dict]:
-        rows = session.execute(
+        # Skip model deltas and tool receipts. Stop at the latest outline or
+        # publication in one read, including when the outline is malformed.
+        query = (
             select(AgentEventRow.payload)
             .where(
                 AgentEventRow.run_id == run_id,
                 AgentEventRow.type == AgentEventType.run_log.value,
+                AgentEventRow.payload["kind"].as_string().in_(
+                    ("paper_outline", "paper_section", "paper_published")
+                ),
             )
-            .order_by(AgentEventRow.sequence.asc())
-        ).scalars()
+            .order_by(AgentEventRow.sequence.desc())
+            .execution_options(yield_per=16)
+        )
         outline_payload: Optional[dict] = None
-        sections: dict[int, dict] = {}
-        for payload in rows:
-            data = payload or {}
-            kind = data.get("kind")
-            if kind == "paper_outline" and isinstance(data.get("outline"), dict):
-                # 新一轮骨架出现（重试且输入变化时）：旧章节随旧骨架一起作废
-                outline_payload = data
-                sections = {}
-            elif kind == "paper_section" and outline_payload is not None:
+        sections: list[dict] = []
+        with session.execute(query) as rows:
+            for data in rows.scalars():
+                kind = data["kind"]
+                if kind == "paper_published":
+                    return None
+                if kind == "paper_outline":
+                    if isinstance(data.get("outline"), dict):
+                        outline_payload = data
+                    break
+                # A rewritten chapter invalidates later chapters from the
+                # earlier attempt. Reading backwards keeps only its prefix.
                 index = data.get("index")
-                if isinstance(index, int):
-                    sections[index] = data
-            elif kind == "paper_published":
-                # 这趟已经交稿：检查点消费完毕，下一趟从零起
-                outline_payload = None
-                sections = {}
+                if (type(index) is int and index > 0
+                        and (not sections or index < sections[-1]["index"])):
+                    sections.append(data)
         if outline_payload is None:
             return None
         return {
@@ -1184,7 +1190,7 @@ def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional
             # 不同，不进输入指纹）
             "figures_rendered": outline_payload.get("figures_rendered") or [],
             "figure_review_state": outline_payload.get("figure_review_state"),
-            "sections": [sections[index] for index in sorted(sections)],
+            "sections": list(reversed(sections)),
         }
 
     return read
@@ -1357,6 +1363,9 @@ def _llm_wiring_impl(
         lock=control_lock,
         task_kind_for_prompt=_PROMPT_TASK_KINDS,
     )
+    writer = PaperWritingNode(
+        registry, require_confirmation=False, available_packages=_sandbox_packages()
+    )
     overrides = {
         state: _BudgetGuardedNode(node)
         for state, node in {
@@ -1384,9 +1393,7 @@ def _llm_wiring_impl(
                 registry, available_packages=_sandbox_packages(), automatic_resolution=_graph_mode() == "modeling-v2",
             ),
             # 论文阶段补图（figure_render 第二步）与实验脚本共用同一沙箱解释器：包白名单同源
-            TaskState.PAPER_WRITING: PaperWritingNode(
-                registry, require_confirmation=False, available_packages=_sandbox_packages()
-            ),
+            TaskState.PAPER_WRITING: writer,
         }.items()
     }
     web = PublicWeb(runtime_settings().web_research_enabled,
@@ -1424,6 +1431,8 @@ def _llm_wiring_impl(
         # 正在跑的脚本连同子进程被杀掉（open_engine → _build_tool_invoker）
         "run_cancelled": _RunCancelProbe(session.get_bind().engine, run.id),
     }
+    if {"device_first_run", "device_replay"}.isdisjoint(run.params or {}):
+        extras["paper_source_preflight"] = writer.inspect_sources
     return port, overrides, extras
 
 

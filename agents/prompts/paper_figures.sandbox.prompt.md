@@ -2,7 +2,7 @@
 id: paper_figures.sandbox
 stage: PAPER_WRITING
 variant: sandbox
-version: 8
+version: 9
 input_schema: {"type": "object", "required": ["title", "figures_wanted", "data_files", "metrics", "frozen_numbers"], "properties": {"title": {"type": "string"}, "figures_wanted": {"type": "string"}, "data_files": {"type": "string"}, "metrics": {"type": "string"}, "frozen_numbers": {"type": "string"}, "available_packages": {"type": "string"}}}
 output_schema: {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "figure_notes": {"type": "string"}}}
 ---
@@ -49,7 +49,8 @@ output_schema: {"type": "object", "required": ["summary"], "properties": {"summa
 - 刻度文字与图例在最终文件中应清晰可读。按沙箱报告的图名和文字调整子图间距、刻度换行或旋转、图例位置。连续数轴可减少刻度密度，分类刻度保留类别信息，共享图例保留全部系列。重绘时保留面板标题和轴名。
 - 每张图按规划的「图题」只证明一件事，图型按规划的「画法」，不为凑数加装饰面板。
 - 统一样式：`import matplotlib` 后先 `matplotlib.use("Agg")`（无头后端），再 `import matplotlib.pyplot as plt` 并立即
-  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+  `plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "SimHei", "WenQuanYi Micro Hei", "Arial", "DejaVu Sans"], "axes.unicode_minus": False, "font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.8, "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})`；
+- 先确认中文字体可用，缺少字体时用含义一致的英文标签。保存前创建目标目录。
   `figsize=(6.5, 4)`（单栏 `(3.5, 2.6)`），最终尺寸下文字不小于 7 pt；只 `savefig`，不 `plt.show()`，不换交互式后端；画完 `plt.close(fig)`。
   多子图建议在建图时使用 `plt.subplots(..., layout="constrained")`。同时保留总标题和子图标题时给两层文字留足空间，长标题可换行或加宽画布。若导出反馈列出标题相交，以原脚本调整布局并重存对应图件，保留轴标签、样本、指标和区间定义。
 - 配色：与实验 / 检验图同一套——同一方法同一颜色，基线用灰，最多一套强调色；禁止 jet / rainbow / hsv，连续量用 viridis / cividis；不要只靠红绿区分。

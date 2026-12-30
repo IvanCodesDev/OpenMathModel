@@ -2,7 +2,7 @@
 id: paper_semantics.default
 stage: PAPER_WRITING
 variant: semantics
-version: 20
+version: 28
 input_schema: {"type":"object","required":["paper","sources","corrections","table_lookup"],"properties":{"paper":{"type":"string"},"sources":{"type":"string"},"corrections":{"type":"string"},"table_lookup":{"type":"string"}}}
 output_schema: {"type":"object","properties":{"reviewed_scopes":{"type":"array","items":{"type":"string"}},"findings":{"type":"array","items":{"type":"object","required":["scope_id","claim_quote","source_id","source_quote","explanation","suggestion"],"properties":{"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"source_id":{"type":"string"},"source_quote":{"type":"string"},"explanation":{"type":"string"},"suggestion":{"type":"string"},"replacement":{"type":"string"}},"additionalProperties":false}},"correction_checks":{"type":"array","items":{"type":"object","required":["id","status","scope_id","claim_quote"],"properties":{"id":{"type":"string"},"status":{"type":"string","enum":["consistent","recurs","absent","original_supported"]},"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"evidence_id":{"type":"string"},"evidence_quote":{"type":"string"},"reason":{"type":"string"},"addressed_source_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}},"table_queries":{"type":"array","items":{"type":"object","required":["scope_id","claim_quote","artifact_id"],"properties":{"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"artifact_id":{"type":"string"},"filters":{"type":"object","additionalProperties":{"type":"string"}},"columns":{"type":"array","items":{"type":"string"}},"start_row":{"type":"integer"},"limit":{"type":"integer"},"record":{"type":"integer"},"quote":{"type":"string"}},"additionalProperties":false}},"table_checks":{"type":"array","items":{"type":"object","required":["status","reason"],"properties":{"artifact_id":{"type":"string"},"scope_id":{"type":"string"},"claim_quote":{"type":"string"},"status":{"type":"string","enum":["checked","not_used","unresolved"]},"source_ids":{"type":"array","items":{"type":"string"}},"reason":{"type":"string"},"query_id":{"type":"string"}},"additionalProperties":false}}},"additionalProperties":false}
 ---
@@ -10,17 +10,19 @@ output_schema: {"type":"object","properties":{"reviewed_scopes":{"type":"array",
 
 原句如果限定了具体模型、变体或扰动范围，应分别核对实验汇总和检验记录中的对应条件。优先查看各检验项的 /value 及同项 /detail，实际查回记录后方可引用。同名统计量在不同模型或条件下可以取不同值；仅找到另一模型的数值时继续查证。
 
-需要核对某个计数列的合计时，查询只投影这一列并设置所需筛选。若每条匹配记录该列都是整数，回执会给出全范围的 integer_sum。它按数据记录加总，须核对列定义、单位与筛选范围。引用回执 sum_source_id 和其中的整数字段。
+核对列合计时，只查这一列并设置筛选。回执的 integer_sum 或 decimal_sum 是全部匹配记录的合计，引用其中的 sum_source_id 与实际合计字段。若要验证逐行等权均值，再核对相同范围的 matched 和分母定义。合计只反映保存的列值，须考虑明细舍入、计量单位和筛选范围，不能据此推断不同口径的指标。
 
 查询回执中的selector_hints仅列当前已核验JSON文件中名称相近的真实指针，不证明指标等价，不是数值证据。核对口径后用精确指针发起新查询；不得把提示当作查到的记录，也不得据一次空匹配断言实验未执行。
-
-## 本轮来源（id 可用于追溯）
-{{sources}}
 
 查表批次若混有已展示的相同窗口和新请求，系统复用已有窗口，只执行新请求；同批重复的新请求只执行一次。引用编号以实际返回的query_id为准，不能按提交位置推算。整批均重复时，请使用反馈中的已有编号继续判断，或调整筛选和分页范围。
 
 ## 待核对论文（id 标识章节，abstract 是摘要）
 {{paper}}
+
+## 本轮来源（id 可用于追溯）
+{{sources}}
+
+行记录按 artifact_id 对照目录中的文件版本、阶段和执行状态。statistics_query_id 指向同一句中列出相同 count_source_id、sum_source_id 的回执，仅用于查找统计出处。行引用仍用本页记录。
 
 ## 可回查的原始结果表与已查询窗口
 {{table_lookup}}
@@ -71,7 +73,15 @@ checked 表示已经核对该句，发现冲突仍须写入 findings。未发起
 若来源含 reference: 开头的 id，按 citation_number 或引用 key 逐句对照文献节选。先找出原句和节选讨论的同一对象，再逐一比对适用条件、肯定与否定、研究范围和结论方向。若一方说可以、另一方明确说不可以，必须在 findings 登记冲突。claim_quote 须保留原句的引用标记，source_id 用对应的 reference: 完整 id，source_quote 逐字摘录对应节选。仅缺少信息不能断言原文相反。文献 id 不能填入 correction_checks 的 id。
 
 终答中的 findings 只列能逐字举证的实质冲突，不是逐句核对日志。核对一致、数值相等且仅尾零不同的项目不可写入。比较时注意原始记录与论文的精度、单位和分母。对照表中每个章节的覆盖情况由 reviewed_scopes 表示。终答前复核每项冲突的原句、出处和非空修改建议，不能把支持原文的记录写成矛盾。若仍需定位证据，先只返回 table_queries。
-若查表上下文含 validation_claims，须逐句对照 VALIDATING.robustness.checks 的实测明细和 current_totals，核查是否有失败、未覆盖或不一致。不能只看实验表。存在矛盾时在 findings 指出原句并引用对应的检验记录。此类原句不提供修改编号。
+清洗前后行数和净删行比例请对照 DATA_PREPARATION.cleaning.row_counts 的实测记录，比例分母是清洗前行数。同一句中的分组数值仍须查结果表，检验结论仍须查检验明细。缺少相应依据时保留未核实项。去重、行数与复核一致均不能证明输入字段完整。
+
+若查表上下文含 validation_claims，须逐句对照 VALIDATING.robustness.checks 的实测明细和 current_totals，核查是否有失败、未覆盖或不一致。不能只看实验表。存在矛盾时在 findings 指出原句并引用对应的检验记录。若原句引用假设编号、方案和执行步骤，另须对照已采纳的方案与实际脚本；检验通过本身不能证明执行了对应步骤。此类原句不提供修改编号。
+
+逐句核查 method_claims。source 只指定材料。按 EXPERIMENTING.calculation_rule 的 script_source 查实际代码，区分已实施的实验、局限与建议。原表区间须逐列对照 DATA_PREPARATION.calculation_input 中 raw_extrema 的上下限和记录号，另查 VALIDATING.robustness.checks 的 detail 核对极差。区分处理前后，不能仅凭极差猜测端点或从输出表倒推算法。冲突时引用相应材料中的逐字依据。
+
+对 metric_claims 的每个原句，用 EXPERIMENTING.calculation_rule 核对分组、定义与单位，再逐个比较 EXPERIMENTING.metrics 的实测值与相应复算明细。即使两项数值均在材料中，也须排除错配、误读或单位混淆。逐条明细可能没有汇总列，不能以单行代替总体。发现矛盾照常报告。
+
+排队模拟中，核对均值的分母要看实际脚本的求和与计数范围。如果有 waiting_population，denominator 是各配置计入的记录数，exact_zero_waits 是按原始时间逐项复算并与交付表核对后得到的零等待数。区分“均值计入零等待者”和“所有人等待时间均为零”。单个正等待值不能否定前者。如果声称某个旅客无需等待，应查该旅客和相应配置。
 
 只返回单个 JSON 对象，不要代码围栏或解释。章节编号仅用于 reviewed_scopes 和 scope_id。下列是本轮唯一的修改复核清单，清单为空时必须返回 "correction_checks": []。
 
