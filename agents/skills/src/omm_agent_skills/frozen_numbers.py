@@ -25,6 +25,7 @@ from typing import Any
 from omm_agent_core import TaskState
 
 from .paper_protocol_numbers import protocol_numbers
+from .stage_inputs import cleaning_adopted, selected_plan
 
 #: 正文 / 材料里的数值 token（无符号；负号与百分号不参与对账）。
 NUMBER_PATTERN = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+−]?\d+)?")
@@ -117,6 +118,7 @@ def _robustness_entries(validation: Mapping[str, Any]) -> list[dict[str, Any]]:
     robustness = validation.get("robustness")
     if not isinstance(robustness, Mapping) or not robustness.get("executed"):
         return []
+    kind = "一致性检查" if raw_recalculation(validation) else "稳健性检查"
     entries = []
     for index, check in enumerate(robustness.get("checks") or []):
         if not isinstance(check, Mapping):
@@ -128,7 +130,7 @@ def _robustness_entries(validation: Mapping[str, Any]) -> list[dict[str, Any]]:
             entries.append(
                 _entry(
                     f"robustness.{check_id}.value",
-                    f"稳健性检查「{name}」实测值",
+                    f"{kind}「{name}」实测值",
                     check["value"],
                     TaskState.VALIDATING,
                     f"{path}.value",
@@ -139,7 +141,7 @@ def _robustness_entries(validation: Mapping[str, Any]) -> list[dict[str, Any]]:
             entries.append(
                 _entry(
                     f"robustness.{check_id}.threshold",
-                    f"稳健性检查「{name}」阈值",
+                    f"{kind}「{name}」阈值",
                     threshold,
                     TaskState.VALIDATING,
                     f"{path}.threshold",
@@ -151,7 +153,7 @@ def _robustness_entries(validation: Mapping[str, Any]) -> list[dict[str, Any]]:
                 entries.append(
                     _entry(
                         f"robustness.{check_id}.threshold.{order}",
-                        f"稳健性检查「{name}」阈值（{threshold.strip()}）",
+                        f"{kind}「{name}」阈值（{threshold.strip()}）",
                         _token_value(token),
                         TaskState.VALIDATING,
                         f"{path}.threshold",
@@ -192,13 +194,10 @@ def _token_value(token: str) -> int | float:
     return float(token) if any(marker in token for marker in (".", "e", "E")) else int(token)
 
 
-def _plan_entries(planning: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _plan_entries(plan: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     """选中方案文本里的数值（步骤序号这类一位数不计，与审计口径一致）。"""
-    plans = [plan for plan in planning.get("plans") or [] if isinstance(plan, Mapping)]
-    if not plans:
+    if plan is None:
         return []
-    recommended = planning.get("recommended_plan_id")
-    plan = next((p for p in plans if p.get("id") == recommended), plans[0])
     plan_id = str(plan.get("id") or "").strip() or "0"
     name = str(plan.get("name") or plan_id)
     fragments: list[tuple[str, str]] = [("approach", str(plan.get("approach") or ""))]
@@ -228,7 +227,10 @@ def _plan_entries(planning: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def build_frozen_numbers(
-    prior_outputs: Mapping[str, Mapping[str, Any]], *, evidence: Mapping[str, Any] | None = None
+    prior_outputs: Mapping[str, Mapping[str, Any]],
+    *,
+    evidence: Mapping[str, Any] | None = None,
+    review_decisions: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """四类来源 → 冻结清单（顺序固定：指标、稳健性、清洗统计、方案参数）。"""
     entries: list[dict[str, Any]] = []
@@ -237,9 +239,19 @@ def build_frozen_numbers(
     entries += [_entry(key, label, value, TaskState.EXPERIMENTING, path)
                 for key, label, value, path in protocol_numbers(experiment, evidence)]
     entries += _robustness_entries(prior_outputs.get(TaskState.VALIDATING.value) or {})
-    entries += _cleaning_entries(prior_outputs.get(TaskState.DATA_PREPARATION.value) or {})
-    entries += _plan_entries(prior_outputs.get(TaskState.MODEL_PLANNING.value) or {})
+    preparation = prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
+    if cleaning_adopted(preparation, review_decisions, experiment):
+        entries += _cleaning_entries(preparation)
+    planning = prior_outputs.get(TaskState.MODEL_PLANNING.value) or {}
+    entries += _plan_entries(selected_plan(planning, review_decisions))
     return entries
+
+
+def raw_recalculation(validation: Mapping[str, Any] | None) -> bool:
+    """Identify what the script checked. This makes no claim that it passed."""
+    report = (validation or {}).get("robustness")
+    return (isinstance(report, Mapping) and report.get("executed") is True
+            and report.get("verification_method") == "raw_table_recalculation")
 
 
 def current_check_rows(validation: Mapping[str, Any] | None) -> list[tuple[int, Mapping[str, Any]]]:
@@ -265,10 +277,9 @@ def current_check_rows(validation: Mapping[str, Any] | None) -> list[tuple[int, 
 
 def current_check_totals(rows: Sequence[tuple[int, Mapping[str, Any]]]) -> str:
     failed = [str(check["name"]) for _, check in rows if not check["passed"]]
-    return (
-        f"本轮检验共 {len(rows)} 项，通过 {len(rows) - len(failed)} 项，未通过 {len(failed)} 项。"
-        f"未通过项：{'；'.join(failed) or '无'}。本轮汇总优先于实验阶段旧检查数量。"
-    )
+    passed = len(rows) - len(failed)
+    total = f"本轮检验共 {len(rows)} 项，通过 {passed} 项，未通过 {len(failed)} 项。"
+    return total + ("未通过项：" + "；".join(failed) + "。" if failed else "")
 
 
 def render_frozen_numbers(
@@ -277,6 +288,7 @@ def render_frozen_numbers(
 ) -> str:
     """清单 → 提示词材料。若提供同轮检验产出，把检验值与其口径、结论绑定。"""
     rows = current_check_rows(validation)
+    independent_recount = independent_recount or raw_recalculation(validation)
     if not entries:
         no_values = "（无：上游阶段没有产出可冻结的数字，正文只能引用材料中已有的数值）"
         return f"{no_values}\n{current_check_totals(rows)}" if rows else no_values
@@ -289,6 +301,7 @@ def render_frozen_numbers(
     if rows:
         lines.append(current_check_totals(rows))
         lines.append(
+            "统计检验项数仅采用本次检验明细。"
             "复述检验值时保留同行明细中的统计口径，包括聚合顺序、是否取绝对值和分项的正负号。"
             "若判据取各项均值的最大绝对值，写明这是变化幅度，不据此宣称正向提升。"
             "只在明细给出方向时报告方向。"
@@ -313,6 +326,23 @@ def render_frozen_numbers(
             f"| {entry['source_stage']}.{entry['source_path']} |"
         )
     return "\n".join(lines)
+
+
+def render_plan_references(text: str, frozen: Sequence[Mapping[str, Any]]) -> str:
+    """Translate generated plan locators, leaving real citations and unknown IDs intact."""
+    if "plan." not in text:
+        return text
+    ids = {entry.get("id") for entry in frozen
+           if entry.get("source_stage") == TaskState.MODEL_PLANNING.value}
+    locator = r"plan\.[A-Za-z0-9_-]+\.steps\[\d+\]\.\d+"
+    note = re.compile(r"（\s*(?:见\s*)?(" + locator + r"(?:\s*[与、和]\s*" + locator + r")*)\s*）")
+
+    def replace(match: re.Match[str]) -> str:
+        if all(ref in ids for ref in re.findall(locator, match[1])):
+            return "（见建模方案）"
+        return match[0]
+
+    return note.sub(replace, text)
 
 
 def _format_value(value: Any) -> str:
@@ -386,6 +416,21 @@ def number_tokens(*texts: str) -> set[str]:
     return tokens
 
 
+# "全表 30 个对象" and "三表 58/69/8 行" give sizes, not label numbers.
+# Mask only 表 in this view. Keep the measured counts and any subsequent
+# reference intact, and never infer a size from an unqualified "表 30".
+_TABLE_SIZE = re.compile(
+    r"(?<=[全原整该本])表(?=[ \t]*\d+[ \t]*(?:行(?!列式)|列(?!出|举)|条(?:记录|数据|样本)"
+    r"|个(?:对象|样本|观测|字段|记录)|名(?:成员|球员|选手|对象)))"
+    r"|(?<=[二三四五六七八九十两])表(?=[ \t]*\d+(?:[ \t]*[/／、][ \t]*\d+)+[ \t]*行)"
+)
+
+
+def table_label_text(text: str) -> str:
+    """Return a length-preserving view for label matching, never for publication."""
+    return _TABLE_SIZE.sub(" ", text)
+
+
 # 章摘要的证据锚点须能区分正负、比例/百分数和明确写在数值后的量纲。
 # 章节、图表、参数下标与文献编号属于结构标识，不是实测计数。
 _STRUCTURAL_LABEL = re.compile(
@@ -421,7 +466,7 @@ def is_data_cell(cell: str) -> bool:
 
 
 def section_measurements(text: str) -> set[str]:
-    text = _STRUCTURAL_LABEL.sub(" ", _numeric_content(text))
+    text = _STRUCTURAL_LABEL.sub(" ", table_label_text(_numeric_content(text)))
     values = set()
     for match in NUMBER_PATTERN.finditer(text):
         number = normalize_number_token(match[0])
