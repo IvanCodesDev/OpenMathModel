@@ -1,5 +1,6 @@
 // @ts-nocheck
 import type { ScreenId } from "../types/screens";
+import { mountShellNavigation, revealPanel } from "../integration/page-navigation";
 import { openAttachmentMenu } from "../device-tools/composer";
 import { snapshotTools } from "../device-tools/runtime";
 import { bindPaperFilterWheels } from "../integration/paper-filter-wheels";
@@ -1647,7 +1648,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     });
   }
 
-  function showMethodById(id, { notify = true } = {}) {
+  function showMethodById(id, { notify = true, updateUrl = true } = {}) {
     const entry = methodLibrary.find(candidate => candidate.id === id);
     const detail = $("[data-method-detail]");
     if (!entry || !detail) return null;
@@ -1667,7 +1668,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     detail.scrollTop = 0;
     renderFormulas(detail);
     item?.scrollIntoView({ block: "nearest" });
-    window.history.replaceState({}, "", `${routes.methods}?method=${encodeURIComponent(entry.id)}`);
+    if (updateUrl) window.history.replaceState({}, "", `${routes.methods}?method=${encodeURIComponent(entry.id)}`);
     if (notify) toast(`已切换到 ${entry.name}`);
     return entry;
   }
@@ -1900,6 +1901,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   function showWorkspaceStage(stageKey, options = {}) {
     const host = $("[data-workspace-stage-host]");
     if (!host || !workspaceStageContent[stageKey]) return false;
+    const changed = document.body.dataset.screen !== stageKey;
     $$(".workspace-stage", host).forEach(pane => { pane.hidden = pane.dataset.stagePane !== stageKey; });
     const shell = host.closest("[data-modeling-shell]");
     if (shell) {
@@ -1926,6 +1928,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     // 隐藏面板里的 Chart.js 画布尺寸为 0，切换可见后靠 resize 事件自适应恢复。
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     document.dispatchEvent(new CustomEvent("omm:stage-shown", { detail: { stage: stageKey } }));
+    if (changed) revealPanel(host);
     return true;
   }
 
@@ -4483,7 +4486,7 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       const action = event.target.closest("[data-action]")?.dataset.action;
       if (!action) return;
       const target = event.target.closest("[data-action]");
-      if (action === "new-task") go("new");
+      if (action === "new-task" && !event.defaultPrevented) go("new");
       if (action === "toggle-sidebar-drawer" || action === "close-sidebar-drawer") {
         const sidebarShell = target.closest("[data-sidebar-shell]");
         if (!sidebarShell) return;
@@ -4796,11 +4799,13 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       const workspace = button.closest(".focused-workspace") || $(".focused-workspace", modelingShell);
       const tab = button.dataset.workspaceTab;
       if (!workspace || !tab) return;
+      const changed = !button.classList.contains("active");
       $$('[data-workspace-tab]', modelingShell || workspace).forEach(item => {
         item.classList.toggle("active", item === button);
         item.setAttribute("aria-selected", String(item === button));
       });
       $$('[data-workspace-panel]', workspace).forEach(panel => panel.classList.toggle("active", panel.dataset.workspacePanel === tab));
+      if (changed) revealPanel($("[data-workspace-panel].active", workspace));
       requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     }));
 
@@ -5500,5 +5505,21 @@ export function activateScreen(screen: ScreenId): void {
   mountWorkflowEmptyStates();
   // 模型选择器换成真实接口池（Auto + 已保存接口），未配置时保持演示选项。
   void hydrateModelPickers();
+  mountShellNavigation(screen, {
+    routes,
+    prepare: prepareCatalog,
+    markup: getScreenMarkup,
+    activate(page, firstVisit) {
+      closeSidebarDrawer();
+      if (firstVisit) bindScreen(page);
+      if (page === "projects") void hydrateProjectsPage();
+      if (page === "methods" && !firstVisit) {
+        const requested = new URLSearchParams(location.search).get("method") || methodLibrary[0].id;
+        if ($("[data-method-detail]")?.dataset.selectedMethod !== requested) {
+          showMethodById(requested, { notify: false, updateUrl: false });
+        }
+      }
+    },
+  });
 }
 

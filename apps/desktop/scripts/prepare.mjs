@@ -17,13 +17,9 @@ if (!process.argv.includes("--web-only")) {
   run(process.execPath, [process.env.npm_execpath, "run", "build", "--workspace", "@openmathmodel/web"]);
 }
 const dist = resolve(root, "apps/web/dist");
-// Ship the exact production app. Both icon fonts and Chart.js are already
-// imported by main.tsx and openmathmodel-ui.ts, so omit redundant CDN requests.
+// Navigation styles ship with the web app. Mark native platforms before first paint.
 const html = readFileSync(resolve(dist, "index.html"), "utf8")
-  // Mark both native platforms before first paint. The browser build stays unchanged.
-  .replace(/<html\b/, "<html data-omm-desktop")
-  .replace(/<link rel="stylesheet" href="https:\/\/unpkg\.com\/@phosphor-icons\/[^"]+" \/>/, "")
-  .replace(/<script defer src="https:\/\/cdn\.jsdelivr\.net\/npm\/chart\.js[^"]+"><\/script>/, "");
+  .replace(/<html\b/, "<html data-omm-desktop");
 if (/(?:src|href)="https?:/i.test(html)) throw new Error("Unexpected external asset in desktop HTML");
 // Vite hashes asset names. Never carry files from a previous build into an installer.
 const expected = resolve(realpathSync(desktop), "resources/web");

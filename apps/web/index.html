@@ -6,8 +6,13 @@
     <meta name="theme-color" content="#ffffff" />
     <title>OpenMathModel</title>
     <link rel="icon" href="/assets/OpenMathModel_IP_Face.png" />
-    <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" />
-    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <!-- Opt in before pagereveal, including when the Vite stylesheet is still loading. -->
+    <style>
+      @media (prefers-reduced-motion: no-preference) {
+        @view-transition { navigation: auto; }
+      }
+    </style>
+    <link rel="stylesheet" href="/src/navigation.css" />
   </head>
   <body>
     <div id="root"></div>

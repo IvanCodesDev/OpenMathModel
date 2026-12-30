@@ -1,0 +1,47 @@
+/* Keep the divider fixed when crossing routes with page-specific Web widths.
+   Inherit the responsive shell width, including at narrow window sizes. */
+html body[data-screen="projects"],
+html body[data-screen="papers"] .app-shell {
+  --sidebar: inherit;
+}
+
+:root { --page-fade: 150ms; }
+:root[data-reduce-motion="on"] { --page-fade: 0s; }
+@media (prefers-reduced-motion: reduce) {
+  :root { --page-fade: 0s; }
+}
+
+/* Complementary opacity keeps the shared sidebar and window tint steady. */
+::view-transition-group(root) { animation: none; }
+::view-transition-old(root),
+::view-transition-new(root) {
+  mix-blend-mode: plus-lighter;
+  animation: page-in var(--page-fade) ease-out both;
+}
+::view-transition-old(root) {
+  animation-name: page-out;
+}
+@keyframes page-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes page-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* The module may still be waiting for data at pagereveal. Keep the old
+   snapshot until React mounts, with a finite fallback if startup fails. */
+:root:not([data-reduce-motion="on"]):is(:not(:has(#root > *)), :has(body[data-auth-gate="checking"]))::view-transition-old(root),
+:root:not([data-reduce-motion="on"]):is(:not(:has(#root > *)), :has(body[data-auth-gate="checking"]))::view-transition-new(root) {
+  animation: page-hold 2s linear;
+}
+:root:is(:not(:has(#root > *)), :has(body[data-auth-gate="checking"]))::view-transition-new(root) {
+  opacity: 0;
+}
+@keyframes page-hold { from, to { transform: none; } }
+
+/* Older engines cannot retain the outgoing document. Keep the incoming
+   content visible throughout and let reduced-motion preferences win. */
+@supports not selector(::view-transition-old(root)) {
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-reduce-motion="on"]) #root:not(:empty) {
+      animation: page-settle var(--page-fade) ease-out;
+    }
+  }
+}
+@keyframes page-settle { from { opacity: .8; } to { opacity: 1; } }
