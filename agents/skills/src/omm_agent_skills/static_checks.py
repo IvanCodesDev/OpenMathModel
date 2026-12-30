@@ -148,6 +148,8 @@ class StaticCheckProfile:
     figure_rules: bool = False
     #: 检查显式固定的训练 / 测试分区是否混入拟合；不替代独立审稿。
     holdout_rules: bool = False
+    #: 仅匹配交付约定中的具体文件，不扩展到同目录的其他表。
+    allowed_write_files: tuple[str, ...] = ()
 
 
 #: 清洗：读任务卡数据文件（data/），写 cleaned/ 与探索性图件 figures/。
@@ -720,7 +722,9 @@ def _path_findings(path: str, lineno: int, profile: StaticCheckProfile, writing:
     if _is_path_violation(path):
         return [_finding("abs_path", lineno, f"{'写' if writing else '读'} {path}")]
     if writing:
-        if profile.allowed_write_prefixes and not _within(path, profile.allowed_write_prefixes):
+        if profile.allowed_write_prefixes and not _within(
+            path, profile.allowed_write_prefixes, profile.allowed_write_files,
+        ):
             return [_finding("write_outside_whitelist", lineno, f"写 {path}（允许前缀：{'、'.join(profile.allowed_write_prefixes)}）")]
         return []
     allowed = tuple(dict.fromkeys(tuple(profile.allowed_read_prefixes) + tuple(profile.allowed_write_prefixes)))

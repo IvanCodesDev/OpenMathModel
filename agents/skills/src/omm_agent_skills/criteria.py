@@ -6,12 +6,14 @@ Structured check thresholds work for every runner language.
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 import json
 import math
 import operator
 import re
+import symtable
+from typing import Any, TypeGuard
 
 
 _METRIC_FIELDS = ("value_metric", "threshold_metric")
@@ -19,8 +21,8 @@ _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
                 ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 
 
-def _finite_number(value) -> bool:
-    return type(value) in (int, float) and (type(value) is int or math.isfinite(value))
+def _finite_number(value: object) -> TypeGuard[int | float]:
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _same(left, right) -> bool:
@@ -55,6 +57,18 @@ def check_criteria(metrics: Mapping) -> dict:
     return result
 
 
+def verdict_mismatch(row: Mapping[str, Any]) -> bool:
+    """Check explicit numeric comparisons without guessing a legacy textual criterion."""
+    op = row.get("operator")
+    compare = _COMPARISONS.get(op.strip()) if isinstance(op, str) else None
+    value, threshold = row.get("value"), row.get("threshold")
+    passed = row.get("passed")
+    return bool(
+        compare and _finite_number(value) and _finite_number(threshold)
+        and type(passed) is bool and passed != compare(value, threshold)
+    )
+
+
 def _metric_binding_problems(metrics: Mapping) -> dict[str, str]:
     """Validate same-run operands and verdict, independently of the generator.
 
@@ -72,6 +86,8 @@ def _metric_binding_problems(metrics: Mapping) -> dict[str, str]:
             problems[key] = f"{key}：检查 id 重复，不能用另一条记录覆盖原结果"
         seen.add(key)
         if not bound:
+            if verdict_mismatch(row):
+                problems[key] = f"{key}：passed 与本次 value operator threshold 的计算结果不一致"
             continue
         names = [row.get(field) for field in _METRIC_FIELDS]
         if (key == "check:" or any(not isinstance(name, str) or not name.strip() for name in names)
@@ -165,18 +181,529 @@ remain the independent reviewer's responsibility.
     return result
 
 
+def _check_fields(node: ast.AST) -> dict[str, ast.expr]:
+    if isinstance(node, ast.Dict):
+        return {key.value: value for key, value in zip(node.keys, node.values, strict=True)
+                if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        return {arg.arg: arg.value for arg in node.keywords if arg.arg}
+    return {}
+
+
+def _required_links(statements: list[ast.stmt]) -> set[str]:
+    """Only count a conditional link if both arms append it."""
+    links: set[str] = set()
+    for stmt in statements:
+        match stmt:
+            case ast.If(body=yes, orelse=no) if no:
+                links.update(_required_links(yes) & _required_links(no))
+            case ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="checks"), attr="append"), args=[record],
+            )):
+                key = _check_fields(record).get("assumption_id")
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    links.add(key.value.strip())
+    return links
+
+
+def literal_check_problem(source: str) -> str:
+    """Reject contradictory declarations in an unmodified final report."""
+    if (len(source) > 128 * 1024 or "unverified_assumptions" not in source
+            or "checks" not in source or "OMM_METRICS_JSON:" not in source):
+        return ""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    names = {"checks", "unverified_assumptions"}
+    lists: dict[str, ast.List] = {}
+    for stmt in tree.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.List() as items):
+                if name in names:
+                    lists[name] = items
+    if lists.keys() != names:
+        return ""
+    match tree.body[-1]:
+        case ast.Expr(value=ast.Call(func=ast.Name(id="print"), args=[
+            ast.Constant(value="OMM_METRICS_JSON:"), ast.Call(args=[payload]),
+        ])):
+            pass
+        case _:
+            return ""
+    if isinstance(payload, ast.Name):
+        report = payload.id
+        if sum(isinstance(n, ast.Name) and n.id == report for n in ast.walk(tree)) != 2:
+            return ""
+        for stmt in tree.body:
+            match stmt:
+                case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict() as obj):
+                    if name == report:
+                        payload = obj
+    fields = _check_fields(payload)
+    if not all(isinstance(fields.get(k), ast.Name) and getattr(fields[k], "id", None) == k
+               for k in names):
+        return ""
+    # An alias, removal or reassignment can invalidate an otherwise guaranteed conflict.
+    appends = {
+        n.func.value for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "append" and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "checks"
+    }
+    for name in names:
+        refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name
+                and n not in appends and n is not fields[name]]
+        if len(refs) != 1 or not isinstance(refs[0].ctx, ast.Store):
+            return ""
+    gaps = {key.value.strip() for item in lists["unverified_assumptions"].elts
+            if isinstance(key := _check_fields(item).get("id"), ast.Constant)
+            and isinstance(key.value, str) and key.value.strip()}
+    for item in lists["checks"].elts:
+        match _check_fields(item):
+            case {"threshold": ast.Constant(value=None), "passed": ast.Constant(value=True)}:
+                return (
+                    f"第 {item.lineno} 行没有比较阈值却直接判定通过。"
+                    "单独报告的目标值放入指标，检查须独立重算并按有依据的标准比较。"
+                    "保留原有检查与失败项，不要为通过而编造阈值。"
+                )
+            case {"assumption_id": ast.Constant(value=str(key_id)),
+                  "value": ast.Constant(), "threshold": ast.Constant(),
+                  "passed": ast.Constant(value=True)} if key_id.strip() in gaps:
+                return (
+                    f"第 {item.lineno} 行将缺证假设 {key_id[:64]} 的实测值与通过结论写成常量。"
+                    "保留缺证原因，不能用占位常量充当实测。用可复算的检查比较实际值，"
+                    "只关联直接验证的假设，保留已有失败、阈值和方向。"
+                )
+    if conflicts := gaps & _required_links(tree.body):
+        return (
+            f"假设 {min(conflicts)[:64]} 在所有分支都关联检查，又声明缺证。"
+            "请保留数值检查与真实失败，只有直接验证该假设的检查才能绑定其编号。"
+            "若证据不足，保留缺证原因和实测结果，不把部分支持写成已经验证。"
+        )
+    return ""
+
+
+def _conflicting_declarations(tree: ast.Module) -> str:
+    """Catch a dormant gap branch even when a clean input never takes it.
+
+    Only compare literal links appended to the two emitted lists. Mutually
+    exclusive branches and dynamically assembled reports use runtime checks.
+    """
+    def appended(stmt: ast.stmt, name: str) -> dict[str, ast.expr]:
+        match stmt:
+            case ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id=target), attr="append"), args=[item],
+            )) if target == name:
+                return _check_fields(item)
+        return {}
+
+    if not tree.body:
+        return ""
+    last = tree.body[-1]
+    if not isinstance(last, ast.Expr):
+        return ""
+    lists = {"checks", "unverified_assumptions"}
+    if not any(
+        all(isinstance(fields.get(k), ast.Name) and getattr(fields[k], "id", None) == k
+            for k in lists)
+        for node in ast.walk(last) if (fields := _check_fields(node))
+    ):
+        return ""
+    # Reassignments, removals or slice operations could invalidate earlier appends.
+    for name in lists:
+        writes = [n for n in ast.walk(tree) if isinstance(n, ast.Name)
+                  and n.id == name and not isinstance(n.ctx, ast.Load)]
+        if len(writes) != 1 or not any(
+            isinstance(s, ast.Assign) and s.targets == writes and isinstance(s.value, ast.List)
+            and not s.value.elts for s in tree.body
+        ):
+            return ""
+    for n in ast.walk(tree):
+        if (isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.value, ast.Name)
+                and n.value.id in lists and getattr(n, "attr", None) != "append"):
+            return ""
+    measured: dict[str, int] = {}
+    for stmt in tree.body:
+        check = appended(stmt, "checks")
+        link = check.get("assumption_id")
+        if (isinstance(link, ast.Constant) and isinstance(link.value, str)
+                and {"value", "threshold", "passed"} <= check.keys()):
+            measured[link.value.strip()] = stmt.lineno
+    for stmt in tree.body:
+        candidates = stmt.body + stmt.orelse if isinstance(stmt, ast.If) else [stmt]
+        for item in candidates:
+            gap = appended(item, "unverified_assumptions").get("id")
+            if not isinstance(gap, ast.Constant) or not isinstance(gap.value, str):
+                continue
+            key = gap.value.strip()
+            if key and key in measured:
+                return (
+                    f"假设 {key[:64]} 在第 {measured[key]} 行已有实测检查，"
+                    f"第 {item.lineno} 行又登记为缺证。实测失败也要保留原检查和失败值。"
+                    "已有充分观测时去掉重复的缺证声明，不能删除失败项或改变阈值。"
+                    "若证据不足则保留缺证说明，仅移除不适用的检查关联。"
+                )
+    return ""
+
+
+def field_scan_outcome(reason: str) -> str:
+    """Recognize an observation alone, never a statement about missing evidence."""
+    subject = r"(?:原始|输入)?(?:数据文件|文件|数据|记录|表)中?"
+    issues = r"(?:缺失值?|空值)(?:或(?:格式异常|异常格式))?"
+    clean = subject + r"(?:无|没有|不存在)" + issues + r"(?:，可直接读取处理)?[。.]?"
+    if re.fullmatch(clean, reason):
+        return "clean"
+    if re.fullmatch(subject + r"(?:有|存在|发现)" + issues + r"[。.]?", reason):
+        return "dirty"
+    return ""
+
+
+def _field_scan_gap(tree: ast.Module) -> str:
+    """Both outcomes of a measured field scan were filed as evidence gaps."""
+    def gap(branch: list[ast.stmt]) -> tuple[str, str, str] | None:
+        match branch:
+            case [ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=target, attr="append"), args=[item], keywords=[],
+            ))]:
+                fields = _check_fields(item)
+            case _:
+                return None
+        match target:
+            case ast.Name(id="unverified_assumptions"):
+                owner = ""
+            case ast.Attribute(value=ast.Name(id="self"), attr="unverified_assumptions"):
+                owner = "self"
+            case _:
+                return None
+        match fields.get("id"), fields.get("reason"):
+            case ast.Constant(value=str(key)), ast.Constant(value=str(reason)) if key.strip():
+                return owner, key.strip(), reason.strip()
+        return None
+
+    # A scan can be inconclusive for either outcome (e.g. missing ground truth).
+    # Only diagnose explicit opposite observations, not explanations of uncertainty.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If) or not node.orelse:
+            continue
+        clean, dirty = gap(node.body), gap(node.orelse)
+        if not clean or not dirty or clean[:2] != dirty[:2]:
+            continue
+        tests = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(
+            node.test.op, ast.And
+        ) else [node.test]
+        if not all(isinstance(t, ast.Compare) and isinstance(t.left, (ast.Name, ast.Attribute))
+                   and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)
+                   and isinstance(t.comparators[0], ast.Constant)
+                   and t.comparators[0].value == 0 for t in tests):
+            continue
+        if field_scan_outcome(clean[2]) == "clean" and field_scan_outcome(dirty[2]) == "dirty":
+            return (
+                f"第 {node.lineno} 行把无缺失和有异常两种实测结果都登记为缺证。"
+                f"若假设 {clean[1][:64]} 核对的是这些字段，在缺失和格式检查的 checks 字典中"
+                f"填写 assumption_id={clean[1][:64]!r}，无论通过与否都保留实测值、原阈值和判定。"
+                "不要把实测结论写入 unverified_assumptions。若确实缺证，具体说明缺少什么依据。"
+            )
+    return ""
+
+
+def _field_read(expr: ast.expr, row: str, field: str) -> bool:
+    match expr:
+        case ast.Subscript(value=ast.Name(id=key), slice=ast.Constant(value=column)):
+            return key == row and column == field
+        case ast.Call(func=ast.Attribute(value=ast.Name(id=key), attr="get"),
+                      args=[ast.Constant(value=column), *default], keywords=[]):
+            return (key == row and column == field and (not default or (
+                len(default) == 1 and isinstance(default[0], ast.Constant)
+                and default[0].value in ("", None)
+            )))
+    return False
+
+
+def _without_strip(expr: ast.expr) -> ast.expr:
+    match expr:
+        case ast.Call(func=ast.Attribute(value=value, attr="strip"), args=[], keywords=[]):
+            return value
+    return expr
+
+
+def _nonempty_comparison(test: ast.expr) -> ast.expr:
+    """Only strip presence guards on the exact operand compared with the hit code."""
+    if not isinstance(test, ast.BoolOp) or not isinstance(test.op, ast.And):
+        return test
+    *guards, comparison = test.values
+    if not isinstance(comparison, ast.Compare):
+        return test
+    operand = ast.dump(_without_strip(comparison.left))
+    for guard in guards:
+        if ast.dump(_without_strip(guard)) == operand:
+            continue
+        match guard:
+            case ast.UnaryOp(op=ast.Not(), operand=ast.Call(
+                func=ast.Attribute(value=value, attr="isspace"), args=[], keywords=[],
+            )) if ast.dump(value) == operand:
+                continue
+        return test
+    return comparison
+
+
+def outcome_codes(expr: ast.expr, hit: str) -> bool:
+    if not isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return False
+    values = [v.value for v in expr.elts if isinstance(v, ast.Constant)
+              and isinstance(v.value, str)]
+    return len(values) == len(expr.elts) and hit in values
+
+
+def outcome_counters(
+    tree: ast.Module, field: str, hit: str,
+) -> Iterator[tuple[int, str, bool]]:
+    """Trace direct reads into counters. A membership test is not itself a failure."""
+    for loop in ast.walk(tree):
+        if not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
+            continue
+        aliases: set[str] = set()
+        for stmt in loop.body:
+            # Only follow a direct field read, not a recoded or shadowed value.
+            if isinstance(stmt, ast.If) and len(stmt.body) == 1:
+                match _nonempty_comparison(stmt.test), stmt.body[0]:
+                    case (ast.Compare(left=operand, ops=[op], comparators=[rhs]),
+                          ast.AugAssign(target=ast.Name(id=name), op=ast.Add(),
+                                        value=ast.Constant(value=1))):
+                        operand = _without_strip(operand)
+                        direct = _field_read(operand, loop.target.id, field)
+                        alias_used = isinstance(operand, ast.Name) and operand.id in aliases
+                        if direct or alias_used:
+                            match op, rhs:
+                                case ast.NotEq(), ast.Constant(value=value) if value == hit:
+                                    yield stmt.lineno, name, False
+                                case ast.NotIn(), _ if outcome_codes(rhs, hit):
+                                    yield stmt.lineno, name, True
+            for child in ast.walk(stmt):
+                if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load):
+                    aliases.discard(child.id)
+            match stmt:
+                case ast.Assign(targets=[ast.Name(id=alias)], value=expr) if _field_read(
+                    _without_strip(expr), loop.target.id, field
+                ):
+                    aliases.add(alias)
+
+
+def _misclassified_outcomes(tree: ast.Module, goal: str) -> str:
+    """Stop unsupported zero-error assertions before recording a spurious threshold."""
+    from .rate_checks import open_outcome_rule
+
+    rule = open_outcome_rule(goal)
+    if not rule:
+        return ""
+    field, hit, _ = rule
+    counters: set[str] = set()
+    for node in ast.walk(tree):
+        match _check_fields(node):
+            case {"name": ast.Constant(value=str(label)), "value": ast.Name(id=counter),
+                  "threshold": ast.Constant(value=0), "operator": ast.Constant(value="==" | "<=")}:
+                if re.search(r"格式异常|格式错误|无效|非法|不合法", label):
+                    counters.add(counter)
+    for line, name, enumerated in outcome_counters(tree, field, hit):
+        if name in counters:
+            condition = "不在自行枚举的列表内" if enumerated else f"不等于「{hit}」"
+            return (
+                f"第 {line} 行把「{field}」{condition}的记录计入了格式错误 {name}。"
+                f"题面仅规定「{hit}」计入分子，其他结果也计入分母。"
+                "区分未命中、缺失和格式错误。只核验有明确依据的格式规则。"
+                "不得过滤样本、写死零、删除已登记检查或放宽门槛。"
+            )
+    return ""
+
+
+def _empty_check_return(tree: ast.Module, functions: list[ast.FunctionDef]) -> str:
+    """Only flag an overwritten result built by direct, module-level compare calls."""
+    for stmt in tree.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id="checks")], value=ast.Call(
+                func=ast.Name(id=target),
+            )):
+                pass
+            case _:
+                continue
+        writers = [fn for fn in functions if fn.name == target]
+        if len(writers) != 1 or writers[0].decorator_list or target == "compare":
+            continue
+        fn = writers[0]
+        body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+        match body:
+            case [ast.Assign(targets=[ast.Name(id="checks")], value=ast.List(elts=[])),
+                  *calls, ast.Return(value=ast.Name(id="checks"))]:
+                pass
+            case _:
+                continue
+        # No aliases, conditional paths, closures, explicit target arguments
+        # or local mutations. In particular a nested compare can be correct.
+        if not calls or not all(
+            isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+            and isinstance(s.value.func, ast.Name) and s.value.func.id == "compare"
+            for s in calls
+        ):
+            continue
+        if any((isinstance(n, ast.Name) and n.id == "checks")
+               or (isinstance(n, ast.arg) and n.arg in {"checks", "compare"})
+               for branch in [fn.args, *calls] for n in ast.walk(branch)):
+            continue
+        return (
+            f"第 {stmt.lineno} 行用 {target} 返回的空列表覆盖了全局 checks。"
+            f"第 {body[0].lineno} 行的局部 checks 从未追加检查，compare 写入的是全局列表。"
+            f"把 compare 的定义移入 {target}，放在 checks = [] 之后和首次调用之前。"
+            "只初始化一次，原样保留所有比较、编号、阈值与失败项。"
+        )
+    return ""
+
+
+def _compare_scope_problem(tree: ast.Module, source: str) -> str:
+    """A module-level compare cannot append to a caller's local list."""
+    functions = [stmt for stmt in tree.body if isinstance(stmt, ast.FunctionDef)]
+    helpers = [fn for fn in functions if fn.name == "compare"]
+    if len(helpers) != 1 or helpers[0].decorator_list:
+        return ""
+    helper = helpers[0]
+    if not any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+               and call.func.id == "compare" for call in ast.walk(tree)):
+        return ""
+    if any((isinstance(n, ast.Name) and n.id in {"globals", "exec", "locals", "vars"})
+           or (isinstance(n, ast.alias) and n.name == "*") for n in ast.walk(tree)):
+        return ""
+    try:
+        module = symtable.symtable(source, "<validation>", "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    for stmt in helper.body:
+        match stmt:
+            case ast.Expr(value=ast.Call(func=ast.Attribute(
+                value=ast.Name(id="checks"), attr="append",
+            ))):
+                for block in module.get_children():
+                    if (block.get_name() == "compare" and block.get_lineno() == helper.lineno
+                            and "checks" in block.get_identifiers()
+                            and block.lookup("checks").is_global()):
+                        if "checks" in module.get_identifiers():
+                            return _empty_check_return(tree, functions)
+                        return (
+                            f"第 {stmt.lineno} 行 compare 使用了未定义的全局 checks。"
+                            "如果 checks 是主函数的局部列表，请把 compare 定义移到该函数内部，"
+                            "放在 checks = [] 之后、首次调用之前，确保最终输出的是同一个列表。"
+                        )
+    return ""
+
+
+def _fixed_unique_count(tree: ast.Module, goal: str) -> str:
+    """A guessed total can be wrong, so matching observed totals alone is insufficient."""
+    if "去重" not in goal:
+        return ""
+    # Resolve only single, unconditional module assignments before the check.
+    # Do not infer the value of parameters, loop counters or conditional writes.
+    writes: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            writes[node.id] = writes.get(node.id, 0) + 1
+        elif isinstance(node, ast.alias):
+            writes[node.asname or node.name.split(".")[0]] = 2
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            writes[node.name] = 2
+    if "len" in writes:
+        return ""
+    bindings: dict[str, ast.expr] = {}
+    declared = set(re.findall(r"(?<![\d.])[0-9]{1,15}(?![\d.])", goal))
+
+    def resolve(expr: ast.expr) -> ast.expr:
+        return bindings.get(expr.id, expr) if isinstance(expr, ast.Name) else expr
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target = stmt.targets[0]
+            if isinstance(target, ast.Name) and writes.get(target.id) == 1:
+                bindings[target.id] = resolve(stmt.value)
+        if not isinstance(stmt, (ast.Expr, ast.If, ast.Assign)):
+            continue
+        nodes = list(ast.walk(stmt))
+        if any(isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.Lambda, ast.comprehension)) for it in nodes):
+            continue
+        for it in nodes:
+            fields = _check_fields(it)
+            check = fields.get("passed")
+            if not (isinstance(check, ast.Compare) and len(check.ops) == 1
+                    and isinstance(check.ops[0], ast.Eq)):
+                continue
+            label = " ".join(str(v.value) for k, v in fields.items()
+                             if k in ("id", "name") and isinstance(v, ast.Constant))
+            pattern = r"唯一.*数|不同键数|去重后.*数|unique.*count|count.*unique"
+            if not re.search(pattern, label, re.I):
+                continue
+            measured, expected = resolve(check.left), resolve(check.comparators[0])
+            if isinstance(measured, ast.Constant):
+                measured, expected = expected, measured
+            if (isinstance(measured, ast.Call) and isinstance(measured.func, ast.Name)
+                    and measured.func.id == "len" and len(measured.args) == 1
+                    and isinstance(expected, ast.Constant) and type(expected.value) is int
+                    and expected.value > 1 and str(expected.value) not in declared):
+                return (
+                    f"第 {check.lineno} 行把去重后的记录数与题目没有指定的固定值比较。"
+                    "从原表独立计算不同键数，与结果表读取的总体样本数比较。"
+                    "如另有筛选条件，两边须采用相同的纳入规则。请勿猜测或抄写样本量。"
+                )
+    return ""
+
+
 def independent_check_problem(source: str, *, observed_counts=(), goal: str = "") -> str:
     """Reject concrete self-comparisons in Python check records before execution."""
-    if "passed" not in source:
+    if "passed" not in source and "compare" not in source:
         return ""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return ""
+    if "unverified_assumptions" in source and (
+        problem := _conflicting_declarations(tree) or _field_scan_gap(tree)
+    ):
+        return problem
+    if ("compare" in source and "checks" in source
+            and (problem := _compare_scope_problem(tree, source))):
+        return problem
+    if ("计入分母" in goal and ("!=" in source or "not" in source)
+            and (problem := _misclassified_outcomes(tree, goal))):
+        return problem
+    if "fieldnames" in source and "保留原列" in goal and "results.csv" in source:
+        from .source_preflight import mixed_reader_headers
+
+        if problem := mixed_reader_headers(tree):
+            return problem
+    # The example in the task card is not an injected function. Only flag
+    # bare top-level calls, and abstain on any possible local/import binding.
+    call_site = next((
+        stmt.lineno for stmt in tree.body
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "compare"
+        and len(stmt.value.args) >= 4
+    ), None)
+    if call_site and not any(
+        (isinstance(node, ast.Name) and node.id == "compare" and isinstance(node.ctx, ast.Store))
+        or (isinstance(node, ast.alias)
+            and (node.asname or node.name.split(".")[0]) in ("compare", "*"))
+        or getattr(node, "name", None) == "compare"
+        for node in ast.walk(tree)
+    ):
+        return (
+            f"第 {call_site} 行使用了未定义的 compare。示例函数不会自动加载。"
+            "请先初始化 checks 并在首次调用前完整定义 compare，或直接逐项构造检查。"
+            "CSV 单元格是字符串，请按题意转为数值再求差。"
+        )
+    if "passed" not in source:
+        return ""
     # The prompt's compare(id, label, recomputed, delivered, ...) helper
     # can hide a literal behind a local variable outside the checks list.
     counts = {n for n in observed_counts if type(n) is int and n > 1}
     if counts:
+        if problem := _fixed_unique_count(tree, goal):
+            return problem
         counts.difference_update(int(n) for n in re.findall(r"(?<![\d.])[0-9]{1,15}(?![\d.])", goal))
         literals = {}
         for stmt in tree.body:
@@ -210,7 +737,29 @@ def independent_check_problem(source: str, *, observed_counts=(), goal: str = ""
                 break
         return False
 
-    def same_expression(left, right):
+    # A scalar initialised to zero and never updated cannot measure a defect.
+    # Stay at module scope and abstain on rebinding, dynamic writes or branches.
+    top_level_checks = {
+        arg for stmt in tree.body if isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Attribute)
+        and stmt.value.func.attr == "append" for arg in stmt.value.args
+    }
+    zero_counters = {
+        stmt.targets[0].id: stmt.targets[0] for stmt in tree.body
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Constant)
+        and type(stmt.value.value) in (int, float) and stmt.value.value == 0
+    }
+    for item in parents:
+        if (isinstance(item, ast.Name) and not isinstance(item.ctx, ast.Load)
+                and zero_counters.get(item.id) is not item):
+            zero_counters.pop(item.id, None)
+        elif isinstance(item, ast.alias):
+            zero_counters.pop(item.asname or item.name.split(".")[0], None)
+        elif isinstance(item, ast.Name) and item.id in {"exec", "globals", "locals", "vars"}:
+            zero_counters.clear()
+
+    def same_expression(left: ast.expr, right: ast.expr) -> bool:
         # Repeated next(), pop(), etc. can observe different values.
         return ast.dump(left) == ast.dump(right) and all(
             isinstance(call.func, ast.Name) and call.func.id in {"len", "float", "int", "abs", "round"}
@@ -219,17 +768,22 @@ def independent_check_problem(source: str, *, observed_counts=(), goal: str = ""
 
     problems = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            fields = {key.value: value for key, value in zip(node.keys, node.values)
-                      if isinstance(key, ast.Constant)}
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
-            fields = {arg.arg: arg.value for arg in node.keywords}
-        else:
+        if not isinstance(node, (ast.Dict, ast.Call)):
             continue
+        fields = _check_fields(node)
         if not {"id", "value", "threshold", "passed"} <= fields.keys():
             continue
         value, threshold, passed = fields["value"], fields["threshold"], fields["passed"]
         fixed = isinstance(passed, ast.Constant) and passed.value is True
+        if (isinstance(value, ast.Name) and value.id in zero_counters
+                and isinstance(threshold, ast.Constant) and threshold.value == 0
+                and zero_counters[value.id].lineno < node.lineno and isinstance(passed, ast.Compare)
+                and same_expression(passed.left, value) and node in top_level_checks):
+            return (
+                f"第 {node.lineno} 行的 {value.id} 只初始化为 0，从未按数据更新。"
+                "请逐行检查对应字段，实际累计异常次数，再用该计数与原阈值比较。"
+                "保留原检查编号和比较方向。未定义格式规则时，说明缺少的依据，不要报告通过。"
+            )
         if same_expression(value, threshold):
             problems.append(f"第 {node.lineno} 行用相同表达式作观测值和门槛")
         elif (isinstance(passed, ast.Compare) and len(passed.ops) == 1
@@ -239,7 +793,10 @@ def independent_check_problem(source: str, *, observed_counts=(), goal: str = ""
             problems.append(f"第 {node.lineno} 行写死 passed=True")
     if not problems:
         return ""
-    return ("、".join(problems[:6]) + "。请比较独立得到的量。要检验唯一性，计算有效记录中的重复键个数；"
+    return ("、".join(problems[:6]) + "。请比较独立得到的量。"
+            "不要在 if 和 else 分支分别填固定的 1 和 0。先计算差异数，再在分支外统一添加检查，"
+            "例如两边键集合的差异数为 len(raw_keys ^ delivered_keys)。"
+            "要检验唯一性，计算有效记录中的重复键个数；"
             "要检验数值格式，逐项解析有效记录，计算残留无效值的个数。"
             "上述计数分别作为 value，以 0 为 threshold，passed 用实际比较表达式。"
             "不能实测的假设移入 unverified_assumptions 并说明原因。")
