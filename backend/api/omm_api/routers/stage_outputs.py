@@ -24,6 +24,7 @@ from ..device_script import ARCHIVE_BYTES, ScriptTask
 from ..errors import ApiError, ConflictError, NotFoundError
 from ..evidence_recovery import output_hash
 from ..experiment_replay import (
+    ExperimentSourceMismatchError,
     ExperimentVersionNotFoundError,
     InvalidReplayResult,
     ReplayVerification,
@@ -38,6 +39,7 @@ from .task_runs import get_owned_run
 
 router = APIRouter(prefix="/v1/task-runs", tags=["stage-outputs"])
 VERIFICATIONS = "/{run_id}/stage-outputs/EXPERIMENTING/replay-verifications"
+_SOURCE_MISMATCH = "最终脚本无法与该实验版本登记的源码摘要匹配，已停止复算。"
 
 
 @router.get(
@@ -93,6 +95,8 @@ def replay_package(
             )
         except ExperimentVersionNotFoundError as exc:
             raise NotFoundError(str(exc)) from exc
+        except ExperimentSourceMismatchError as exc:
+            raise ConflictError(_SOURCE_MISMATCH) from exc
         except (ValueError, WorkspaceViolation, zipfile.BadZipFile) as exc:
             raise ConflictError(str(exc)) from exc
         content = archive.read_bytes()
@@ -170,6 +174,8 @@ def checked_result(
         )
     except ExperimentVersionNotFoundError as exc:
         raise NotFoundError(str(exc)) from exc
+    except ExperimentSourceMismatchError as exc:
+        raise ConflictError(_SOURCE_MISMATCH) from exc
     except InvalidReplayResult as exc:
         raise ApiError(422, "INVALID_REPLAY_RESULT", str(exc)) from exc
     except (ValueError, WorkspaceViolation, zipfile.BadZipFile) as exc:

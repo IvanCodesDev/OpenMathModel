@@ -8,6 +8,7 @@ import io
 import json
 from collections import Counter
 from pathlib import Path, PurePosixPath
+from typing import Any
 from zipfile import BadZipFile, ZipFile
 
 
@@ -102,8 +103,40 @@ def manuscript_matches(
     )
 
 
+def clean_pagination_problems(report: dict[str, Any]) -> list[str]:
+    """Cross-check a zero-findings claim against the writer's own measurements."""
+    errors = []
+    # Older page reports may predate layout inspection or the page policy.
+    if "layout" in report or "layout_check_sha256" in report:
+        layout = report.get("layout")
+        if not isinstance(layout, dict) or not isinstance(layout.get("issues"), list):
+            errors.append("invalid manuscript layout inspection")
+        elif layout["issues"]:
+            errors.append("manuscript layout has unresolved issues")
+    if "status" in report and report["status"] not in ("measured", "within_range"):
+        errors.append("manuscript pagination is incomplete or outside the requested range")
+    if "policy" not in report and "counted_pages" not in report:
+        return errors
+    policy = report.get("policy")
+    if not isinstance(policy, dict) or policy.get("scope") not in ("body", "total"):
+        return [*errors, "invalid manuscript page policy"]
+    body, appendix = report.get("body_pages", -1), report.get("appendix_pages", -1)
+    total, counted = report.get("total_pages", -1), report.get("counted_pages", -1)
+    low, high = policy.get("minimum", -1), policy.get("upper", -1)
+    gap = report.get("gap")
+    if (
+        any(type(n) is not int for n in (body, appendix, total, counted, low, high, gap))
+        or body < 1 or appendix < 0 or total != body + appendix
+        or counted != (body if policy["scope"] == "body" else total)
+        or not 1 <= low <= counted <= high or gap != 0
+    ):
+        errors.append("manuscript page counts contradict a clean review")
+    return errors
+
+
 def pagination_problems(
     archive: ZipFile, package: dict, artifacts: dict[str, dict], verified: dict[str, str],
+    *, require_clean_audit: bool = False,
 ) -> list[str]:
     """Only consider writer outputs. An attached problem PDF is not a typeset manuscript."""
     writer = {
@@ -125,19 +158,27 @@ def pagination_problems(
         return ["unreadable pagination report"]
     if not isinstance(report, dict):
         return ["invalid pagination report"]
-    if ("manuscript_sha256" in report
-            and report["manuscript_sha256"] != package["manuscript"]["sha256"]):
-        return ["pagination was generated for a different manuscript"]
+    errors = clean_pagination_problems(report) if require_clean_audit else []
     pdfs = [
         key for key, row in writer.items()
         if row.get("kind") == "paper" and row.get("media_type") == "application/pdf"
     ]
-    if not pdfs and not ({"pdf_sha256", "pdf_artifact_id"} & report.keys()):
-        return []  # Pagination unavailable, no PDF was published.
+    references_pdf = "pdf_sha256" in report or "pdf_artifact_id" in report
+    if require_clean_audit and not pdfs and (
+        references_pdf or report.get("status") in ("measured", "within_range")
+    ):
+        return [*errors, "manuscript page report has no verified PDF"]
+    if "manuscript" not in package:
+        return errors  # Legacy package with no version binding.
+    if ("manuscript_sha256" in report
+            and report["manuscript_sha256"] != package["manuscript"]["sha256"]):
+        return [*errors, "pagination was generated for a different manuscript"]
+    if not pdfs and not references_pdf:
+        return errors  # Pagination unavailable, no PDF was published.
     if (len(pdfs) != 1 or report.get("pdf_artifact_id") != pdfs[0]
             or report.get("pdf_sha256") != verified[pdfs[0]]):
-        return ["pagination does not match the verified manuscript PDF"]
-    return []
+        errors.append("pagination does not match the verified manuscript PDF")
+    return errors
 
 
 def audit_detail_problems(
@@ -148,6 +189,9 @@ def audit_detail_problems(
     errors = []
     if report.get("run_id") != manifest.get("run_id"):
         errors.append("audit detail run differs from manifest")
+    semantic = report.get("semantic_review_status")
+    if semantic is not None and not isinstance(semantic, str):
+        errors.append("audit detail semantic review status is malformed")
     paper = report.get("paper")
     artifacts = {a["id"]: a for a in manifest["artifacts"]}
     if not isinstance(paper, dict):
@@ -179,6 +223,8 @@ def audit_detail_problems(
         errors.append("audit detail findings are malformed")
         return errors
     counts = dict(Counter(r["kind"] for r in rows))
+    if semantic == "findings" and not rows:
+        errors.append("semantic review declares findings but audit details are empty")
     declared = report.get("findings_by_kind")
     if (
         type(report.get("findings_total")) is not int
@@ -282,6 +328,9 @@ def verify(
     require_confirmed: bool = False,
     require_clean_audit: bool = False,
     require_audit_details: bool = False,
+    require_semantic_review: bool = False,
+    require_validation_pass: bool = False,
+    show_findings: bool = False,
     require_manuscript: bool = False,
     audit_report: Path | None = None,
     device_results: list[Path] | None = None,
@@ -291,6 +340,8 @@ def verify(
     status = None
     verified_hashes: dict[str, str] = {}
     detail_results = []
+    require_audit_details = require_audit_details or show_findings or require_semantic_review
+    matched: list[dict[str, Any]] = []
     with ZipFile(path) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
@@ -302,6 +353,12 @@ def verify(
         manifest = json.loads(archive.read("manifest.json"))
         package = json.loads(archive.read("package.json"))
         status = package.get("delivery_status")
+        verdict = manifest.get("validation_verdict")
+        if verdict not in (None, "pass", "concerns", "fail"):
+            problems.append("invalid experiment validation verdict")
+            verdict = None
+        if require_validation_pass and verdict != "pass":
+            problems.append("experiment validation did not pass: " + (verdict or "unknown"))
         audit = audit_summary(manifest.get("delivery") or {})
         if require_clean_audit and audit["status"] != "clean":
             problems.append("manifest audit is not clean: " + audit["status"])
@@ -358,13 +415,17 @@ def verify(
         if "manuscript" in package:
             if manuscript_matches(manifest, package, artifacts, verified_hashes):
                 manuscript = package["manuscript"]
-                problems.extend(pagination_problems(archive, package, artifacts, verified_hashes))
             else:
                 problems.append(
                     "manuscript binding differs from the cited paper, version or verified file"
                 )
         elif require_manuscript:
             problems.append("manuscript binding is required but missing")
+        if manuscript is not None or (require_clean_audit and "manuscript" not in package):
+            problems.extend(pagination_problems(
+                archive, package, artifacts, verified_hashes,
+                require_clean_audit=require_clean_audit,
+            ))
         if set(sums) != seen_paths:
             problems.append("checksum list differs from package file list")
         if {name for name in names if name.startswith("files/")} != seen_paths:
@@ -409,6 +470,8 @@ def verify(
                     detail_errors = audit_detail_problems(
                         report, manifest, verified_hashes, manuscript_id
                     )
+                    if not detail_errors:
+                        matched.append(report)
                 except (OSError, ValueError, KeyError) as exc:
                     detail_errors = [f"audit detail could not be read: {type(exc).__name__}"]
             detail_results.append(
@@ -422,6 +485,28 @@ def verify(
             problems.extend(detail_errors)
         if require_audit_details and not reports:
             problems.append("audit details are required but missing")
+    # Multiple attachments can each fit the summary yet describe different
+    # findings. Compare rows as multisets so order is immaterial, duplicates are not.
+    details: dict[str, Any] = {}
+    if matched and len(matched) == len(detail_results):
+        def signature(item: dict[str, Any]) -> tuple[Any, Counter[str]]:
+            return item.get("semantic_review_status"), Counter(
+                json.dumps(row, sort_keys=True, ensure_ascii=False) for row in item["findings"]
+            )
+
+        first = matched[0]
+        if len(matched) > 1 and any(signature(other) != signature(first) for other in matched[1:]):
+            problems.append("audit reports disagree on findings or semantic review status")
+            for detail in detail_results:
+                detail["status"] = "inconsistent"
+        else:
+            semantic = first.get("semantic_review_status")
+            if require_semantic_review and semantic not in ("checked", "findings"):
+                problems.append("completed semantic review is required")
+            if show_findings or require_semantic_review:
+                details["semantic_review_status"] = semantic
+            if show_findings:
+                details["findings"] = first["findings"]
     matched_results = []
     if device_results:
         try:
@@ -431,21 +516,28 @@ def verify(
         ) as exc:
             problems.append(f"device evidence: {exc}")
     with path.open("rb") as stream:
-        package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        package_digest = hashlib.sha256()
+        while chunk := stream.read(256 * 1024):
+            package_digest.update(chunk)
+        package_sha = package_digest.hexdigest()
     return {
         "status": "failed" if problems else "passed",
         "package_sha256": package_sha,
         "run_id": manifest.get("run_id"),
         "delivery_status": status,
+        "validation_verdict": verdict,
         "verified_files": verified,
         **({"manuscript": manuscript} if manuscript else {}),
         "audit": audit,
         "audit_details": detail_results,
+        **details,
         **({"matched_device_results": matched_results} if device_results else {}),
         "requirements": {
             "confirmed": require_confirmed,
             "clean_audit": require_clean_audit,
             "audit_details": require_audit_details,
+            **({"semantic_review": True} if require_semantic_review else {}),
+            **({"validation_pass": True} if require_validation_pass else {}),
             "manuscript": require_manuscript,
         },
         "problems": problems,
@@ -460,7 +552,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("zip", type=Path)
     parser.add_argument("--require-confirmed", action="store_true")
+    parser.add_argument(
+        "--require-validation-pass", action="store_true",
+        help="Require an explicit pass from the recorded experiment validation.",
+    )
     parser.add_argument("--require-audit-details", action="store_true")
+    parser.add_argument(
+        "--show-findings", action="store_true",
+        help="Include all findings from matching audit details. Requires an audit report.",
+    )
+    parser.add_argument(
+        "--require-semantic-review", action="store_true",
+        help="Require completed review. Add --require-clean-audit for zero findings.",
+    )
     parser.add_argument(
         "--require-manuscript", action="store_true",
         help="Require a binding between the paper version and its verified Markdown file.",
@@ -477,7 +581,7 @@ def main() -> int:
     parser.add_argument(
         "--require-clean-audit",
         action="store_true",
-        help="Also require consistent manifest metadata reporting zero audit findings.",
+        help="Require zero findings and check the packaged page and layout report if present.",
     )
     args = parser.parse_args()
     try:
@@ -486,6 +590,9 @@ def main() -> int:
             require_confirmed=args.require_confirmed,
             require_clean_audit=args.require_clean_audit,
             require_audit_details=args.require_audit_details,
+            show_findings=args.show_findings,
+            require_semantic_review=args.require_semantic_review,
+            require_validation_pass=args.require_validation_pass,
             require_manuscript=args.require_manuscript,
             audit_report=args.audit_report,
             device_results=args.device_result,

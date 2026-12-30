@@ -12,6 +12,7 @@ from typing import Any, Literal
 from xml.etree.ElementTree import ParseError
 
 from omm_agent_core.modeling_lanes import LANE_TABLE_SUFFIXES
+from omm_agent_core.validation import recorded_script_matches
 from omm_agent_skills.static_checks import EXPERIMENT_STATIC_PROFILE, run_static_checks
 from omm_agent_tools import TaskWorkspace
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -96,6 +97,10 @@ class ExperimentInputs(BaseModel):
 
 class ExperimentVersionNotFoundError(ValueError):
     pass
+
+
+class ExperimentSourceMismatchError(ValueError):
+    """The artifact exists, but it is not the program bound to this experiment."""
 
 
 class InvalidReplayResult(ValueError):
@@ -221,7 +226,7 @@ def _code_belongs_to_version(
             return workspace.partition("/")[0] == code.producer_step
         return True
 
-    # Only a retry can adopt another step's code. Verify its checkpoint against
+    # A retry or source repair may retain a lane. Verify its checkpoint against
     # the requested join, even if a newer version has since replaced that join.
     states, _ = replay_stage_outputs(session, stage.run_id, through_step=stage.producer_step_id)
     state = states.get(stage.node)
@@ -281,7 +286,12 @@ def experiment_sources(
         or not _code_belongs_to_version(session, stage, lane_id, code_row)
     ):
         raise ValueError("Final code is not a registered code artifact belonging to this run")
-    return stage, body, report, code_row, verified_bytes(blobs, code_row, 2 * 1024 * 1024)
+    source = verified_bytes(blobs, code_row, 2 * 1024 * 1024)
+    if not recorded_script_matches(body, source):
+        raise ExperimentSourceMismatchError(
+            "Final code differs from the script recorded by the experiment"
+        )
+    return stage, body, report, code_row, source
 
 
 def python_preflight(code: str) -> None:

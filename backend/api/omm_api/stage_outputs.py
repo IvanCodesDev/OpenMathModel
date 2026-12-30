@@ -1642,7 +1642,16 @@ def _delivery_artifact_rows(
     selected: dict[str, set[str] | None] = {}
     raw_steps: set[str] = set()
     paper = stages.get(_PAPER_WRITING)
-    figures = paper.outputs.get("figures", []) if paper else []
+    inventory = paper.outputs.get("figures") if paper else None
+    figures = inventory if isinstance(inventory, list) else []
+    # A completed writer publishes its approved inventory, including usable
+    # figures that weren't inserted. Failed review waves stay in artifact history.
+    # Older writers with no inventory cannot distinguish those two cases.
+    paper_step = paper.step_id if paper and isinstance(inventory, list) else None
+    approved_figures = {
+        item["artifact_id"] for item in figures
+        if isinstance(item, Mapping) and isinstance(item.get("artifact_id"), str)
+    }
     inserted = {
         item.get("artifact_id") for item in figures
         if isinstance(item, Mapping) and item.get("inserted") is True
@@ -1662,6 +1671,8 @@ def _delivery_artifact_rows(
         selected[state.step_id] = allowed
 
     result: dict[str, ArtifactRow] = {}
+    paper_scripts: set[str] = set()
+    has_approved_plot = False
     validation = stages.get(_VALIDATING)
     recovered = validation_snapshot(run.id, run.project_id, validation.outputs) if validation else None
     for row in rows:
@@ -1673,11 +1684,21 @@ def _delivery_artifact_rows(
             continue
         if row.producer_step in raw_steps and row.kind != "figure":
             continue
+        if paper_step and row.producer_step == paper_step:
+            if row.kind == "figure":
+                if row.id not in approved_figures:
+                    continue
+                has_approved_plot = True
+            elif row.kind == "code" and (row.name or "").startswith("paper_figures."):
+                paper_scripts.add(row.id)
         allowed = selected.get(row.producer_step or "")
         is_snapshot = (recovered is not None and row.id == recovered.artifact_id
                        and row.producer_step == validation.step_id and row.sha256 == recovered.sha256)
         if allowed is None or row.id in allowed or is_snapshot:
             result[row.id] = row
+    if not has_approved_plot:
+        for script_id in paper_scripts:
+            result.pop(script_id, None)
     for row in inputs:
         if row.project_id == run.project_id:
             result.setdefault(row.id, row)
@@ -1800,6 +1821,14 @@ def _delivery_manifest(
 def build_stage_outputs(
     session: Session, run: TaskRunRow, blobs: ArtifactBlobStore
 ) -> StageOutputs:
+    outputs, _ = build_stage_projection(session, run, blobs)
+    return outputs
+
+
+def build_stage_projection(
+    session: Session, run: TaskRunRow, blobs: ArtifactBlobStore
+) -> tuple[StageOutputs, dict[str, StageState]]:
+    """Let delivery resolve branch receipts from the same replay as its manifest."""
     stages, step_nodes = replay_stage_outputs(session, run.id)
     overlay_stage_output_rows(session, run.id, stages)
     steps = list(
@@ -1880,4 +1909,4 @@ def build_stage_outputs(
             _delivery_artifact_rows(run, stages, delivery_rows, approvals, delivery_inputs),
             blobs, approvals,
         ),
-    )
+    ), stages

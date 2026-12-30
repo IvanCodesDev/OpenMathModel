@@ -8,6 +8,7 @@ current ZIP and regenerate cleaning and dependency files from raw inputs.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -19,7 +20,7 @@ from omm_agent_tools import CodeRunSandbox, TaskWorkspace, env_fingerprint
 from omm_agent_tools.registry import ToolCallContext
 from omm_api.blobstore import LocalContentStore
 from omm_api.config import Settings
-from omm_api.db import Database
+from omm_api.db import readonly_report_session
 from omm_api.experiment_replay import (
     experiment_sources,
     python_preflight,
@@ -29,7 +30,7 @@ from omm_api.experiment_replay import (
     export_device_task as write_device_task,
 )
 from omm_api.orm import TaskRunRow
-from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 
 def export_device_task(session, run, settings, destination, outputs=None, **options):
@@ -83,6 +84,9 @@ def replay(
         "lane_id": lane_id,
         "language": language,
         "code_sha256": code_row.sha256,
+        # A historical artifact may carry a UTF-8 BOM. Bind the code actually
+        # submitted to this sandbox independently of the stored artifact.
+        "submitted_script_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "inputs": inputs,
         "workspace": str(workspace.root),
         "input_files": workspace.list_files(),
@@ -116,15 +120,20 @@ def replay(
     ignored = []
     consistent, differences = compare_metrics(receipt["recorded_metrics"], metrics, ignored=ignored)
     succeeded = result.ok and output.get("exit_code") == 0
+    executed = output.get("executed_script_sha256")
+    confirmed = executed == receipt["submitted_script_sha256"]
     receipt.update(
         {
-            "status": "passed" if succeeded and consistent else "failed",
+            "status": "passed" if succeeded and consistent and confirmed else "failed",
+            "executed_script_sha256": executed,
+            "script_confirmed": confirmed,
             "replay_metrics": metrics,
             "metrics_consistent": consistent,
             "differences": differences,
             "ignored_timing_metrics": ignored,
             "exit_code": output.get("exit_code"),
-            "error": result.error,
+            "error": ("Replay did not confirm the submitted script bytes"
+                      if succeeded and not confirmed else result.error),
             "stdout": stdout,
             "stderr": output.get("stderr"),
         }
@@ -155,10 +164,17 @@ def main():
         help="Check a completed run against its ZIP and rebuild all branches from source tables",
     )
     parser.add_argument("--version", type=int, help="Select a recorded experiment stage version")
+    parser.add_argument(
+        "--require-registered-checks",
+        action="store_true",
+        help="Recompute reviewed checks of a single registered calculation (requires --delivery)",
+    )
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
     if args.delivery and (args.lane or args.version is not None or not args.out):
         parser.error("--delivery requires --out and verifies the complete current run")
+    if args.require_registered_checks and not args.delivery:
+        parser.error("--require-registered-checks requires --delivery")
     if args.version is not None and args.version < 1:
         parser.error("--version must be positive")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -168,11 +184,8 @@ def main():
     if args.export_task and (not float(args.timeout).is_integer() or args.timeout > 3600):
         parser.error("device task timeout must be an integer from 1 to 3600")
     settings = Settings()
-    db = Database(settings.database_url)
     try:
-        with db.session_factory() as session:
-            if db.engine.dialect.name == "postgresql":
-                session.execute(text("SET TRANSACTION READ ONLY"))
+        with readonly_report_session(settings.database_url) as session:
             run = session.get(TaskRunRow, args.run)
             if run is None:
                 raise ValueError("Run does not exist")
@@ -187,6 +200,7 @@ def main():
                     args.delivery,
                     replay,
                     timeout_s=args.timeout,
+                    require_registered_checks=args.require_registered_checks,
                 )
                 result = {"status": receipt["status"], "report": str(path)}
                 if "error" in receipt:
@@ -195,6 +209,8 @@ def main():
                     result.update(receipt["totals"])
                     result["validation_verdict"] = receipt["validation_verdict"]
                     result["audit"] = receipt["delivery"]["audit"]
+                    if args.require_registered_checks:
+                        result["registered_checks"] = receipt["registered_checks"]
                 print(json.dumps(result, ensure_ascii=False))
                 return 0 if receipt["status"] == "passed" else 1
             if args.export_task:
@@ -224,8 +240,9 @@ def main():
     except (ValueError, OSError) as exc:
         print(f"REPLAY_NOT_READY: {exc}", file=sys.stderr)
         return 2
-    finally:
-        db.dispose()
+    except SQLAlchemyError:
+        print("REPLAY_NOT_READY: 无法读取运行记录，请检查数据库连接和迁移版本", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

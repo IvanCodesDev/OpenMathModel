@@ -8,9 +8,9 @@ coreutils 格式，逐文件）、``README.txt``（中英对照：题目 / run i
 中英对照）以及 ``files/<kind>/<name>`` 下的产物本体。
 
 两条纪律：**逐文件重算 sha256 与登记值核对**，对不上的不进包、如实记在 ``package.json`` 与
-校验报告（交付物不能混进一个内容漂移过的文件）；**可复现打包**——同一份 manifest 与内容两次
+校验报告（交付物不能混进一个内容漂移过的文件）；**可复现打包**——同一份 manifest、分支回执与内容两次
 打包字节相同（zip 条目时间戳统一取 manifest 的 ``updated_at``，条目按固定顺序写入，README 与
-报告只由 manifest / 内容字节 / 该时间戳生成）。
+报告只由 manifest / 分支回执 / 内容字节 / 该时间戳生成）。
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ _FINDING_KIND_LABELS = {
     "semantic_review_incomplete": ("事实核对未完成", "factual review incomplete"),
     "evidence_gap": ("待补证据", "additional evidence required"),
     "page_length": ("PDF 篇幅偏离要求", "PDF length outside requested range"),
-    "page_review_incomplete": ("PDF 页数核验未完成", "PDF page review incomplete"),
+    "page_review_incomplete": ("PDF 篇幅或排版待核对", "PDF pagination or layout needs review"),
 }
 # 逐产物核验结论四态：(package.json 里的 reason / 报告里的中文 / 英文)
 _VERDICT_VERIFIED = ("verified", "通过，已收录", "Verified, included")
@@ -149,11 +149,61 @@ def _check_label_en(check: Any) -> str:
     return _CHECK_LABELS_EN.get(_enum_value(check.id), str(check.label))
 
 
+def _branch_files(
+    manifest: DeliveryManifest, files: list[dict[str, Any]],
+    experiments: object, validations: object,
+) -> list[tuple[str, str, list[str], str]]:
+    """Resolve the current branch receipts after ZIP collision handling and integrity checks."""
+    if not isinstance(experiments, Mapping) or len(experiments) < 2:
+        return []
+    nodes = {a.id: _enum_value(a.producer_node) for a in manifest.artifacts}
+    paths = {(item["artifact_id"], nodes.get(item["artifact_id"]), item["kind"]): item["path"]
+             for item in files}
+
+    def script(receipt: object, node: str) -> str:
+        ident = receipt.get("final_code_artifact") if isinstance(receipt, Mapping) else None
+        return paths.get((ident, node, "code"), "") if isinstance(ident, str) else ""
+
+    rows = []
+    for key, output in experiments.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[\w.-]{1,64}", key)
+                or not isinstance(output, Mapping)):
+            continue
+        report = output.get("sandbox_report")
+        code = script(report, "EXPERIMENTING")
+        adopted = report.get("adopted_artifacts") if isinstance(report, Mapping) else None
+        if not code or not isinstance(adopted, list):
+            continue
+        tables = sorted({
+            path for ident in adopted if isinstance(ident, str)
+            if (path := paths.get((ident, "EXPERIMENTING", "table")))
+        })
+        if not tables:
+            continue
+        review = validations.get(key) if isinstance(validations, Mapping) else None
+        checks = review.get("robustness") if isinstance(review, Mapping) else None
+        rows.append((key, code, tables, script(checks, "VALIDATING")))
+    return sorted(rows)
+
+
 def _readme(
     manifest: DeliveryManifest, generated_at: datetime, included: int, failures: int,
     manuscript: Mapping[str, Any] | None, invalid_metadata: bool,
+    branches: list[tuple[str, str, list[str], str]],
 ) -> str:
     """README.txt：中文段 + 英文段，同一组事实；``detail`` / 备注是后端事实文本，原样不译。"""
+    def add_branches(*, english: bool) -> None:
+        if not branches:
+            return
+        lines.extend(["", "Experiment files by branch" if english else "按分支查找实验文件"])
+        for branch, code, tables, validation in branches:
+            lines.append(f"[{branch}]")
+            lines.append(f"  {'Experiment' if english else '实验脚本'}  {code}")
+            for table in tables:
+                lines.append(f"  {'Result' if english else '结果表'}  {table}")
+            if validation:
+                lines.append(f"  {'Validation' if english else '复核脚本'}  {validation}")
+
     delivery = manifest.delivery
     generated = _utc(generated_at)
     reason_zh = "登记摘要缺失、内容与登记信息不一致或不可读" if invalid_metadata else "内容与登记哈希不一致或不可读"
@@ -184,6 +234,7 @@ def _readme(
         for check in delivery.checks:
             mark = "通过" if check.passed else "未过"
             lines.append(f"- [{mark}] {check.label}：{check.detail}")
+    add_branches(english=False)
     lines.extend([
         "",
         f"文件：{included} 个已收录（files/ 目录，逐文件哈希见 SHA256SUMS）；{failures} 个因{reason_zh}而未收录（见 package.json）。",
@@ -215,6 +266,7 @@ def _readme(
         for check in delivery.checks:
             mark = "PASS" if check.passed else "FAIL"
             lines.append(f"- [{mark}] {_check_label_en(check)}: {check.detail}")
+    add_branches(english=True)
     lines.extend([
         "",
         f"Files: {included} included under files/ (per-file hashes in SHA256SUMS); "
@@ -377,6 +429,9 @@ def build_delivery_package(
     read_content: Callable[[str], Optional[bytes]],
     generated_at: datetime | None = None,
     file_names: Mapping[str, str] | None = None,
+    *,
+    experiments: object = None,
+    validations: object = None,
 ) -> DeliveryPackage:
     """成果清单 + 内容读取回调 → 交付包（内存 zip）。
 
@@ -384,6 +439,7 @@ def build_delivery_package(
     也算）。只收录 ``download_url`` 非空的产物；内容 sha256 与登记值不一致的不进包。
     ``file_names`` 给每个产物在包里的文件名（登记名可能是「建模论文草稿」这样的展示名，真实文件名
     在内容 URI 尾部，由调用方给）；缺省用清单里的 name。
+    多分支时，experiments 和 validations 是与清单同次投影的分支回执，仅用于 README 文件指引。
     """
     names = dict(file_names or {})
     stamp = generated_at or _parse_timestamp(_plain(manifest.updated_at))
@@ -486,7 +542,10 @@ def build_delivery_package(
         "skipped_not_ready": skipped,
     }
     invalid_metadata = any(row["verdict"] in (_VERDICT_NO_HASH, _VERDICT_SIZE) for row in report_rows)
-    readme = _readme(manifest, stamp, len(files), len(failures), manuscript, invalid_metadata)
+    branches = _branch_files(manifest, files, experiments, validations)
+    readme = _readme(
+        manifest, stamp, len(files), len(failures), manuscript, invalid_metadata, branches,
+    )
     report = _verification_report(manifest, stamp, report_rows)
 
     buffer = io.BytesIO()

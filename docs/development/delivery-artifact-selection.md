@@ -15,6 +15,8 @@
 
 ## 从原始数据复跑完整实验
 
+新实验用 `script_text_sha256` 登记本轮采用的脚本内容。工作区检验和离线复跑都先核对脚本，文本比较仅统一换行符，产物仍按原始字节验收。`script_path` 为空或登记摘要后缺少路径时，工作区检验停止复跑。只有同时缺少路径和文本摘要的旧任务才按实现语言查找约定入口。
+
 在能读取该次运行数据库和产物目录的后端环境中，选用已完成任务的当前交付包。确认本机适合执行已登记的实验脚本，再运行以下命令。
 
 ```sh
@@ -26,6 +28,14 @@ python tools/verify-raw-experiment-replay.py --run RUN_ID --delivery delivery.zi
 3. 按产物 ID 排出依赖顺序。每个子问题在新目录运行，只读本轮重建的中间文件。按项目容差比较指标，另列耗时差异，采用文件逐个比对 SHA-256。超时参数作用于单次脚本。
 
 每次运行生成独立的 `verification_*/verification.json` 和分支回执。返回码 0 表示复现通过，1 表示核验失败，2 表示参数或运行条件有误。重跑不修改任务，也不重新推理、撰写或审稿。查看 `validation_verdict`、`recorded_robustness` 和 `delivery.audit` 了解原运行的检验与审计结果。单独复算某个历史实验时去掉 `--delivery` 并指定 `--version`，多分支实验再指定 `--lane`。
+
+### 复算已登记的检验
+
+新登记的复核脚本在 `VALIDATING.robustness.script_text_sha256` 保留独立的文本摘要。严格复算先核对采用步骤、文件名、原始字节和文本摘要。旧任务缺少文本摘要时仍核对产物、步骤和交付包。已登记但为空或不符的摘要按失败处理。
+
+单表、单方案的登记计算可在上述命令后加 `--require-registered-checks`。适用范围包括排队模拟、滚动预测、分组多数分类、双指标加权排名和双项组合优化。工具先核对所选方案及复核脚本与交付包的对应关系，再按题意从原表重算，比较重建结果表、汇总指标和待检验假设的观测值。检验编号、阈值、比较方向和假设编号必须与原记录一致。`registered_checks` 列出复核的项目、假设和文件摘要。
+
+有保留意见、未实测假设、缺少原始复核记录或超出支持范围时，严格核验返回 1，失败原因写入本次回执。工具不会更改原审稿结论。复算使用当前版本的登记规则，历史规则无法匹配时也会报告失败。论文内容和排版需另做下节的交付检查。
 
 ## 离线核验交付包
 
@@ -44,5 +54,11 @@ python tools/verify-raw-experiment-replay.py --run RUN_ID --delivery delivery.zi
 报告随当前论文阶段的产物进入正常交付选择和哈希核验流程，不改变G4审批。历史交付包不会被自动改写或补登记；另行只读导出的历史清单应注明来源阶段版本、未登记为运行产物，并核对其论文ID/哈希/生产步骤，不能冒充原包内已有附件。
 
 离线核验器将审稿报告的运行、正文 ID 和哈希与清单所引的论文逐一核对，再核对发现明细和分类计数。如果旧包引用了 PDF，须有通过哈希检查的排版记录指向该 PDF 及其哈希，且论文阶段只有一份 Markdown 正文。旧包可省略审计附件，`--require-audit-details` 要求提供明细。
+
+要定位具体章节和待复核的句子，运行 `python tools/verify-delivery-package.py delivery.zip --show-findings`。此选项要求提供明细，输出 `findings` 和 `semantic_review_status`。默认输出省略原句。多份报告须逐条一致，允许顺序不同。内容、重复次数或语义审稿状态不一致时，核验失败并省略争议明细。
+
+若还要求语义审稿已完成，增加 `--require-semantic-review`。它接受 `checked` 和 `findings`，拒绝未完成、未知或缺少报告的情形。需要同时满足审稿完成和零发现时，可组合使用 `--require-semantic-review --require-clean-audit --show-findings`。若仅因交付条件未达标而失败，仍会输出核对一致的明细，便于定位原因。
+
+实验检验结论单列在 `validation_verdict`，与论文审计和用户确认独立。增加 `--require-validation-pass` 后，只有清单明确记录 `pass` 才满足这项要求。`concerns` 表示仍有疑虑，`fail` 表示检验未通过，`null` 表示没有记录结论。此处读取的是原任务记录，不会重新运行实验。
 
 对单独导出的历史附件，使用 `--audit-report /path/paper-audit-findings.json`。工具标注它是外部附件，核对其与包内论文及审计统计的匹配关系；不会将其写入ZIP，也不会用它覆盖包内无效报告。匹配状态 `matched` 只表示上述一致性检查通过，不认证附件来源、生产步骤声明或问题内容的科学正确性。可同时使用 `--require-confirmed`、`--require-audit-details`；如还要求审计零发现，另加 `--require-clean-audit`。

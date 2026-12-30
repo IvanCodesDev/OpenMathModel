@@ -9,14 +9,24 @@ from __future__ import annotations
 import hashlib
 import json
 import runpy
+from collections.abc import Mapping
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from omm_agent_core.modeling_lanes import LANE_TABLE_SUFFIXES
-from omm_agent_skills.nodes import normalize_language, render_paper_markdown, script_filename
+from omm_agent_core.validation import recorded_script_matches
+from omm_agent_skills.calculation_receipts import replay_registered_checks
+from omm_agent_skills.nodes import (
+    assumptions_to_verify,
+    normalize_language,
+    plan_assumptions,
+    render_paper_markdown,
+    script_filename,
+)
 from omm_agent_skills.static_checks import CLEANING_STATIC_PROFILE, run_static_checks
 from omm_agent_tools import CodeRunSandbox, TaskWorkspace
 from omm_agent_tools.registry import ToolCallContext
@@ -28,11 +38,12 @@ from omm_api.experiment_replay import (
     verified_bytes,
     verified_cleaned_rows,
 )
-from omm_api.orm import ArtifactRow, StageOutputRow, StepRunRow
+from omm_api.orm import ArtifactRow, StageOutputRow, StepRunRow, TaskRunRow
 from omm_api.serialize import artifact_file_name
 from omm_api.stage_outputs import build_stage_outputs
 from omm_api.stage_versions import verified_stage_content
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 STAGES = (
     "PROBLEM_ANALYSIS",
@@ -247,7 +258,10 @@ def _clean(session, run, blobs, stages, outputs, delivered, directory, timeout, 
     )
     if artifact_file_name(code) != script_filename("cleaning", language):
         raise ValueError("Cleaning script does not match the recorded language")
-    script = verified_bytes(blobs, code, 2 << 20).decode("utf-8-sig")
+    source = verified_bytes(blobs, code, 2 << 20)
+    if not recorded_script_matches(cleaning, source):
+        raise ValueError("Cleaning code differs from the recorded script receipt")
+    script = source.decode("utf-8-sig")
     checks = run_static_checks(script, CLEANING_STATIC_PROFILE, language)
     if any(f["severity"] == "major" for f in checks):
         raise ValueError("Cleaning code failed preflight")
@@ -264,6 +278,8 @@ def _clean(session, run, blobs, stages, outputs, delivered, directory, timeout, 
     output = outcome.output or {}
     if not outcome.ok or output.get("exit_code") != 0:
         raise ValueError(f"Cleaning failed: {outcome.error or str(output.get('stderr'))[-640:]}")
+    if output.get("executed_script_sha256") != hashlib.sha256(script.encode("utf-8")).hexdigest():
+        raise ValueError("Cleaning replay did not confirm the submitted script bytes")
     pins = cleaning.get("cleaned_files")
     if pins is None:
         # Old records predate path pins. Resolve each registered table by its
@@ -297,6 +313,8 @@ def _clean(session, run, blobs, stages, outputs, delivered, directory, timeout, 
     summary["cleaning"] = {
         "mode": "rebuilt",
         "code": code.id,
+        "code_sha256": code.sha256,
+        "executed_script_sha256": output["executed_script_sha256"],
         "language": language,
         "inputs": sources,
         "tables": pins,
@@ -304,7 +322,60 @@ def _clean(session, run, blobs, stages, outputs, delivered, directory, timeout, 
     return {pin.artifact_id: (pin, fresh[pin.artifact_id]) for pin in checked}
 
 
-def _run(session, run, settings, directory, path, replay, timeout, summary):
+def _registered_checks(
+    session: Session,
+    run: TaskRunRow,
+    blobs: LocalContentStore,
+    stages: Mapping[str, StageOutputRow],
+    plan_id: str,
+    delivered: Mapping[str, str],
+    generated: Mapping[str, bytes],
+) -> dict[str, Any]:
+    """Recompute the reviewed checks from data only. Never run code from the ZIP."""
+    experiment = stages["EXPERIMENTING"].content
+    stage = stages["VALIDATING"]
+    report = stage.content.get("robustness") or {}
+    script_id = report.get("final_code_artifact")
+    script = session.get(ArtifactRow, script_id) if isinstance(script_id, str) else None
+    if (
+        not script
+        or script.project_id != run.project_id
+        or script.run_id != run.id
+        or script.kind != "code"
+        or artifact_file_name(script) != "validation_checks.py"
+        or not stage.producer_step_id
+        or script.producer_step != stage.producer_step_id
+        or script.sha256 != delivered.get(script.id)
+    ):
+        raise ValueError("Missing adopted verifier in this delivery")
+    # Bind the published code to the exact verifier selected after any repair.
+    # Old deliveries predate the text digest. Their artifact checks still apply.
+    source = verified_bytes(blobs, script)
+    if not recorded_script_matches(report, source):
+        raise ValueError("Adopted verifier differs from the validation script recorded by the run")
+    attachments = experiment["replay_inputs"]["attachments"]
+    if len(attachments) != 1 or len(generated) != 1:
+        raise ValueError("Registered checks require a single source and result table")
+    pin = attachments[0]
+    raw = session.get(ArtifactRow, pin["artifact_id"])
+    if (
+        not raw
+        or raw.project_id != run.project_id
+        or raw.sha256 != pin["sha256"]
+        or raw.sha256 != delivered.get(raw.id)
+    ):
+        raise ValueError("Missing registered source table")
+    focus = assumptions_to_verify(plan_assumptions(stages["MODEL_PLANNING"].content, plan_id))
+    receipt = replay_registered_checks(
+        run.goal, experiment, stage.content, focus, verified_bytes(blobs, raw),
+        next(iter(generated.values())),
+    )
+    return {**receipt, "verifier_sha256": script.sha256}
+
+
+def _run(
+    session, run, settings, directory, path, replay, timeout, summary, require_registered_checks
+):
     blobs = LocalContentStore(settings.artifacts_dir)
     stages = _read_stages(session, run)
     outputs, verification, delivered = _read_delivery(session, run, blobs, path)
@@ -340,6 +411,11 @@ def _run(session, run, settings, directory, path, replay, timeout, summary):
     lanes = experiment.content["lane_outputs"] if branched else {"main": experiment.content}
     if not lanes:
         raise ValueError("No experiment branches")
+    if require_registered_checks:
+        if branched or experiment.content.get("implementation_method") != "registered_calculation":
+            raise ValueError("Registered checks require a single registered calculation")
+        if summary["validation_verdict"] != "pass":
+            raise ValueError("The adopted validation verdict is not pass")
     order = experiment_order(lanes)
     metrics = _delivery_metrics(lanes, branched)
     if metrics != outputs.delivery_manifest.key_metrics:
@@ -414,6 +490,7 @@ def _run(session, run, settings, directory, path, replay, timeout, summary):
             "lane": lane,
             "status": "failed",
             "report": receipt_path.name,
+            "executed_script_sha256": result.get("executed_script_sha256"),
             "metric_count": len(result["recorded_metrics"]),
             "files_verified": 0,
             "metrics_consistent": result["metrics_consistent"],
@@ -421,10 +498,14 @@ def _run(session, run, settings, directory, path, replay, timeout, summary):
         }
         summary["experiments"].append(record)
         if result["status"] != "passed":
-            raise ValueError(f"{lane}: runtime or metric mismatch, see {receipt_path.name}")
+            raise ValueError(f"{lane}: runtime, script or metric mismatch, see {receipt_path.name}")
         paths = lanes[lane].get("adopted_output_paths", {})
         generated = _produced(workspace, paths, delivered)
         record.update(status="passed", files_verified=len(generated))
+        if require_registered_checks:
+            summary["registered_checks"] = _registered_checks(
+                session, run, blobs, stages, summary["plan_id"], delivered, generated,
+            )
         fresh.update((ident, data) for ident, data in generated.items() if ident in dependencies)
     summary["totals"] = {
         "experiments": len(order),
@@ -434,7 +515,9 @@ def _run(session, run, settings, directory, path, replay, timeout, summary):
     }
 
 
-def verify_modeling_run(session, run, settings, destination, path, replay, *, timeout_s):
+def verify_modeling_run(
+    session, run, settings, destination, path, replay, *, timeout_s, require_registered_checks=False
+):
     """A separate receipt and fresh workspace for every attempt, including failed attempts."""
     # Keep room for nested artifact and temporary filenames under Windows MAX_PATH.
     directory = Path(destination) / ("verification_" + uuid4().hex[:12])
@@ -445,9 +528,14 @@ def verify_modeling_run(session, run, settings, destination, path, replay, *, ti
         "status": "running",
         "scope": "Delivery integrity, raw data cleaning and experiment reproducibility.",
     }
+    if require_registered_checks:
+        summary["scope"] += " Recompute the registered comparisons and plan observations."
     receipt.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     try:
-        _run(session, run, settings, directory, path, replay, timeout_s, summary)
+        _run(
+            session, run, settings, directory, path, replay, timeout_s, summary,
+            require_registered_checks,
+        )
         summary["status"] = "passed"
     except (
         ValueError,
