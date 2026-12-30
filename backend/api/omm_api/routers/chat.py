@@ -531,7 +531,14 @@ def start_chat_turn(
             )}
     # 接待结论只属于首页对话（ADR-0024）：任务页有自己的运行状态块
     intake = None if body.scope_id.startswith("run_") else body.intake
-    client = ClientActionSession(body.client_tools) if body.client_tools and not body.opening else None
+    # Only the desktop host supplies a factory. A request cannot opt a web server in.
+    desktop = getattr(request.app.state, "desktop_actions", None)
+    client = None
+    if (desktop and not body.opening and body.text.strip()
+            and (intake is None or (intake.route == "reply" and intake.speech_act not in ("greet", "cancel")))):
+        client = desktop(body.client_tools)
+    elif body.client_tools and not body.opening:
+        client = ClientActionSession(body.client_tools)
     prepared = _prepare_call(body, ctx, db, intake=intake)
     home = body.scope_id.startswith("chat_")
     if home and intake is None:
@@ -545,7 +552,7 @@ def start_chat_turn(
     # 回复 → 动作回执 → 运行的执行步骤，而不是模型还在思考运行就已经重启了。上一轮留下的
     # 待确认提案（取消任务）要在这里带过去，下一句「确认」才有所指。
     control: Optional[dict[str, Any]] = None
-    if not client and body.scope_id.startswith("run_") and not body.opening and body.text.strip():
+    if not body.client_tools and body.scope_id.startswith("run_") and not body.opening and body.text.strip():
         previous = hub.list_scope(db, ctx.user.id, body.scope_id)
         control = {
             "session_factory": request.app.state.db.session_factory,
@@ -584,10 +591,11 @@ def start_chat_turn(
                 if plan.prompt_block and prepared.messages and prepared.messages[0]["role"] == "system":
                     prepared.messages[0]["content"] = f"{prepared.messages[0]['content']}\n\n{plan.prompt_block}"
         chain, route_meta = _resolve_chain(prepared, record_outcome)
-        if client or home or (not body.opening and research_request(body.text, body.web_search)):
+        turn_client = None if plan_slot else client
+        if turn_client or home or (not body.opening and research_request(body.text, body.web_search)):
             steps, allowed_chain = _home_steps(request, user_id, prepared, chain, intake, record_outcome,
                                                body.attachments, body.text, web_only=not home,
-                                               web_search=False if body.opening else body.web_search, client=client)
+                                               web_search=False if body.opening else body.web_search, client=turn_client)
             yield from steps
             chain = allowed_chain()
         upstream = stream_events(

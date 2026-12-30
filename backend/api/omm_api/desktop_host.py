@@ -51,7 +51,7 @@ def _environment() -> None:
     os.environ.update(
         OMM_DESKTOP_SIDECAR="1",
         OMM_AGENT_NODES="real",
-        OMM_WEB_RESEARCH_ENABLED="false",
+        OMM_WEB_RESEARCH_ENABLED="true",
         OMM_MODEL_CATALOG_ENABLED="false",
         OMM_IMPLEMENTATION_LANGUAGES="python",
         # Bound each captured pipe and the model's preview, not file data or
@@ -317,11 +317,13 @@ def diagnostics(settings) -> dict:
 
 
 def _make_app(port: int, workspace: Path, web: Path, key: bytes, ticket: str) -> LocalGate:
+    from .desktop_actions import DesktopActionSession
     from .desktop_workspace import create_local_session, workspace_settings
     from .main import create_app
 
     settings = workspace_settings(workspace, key)
     app = create_app(settings)
+    app.state.desktop_actions = DesktopActionSession
     token = secrets.token_hex(32)
     create_local_session(app.state.db, token)
 

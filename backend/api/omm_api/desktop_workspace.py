@@ -156,7 +156,6 @@ def workspace_settings(root: Path, key: bytes) -> Settings:
         max_concurrent_runs_ceiling=2,
         lane_parallelism=2,
         model_catalog_enabled=False,
-        web_research_enabled=False,
         email_dev_mode=False,
         cors_origins=[],
     )

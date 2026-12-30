@@ -51,9 +51,14 @@ class ResearchRequest:
     notice: str = ""
 
 
+def _web_allowed(selected: bool | None) -> bool:
+    # The desktop checkbox is per turn. Only legacy server clients infer intent from text.
+    return selected is True or (selected is None and os.getenv("OMM_DESKTOP_SIDECAR") != "1")
+
+
 def research_request(question: str, selected: bool | None = None) -> ResearchRequest | None:
     """Only user-authored text enters this decision. Never derive a query from attachments."""
-    if selected is False or not question.strip() or _OFF.search(question):
+    if not _web_allowed(selected) or not question.strip() or _OFF.search(question):
         return None
     urls = tuple(dict.fromkeys(u.rstrip(".,;:!?)]}") for u in _URL.findall(question)))
     if urls:
@@ -363,7 +368,7 @@ class PublicWeb:
     def research(self, question: str, *, selected: bool | None = None,
                  materials: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         citation_input = citation_requests(question, materials or []) if (
-            self.enabled and selected is not False and not _OFF.search(question)
+            self.enabled and _web_allowed(selected) and not _OFF.search(question)
             and (selected or user_doi_request(question) or _SEARCH.search(question) or _URL.search(question))
         ) else None
         if citation_input is not None:
