@@ -225,12 +225,36 @@ class WebAssets(StaticFiles):
 
     async def get_response(self, path, scope):
         resource = Path(path).as_posix()
+        if resource == "_desktop/papers":
+            if scope["method"] != "GET":
+                return Response(status_code=405, headers={"Allow": "GET"})
+            catalog = self.papers.catalog
+            catalog.check()
+            if not catalog.version:
+                return Response(status_code=503)
+            tag = f'"{catalog.version}"'
+            if Headers(scope=scope).get("if-none-match") == tag:
+                return Response(status_code=304)
+            return JSONResponse(catalog.rows, headers={"ETag": tag})
         if resource.startswith("paper-files/"):
             if scope["method"] not in ("GET", "HEAD"):
                 return Response(status_code=405, headers={"Allow": "GET, HEAD"})
-            paper = await asyncio.to_thread(self.papers.lookup, resource.removeprefix("paper-files/"))
+            route = resource.removeprefix("paper-files/")
+            entry = self.papers.index.get(route)
+            if entry is None:
+                return Response(status_code=404)
+            try:
+                paper = await self.papers.resolve(route)
+            except (OSError, RuntimeError):
+                paper = None
             if paper is None:
-                return Response("未找到与目录匹配的本地论文原件。", status_code=404, media_type="text/plain")
+                if not entry.url:
+                    return Response(status_code=404)
+                return Response(
+                    "暂时无法取得通过校验的论文。请联网后重试。",
+                    status_code=503,
+                    media_type="text/plain",
+                )
             return FileResponse(paper, media_type="application/pdf")
         if self.archives and scope["method"] in ("GET", "HEAD"):
             match = re.fullmatch(

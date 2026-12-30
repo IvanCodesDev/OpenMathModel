@@ -6,8 +6,57 @@ import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import type { KnowledgeLibrary } from "./src/types/knowledge-library";
 
 const workspaceRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+// Project the same snapshot in dev and production. Vite's JSON loader turns
+// each projection into a lazy module, so a directory only makes one request.
+// Keep the original array order: detail links use source indices.
+function knowledgeCatalogs(): Plugin {
+  const snapshot = resolve(workspaceRoot, "apps/web/src/data/knowledge-library.json");
+  const project = <T extends object>(items: T[], fields: (keyof T)[]) =>
+    items.map(item => Object.fromEntries(fields.map(key => [key, item[key]])));
+
+  return {
+    name: "knowledge-catalogs",
+    enforce: "pre",
+    async load(id) {
+      const [file, query] = id.split("?");
+      if (!query || !query.includes("catalog=") || resolve(file) !== snapshot) return;
+      const catalog = new URLSearchParams(query).get("catalog");
+      const { problems, papers } = JSON.parse(await readFile(snapshot, "utf8")) as KnowledgeLibrary;
+      switch (catalog) {
+        case "problems":
+          return JSON.stringify({
+            problems: project(problems, [
+              "id", "code", "title", "competition", "category", "year", "problem_type",
+              "modeling_directions", "keywords", "data_requirement",
+            ]),
+          });
+        case "problem-detail":
+          return JSON.stringify({ problems });
+        case "methods":
+          return JSON.stringify({
+            problems: project(problems, ["id", "code", "title"]),
+            papers: project(papers, ["problem_id", "title", "award", "team_id", "problem_code"]),
+          });
+        case "papers":
+          return JSON.stringify({
+            problems: project(problems, ["id", "title", "problem_type", "keywords"]),
+            papers: project(papers, [
+              "title", "record_type", "problem_code", "competition", "category", "year",
+              "award", "distinctions", "institution", "team_id", "models", "innovation", "summary",
+              "page_count", "full_text_url", "local_pdf_path", "source_file_bytes", "problem_id", "access_scope",
+            ]),
+          });
+        default:
+          throw new Error(`Unknown knowledge catalog: ${catalog}`);
+      }
+    },
+  };
+}
+
 const apiTarget = process.env.OMM_API_PROXY_TARGET ?? "http://127.0.0.1:8000";
 const paperCacheRoot = resolve(
   workspaceRoot,
@@ -344,7 +393,7 @@ const apiProxy = {
 };
 
 export default defineConfig({
-  plugins: [localDevelopmentResources(), react()],
+  plugins: [knowledgeCatalogs(), localDevelopmentResources(), react()],
   worker: { format: "es" },
   optimizeDeps: {
     include: ["quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"],

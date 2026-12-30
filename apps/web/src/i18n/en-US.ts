@@ -1545,6 +1545,9 @@ const LIBRARY: Record<string, string> = {
     "failed to render. Use the full PDF link below.",
   "页渲染失败": "failed to render",
   "论文正文加载失败": "Could not load the paper",
+  "该论文暂无可用原件": "The original paper is currently unavailable",
+  "请检查网络后重新打开论文。已缓存的论文可离线阅读。":
+    "Check your connection and reopen the paper. Cached papers are available offline.",
   "请使用下方完整 PDF 入口查看原文。": "Use the full PDF link below to read the original.",
   "完整论文 PDF 加载失败": "Could not load the full PDF",
   "知识库加载失败：HTTP": "Knowledge library failed to load: HTTP",

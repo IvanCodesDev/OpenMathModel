@@ -27,20 +27,9 @@ import "./accessibility.css";
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Missing #root application mount point.");
 
-/** 只有这些路由会读取赛题/论文数据，其余页面不必为 2MB 的知识库买单。 */
-const KNOWLEDGE_ROUTES = new Set([
-  "/library/problems",
-  "/library/problems/detail",
-  "/library/papers",
-  "/library/papers/detail",
-  "/library/methods",
-]);
-
 const path = window.location.pathname.replace(/(.)\/$/, "$1");
-if (KNOWLEDGE_ROUTES.has(path)) {
-  // 渲染是同步的，数据必须先到位，否则列表会闪空。
-  await preloadKnowledgeLibrary();
-}
+// 目录标记是同步生成的，只等待当前页面所需的数据。
+if (path.startsWith("/library/")) await preloadKnowledgeLibrary(path);
 
 // 必须早于首屏渲染：翻译器要在 React 插入节点前接管，否则会先闪一帧中文。
 initInterfaceLocale();

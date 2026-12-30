@@ -1,16 +1,19 @@
-"""Read indexed paper originals locally without redistributing them in desktop builds."""
+"""Resolve indexed originals locally first, then from their public sources."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from omm_agent_core.stream_digest import update_digest
 from omm_agent_tools.knowledge import resolve_library_path
 
 _MCM = "github/Jackksonns-MCM-ICM-Outstanding-Papers/papers"
@@ -22,6 +25,7 @@ class Paper:
     source: str
     size: int
     digest: str
+    url: str = ""
 
     def matches(self, path: Path) -> bool:
         if not path.is_file() or path.stat().st_size != self.size:
@@ -35,7 +39,7 @@ class Paper:
             if b"%PDF-" not in stream.read(1024):
                 return False
             stream.seek(0)
-            hashlib.file_digest(stream, lambda: h)
+            update_digest(stream, h)
         return h.hexdigest() == self.digest
 
 
@@ -61,20 +65,26 @@ def _paths(row: dict[str, Any]) -> tuple[str, str] | None:
     if national and path.startswith("/zhanwen/MathModel/blob/"):
         year, group, name = national.groups()
         group = group if group and re.fullmatch("[A-F]", group) else name[0].upper()
-        if group in "ABCDEF":
+        if group in "ABCDEF" and re.fullmatch(r"[\w. ()+_-]+\.pdf", name):
             route = f"{year}/{group}/{name}"
             return route, f"{_CUMCM}/{route}"
     return None
 
 
-def paper_index() -> dict[str, Paper]:
+def bundled_library() -> dict:
     library = resolve_library_path()
     if library is None:
         return {}
     try:
-        rows = json.loads(library.read_text(encoding="utf-8"))["papers"]
-    except (OSError, ValueError, KeyError, TypeError):
+        data = json.loads(library.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
         return {}
+
+
+def paper_index(rows=None) -> dict[str, Paper]:
+    if rows is None:
+        rows = bundled_library().get("papers")
     if not isinstance(rows, list):
         return {}
     result = {}
@@ -83,7 +93,9 @@ def paper_index() -> dict[str, Paper]:
             continue
         size = row.get("source_file_bytes")
         digest = row.get("source_sha256") or row.get("source_git_blob_sha") or ""
-        if not isinstance(size, int) or size < 1 or not isinstance(digest, str):
+        url = row.get("full_text_url") or ""
+        if (type(size) is not int or not 1 <= size <= 128 * 1024**2
+                or not isinstance(digest, str) or not isinstance(url, str)):
             continue
         if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", digest):
             continue
@@ -93,7 +105,7 @@ def paper_index() -> dict[str, Paper]:
             continue
         if paths:
             route, source = paths
-            result[route] = Paper(source, size, digest)
+            result[route] = Paper(source, size, digest, url)
     return result
 
 
@@ -108,22 +120,53 @@ class DesktopPapers:
     def __init__(self, workspace: Path, web: Path) -> None:
         self.files = workspace.resolve() / "paper-files"
         self.sources = checkout_sources(web.resolve())
+        self.cache = workspace.resolve() / "paper-cache"
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._slots = asyncio.Semaphore(3)
 
     @cached_property
+    def catalog(self):
+        from .desktop_paper_catalog import Catalog
+
+        return Catalog(self.cache)
+
+    @property
     def index(self) -> dict[str, Paper]:
-        return paper_index()
+        return self.catalog.index
 
     def lookup(self, route: str) -> Path | None:
         paper = self.index.get(route)
         if not paper:
             return None
-        for root, key in ((self.files, route), (self.sources, paper.source)):
+        for root, key in (
+            (self.files, route),
+            (self.sources, paper.source),
+            (self.cache, paper.digest + ".pdf"),
+        ):
             if root is None:
                 continue
             try:
                 path = root / key
                 if path.resolve(strict=True) == path and paper.matches(path):
+                    if root == self.cache:
+                        with suppress(OSError):
+                            path.touch(exist_ok=True)
                     return path
             except (OSError, RuntimeError):
                 continue
         return None
+
+    async def resolve(self, route: str) -> Path | None:
+        from .desktop_paper_download import BUNDLES, fetch
+
+        paper = self.index.get(route)
+        if not paper:
+            return None
+        key = paper.url if paper.url in BUNDLES else paper.digest
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            local = await asyncio.to_thread(self.lookup, route)
+            if local or not paper.url:
+                return local
+            async with self._slots:
+                await asyncio.to_thread(fetch, self.cache, paper, self.index)
+            return await asyncio.to_thread(self.lookup, route)

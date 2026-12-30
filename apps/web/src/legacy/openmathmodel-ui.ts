@@ -3,7 +3,6 @@ import type { ScreenId } from "../types/screens";
 import { openAttachmentMenu } from "../device-tools/composer";
 import { snapshotTools } from "../device-tools/runtime";
 import { bindPaperFilterWheels } from "../integration/paper-filter-wheels";
-import type { KnowledgeLibrary } from "../types/knowledge-library";
 import { methodCategories, methodLibrary } from "../data/method-library";
 import {
   buildDiagnosticReport,
@@ -988,10 +987,13 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       </section>`;
   }
 
-  // 2MB 的赛题库改由 preloadKnowledgeLibrary 原地填充，使它能拆成独立 chunk 而不进主包。
-  // 保持同一个数组引用，下游的 map/find/length 调用无需改动。
-  const problems = [];
-  const papers = [];
+  // 同一窗口内可以先引用赛题再引用论文，不能用数组是否为空判断正文是否齐备。
+  let problems = [];
+  let papers = [];
+  let loadedCatalog = "";
+  const desktopLibrary = document.documentElement.hasAttribute("data-omm-desktop");
+  let desktopSnapshot;
+  let refreshPaperDirectory;
   // 页签顺序：国赛、美赛固定排最前（产品要求），其余分类按数据出现顺序跟在后面。
   const problemTabs = () => {
     const pinned = ["国赛", "美赛"];
@@ -1084,12 +1086,13 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       return [];
     }
   };
-  const paperPdfSources = paper => [...new Set([
+  const paperPdfSources = paper => desktopLibrary ? [localPaperPdfUrl(paper)].filter(Boolean) : [...new Set([
     localPaperPdfUrl(paper),
     ...jsDelivrPaperPdfUrls(paper),
     remotePaperPdfUrl(paper),
   ].filter(Boolean))];
-  const paperPdfUrl = paper => paperPdfSources(paper)[0] || "";
+  // 列表只检查可读性，命中第一个来源后无需为每篇论文生成其余镜像地址。
+  const paperPdfUrl = paper => localPaperPdfUrl(paper) || jsDelivrPaperPdfUrls(paper)[0] || remotePaperPdfUrl(paper) || "";
   const archivedPaperTopics = {
     "2021-A": "相关矩阵组的低复杂度计算和存储",
     "2021-B": "空气质量二次预报",
@@ -1110,11 +1113,11 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     return (codeMatch?.[1] || /^[A-F]/i.exec(paperIdentifier(paper))?.[0] || "—").toUpperCase();
   };
   const paperProblem = paper => problems.find(problem => problem.id === paper.problem_id);
-  const paperDisplayTitle = paper => {
+  const paperDisplayTitle = (paper, problem = paperProblem(paper)) => {
     const rawTitle = String(paper.title || "").trim();
     const looksLikeIdentifier = !rawTitle || rawTitle === paperIdentifier(paper) || /^[A-F]?\d{8,}$/i.test(rawTitle);
     const archivedTopic = archivedPaperTopics[`${paper.year}-${paperGroup(paper)}`];
-    return looksLikeIdentifier ? (paperProblem(paper)?.title || archivedTopic || `${paper.year} 年 ${paperGroup(paper)} 题获奖论文`) : rawTitle;
+    return looksLikeIdentifier ? (problem?.title || archivedTopic || `${paper.year} 年 ${paperGroup(paper)} 题获奖论文`) : rawTitle;
   };
   // 奖项名本身看不出比赛（"优秀论文" 是研究生赛的、"Outstanding Winner" 是美赛的），
   // 所以比赛必须作为独立的第一维度显式给出，而不是让读者从奖项去反推。
@@ -1150,17 +1153,48 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     return `${group} 题`;
   };
   const paperAwardLabel = paper => String(paper.award || paper.category || "").trim();
-  const paperEntries = () => papers
-    .map((paper, index) => ({
-      paper,
-      index,
-      problem: paperProblem(paper),
-      displayTitle: paperDisplayTitle(paper),
-      group: paperGroup(paper),
-      competition: paperCompetitionKey(paper),
-      award: paperAwardLabel(paper),
-    }))
-    .filter(({ paper }) => paper.record_type === "paper" && paper.access_scope === "linked_content" && paperPdfUrl(paper));
+  // 同一份只读知识库供筛选轮、搜索、分页和详情共用。保留原始下标作为详情地址。
+  let indexedPapers;
+  const paperEntries = () => {
+    if (!papers.length) return [];
+    if (indexedPapers) return indexedPapers;
+    const entries = [];
+    papers.forEach((p, index) => {
+      if (p.record_type !== "paper" || p.access_scope !== "linked_content" || !paperPdfUrl(p)) return;
+      const problem = paperProblem(p);
+      const displayTitle = paperDisplayTitle(p, problem);
+      const competition = paperCompetitionKey(p);
+      const award = paperAwardLabel(p);
+      const searchText = [
+        displayTitle, p.title, p.team_id, p.problem_code, competition, p.competition, p.year, award,
+        p.institution, problem?.problem_type, ...(problem?.keywords || []), ...p.distinctions, ...p.models,
+      ].filter(Boolean).join(" ");
+      entries.push({ paper: p, index, problem, displayTitle, group: paperGroup(p), competition, award, searchText });
+    });
+    if (desktopLibrary) entries.sort((a, b) => b.paper.year - a.paper.year);
+    indexedPapers = entries;
+    return entries;
+  };
+
+  // 只为当前页生成行，详情下标和收藏始终对应原始记录。
+  const bookmarkButton = (label, saved) => `
+    <button class="row-star${saved ? " saved" : ""}" aria-pressed="${saved}" data-action="resource-bookmark" aria-label="收藏 ${escapeHtml(label)}">${saved ? '<i class="ph-fill ph-star"></i>' : icon("star")}</button>`;
+  const problemRow = ({ problem: p, index, searchText }, saved) => `<tr class="problem-item" data-resource-index="${index}" data-resource-category="${escapeHtml(p.category)}" data-problem-competition="${escapeHtml(p.competition)}" data-problem-year="${escapeHtml(p.year)}" data-problem-type="${escapeHtml(p.problem_type)}" data-problem-directions="${escapeHtml((p.modeling_directions || []).join("|"))}" data-resource-search="${escapeHtml(searchText)}" data-saved="${saved}" tabindex="0" role="link" aria-label="查看赛题：${escapeHtml(p.code)} ${escapeHtml(p.title)}">
+      <td><div class="resource-title-cell"><div class="problem-title-copy"><strong>${escapeHtml(p.title)}</strong><span>${escapeHtml(p.code)} · ${escapeHtml(p.competition)}</span></div></div></td>
+      <td class="problem-year-cell">${escapeHtml(p.year)}</td>
+      <td><span class="problem-type-badge">${escapeHtml(p.problem_type)}</span></td>
+      <td class="problem-data-cell">${escapeHtml(problemDataSummary(p))}</td>
+      <td>${bookmarkButton(p.code, saved)}</td>
+    </tr>`;
+  const paperRow = ({ paper: p, index: sourceIndex, problem, displayTitle, group, competition, award, searchText }, saved) => {
+    return `<tr class="paper-item" data-resource-index="${sourceIndex}" data-resource-category="${escapeHtml(award)}" data-paper-competition="${escapeHtml(competition)}" data-paper-year="${escapeHtml(p.year)}" data-paper-group="${escapeHtml(group)}" data-resource-search="${escapeHtml(searchText)}" data-saved="${saved}" tabindex="0" role="link" aria-label="阅读论文：${escapeHtml(displayTitle)}，编号 ${escapeHtml(paperIdentifier(p))}">
+      <td><div class="paper-primary-cell"><strong>${escapeHtml(displayTitle)}</strong><span>论文编号 ${escapeHtml(paperIdentifier(p))}　·　${escapeHtml(p.problem_code)}</span></div></td>
+      <td><div class="paper-topic-cell"><span class="paper-competition-badge">${escapeHtml(competition)}</span>${group === "—" ? "" : `<span class="paper-group-badge">${escapeHtml(paperGroupLabel(competition, group))}</span>`}<span>${escapeHtml(problem?.problem_type || "")}</span></div></td>
+      <td><span class="paper-award-badge">${escapeHtml(award)}</span></td>
+      <td><div class="paper-access-cell">${createFileIcon("paper.pdf").outerHTML}<span><strong>完整 PDF</strong><small>${escapeHtml(formatFileSize(p.source_file_bytes) || "在线阅读")}</small></span></div></td>
+      <td>${bookmarkButton(displayTitle, saved)}</td>
+    </tr>`;
+  };
   const paperCompetitionTabs = () => {
     const pinned = ["国赛", "美赛", "研究生赛"];
     const seen = [...new Set(paperEntries().map(({ competition }) => competition))];
@@ -1205,13 +1239,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
           <table class="resource-table problem-resource-table">
             <thead><tr><th>题目</th><th>年份</th><th>问题类型</th><th>数据附件</th><th>收藏</th></tr></thead>
             <tbody data-problem-list>
-              ${problems.map((p,i)=>`<tr class="problem-item" data-resource-index="${i}" data-resource-category="${escapeHtml(p.category)}" data-problem-competition="${escapeHtml(p.competition)}" data-problem-year="${p.year}" data-problem-type="${escapeHtml(p.problem_type)}" data-problem-directions="${escapeHtml((p.modeling_directions || []).join("|"))}" data-resource-search="${escapeHtml([p.code,p.title,p.competition,p.category,p.year,p.problem_type,...p.keywords,...p.modeling_directions].join(" "))}" data-saved="false" tabindex="0" role="link" aria-label="查看赛题：${escapeHtml(p.code)} ${escapeHtml(p.title)}">
-                <td><div class="resource-title-cell"><div class="problem-title-copy"><strong>${escapeHtml(p.title)}</strong><span>${escapeHtml(p.code)} · ${escapeHtml(p.competition)}</span></div></div></td>
-                <td class="problem-year-cell">${p.year}</td>
-                <td><span class="problem-type-badge">${escapeHtml(p.problem_type)}</span></td>
-                <td class="problem-data-cell">${escapeHtml(problemDataSummary(p))}</td>
-                <td><button class="row-star" data-action="resource-bookmark" aria-label="收藏 ${escapeHtml(p.code)}">${icon("star")}</button></td>
-              </tr>`).join("")}
               <tr class="paper-empty-row" data-problem-empty hidden><td colspan="5">${icon("magnifying-glass")}<strong>没有符合条件的赛题</strong><span>调整筛选、分类或搜索词后再试。</span></td></tr>
             </tbody>
           </table>
@@ -1265,13 +1292,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
           <table class="resource-table paper-resource-table">
             <thead><tr><th>研究主题与论文编号</th><th>比赛与题组</th><th>奖项</th><th>正文</th><th>收藏</th></tr></thead>
             <tbody data-paper-list>
-              ${entries.map(({ paper: p, index: sourceIndex, problem, displayTitle, group, competition, award })=>`<tr class="paper-item" data-resource-index="${sourceIndex}" data-resource-category="${escapeHtml(award)}" data-paper-competition="${escapeHtml(competition)}" data-paper-year="${p.year}" data-paper-group="${escapeHtml(group)}" data-resource-search="${escapeHtml([displayTitle,p.title,p.team_id,p.problem_code,competition,p.competition,p.year,award,p.institution,problem?.problem_type,...(problem?.keywords || []),...p.distinctions,...p.models].filter(Boolean).join(" "))}" data-saved="false" tabindex="0" role="link" aria-label="阅读论文：${escapeHtml(displayTitle)}，编号 ${escapeHtml(paperIdentifier(p))}">
-                <td><div class="paper-primary-cell"><strong>${escapeHtml(displayTitle)}</strong><span>论文编号 ${escapeHtml(paperIdentifier(p))}　·　${escapeHtml(p.problem_code)}</span></div></td>
-                <td><div class="paper-topic-cell"><span class="paper-competition-badge">${escapeHtml(competition)}</span>${group === "—" ? "" : `<span class="paper-group-badge">${escapeHtml(paperGroupLabel(competition, group))}</span>`}<span>${escapeHtml(problem?.problem_type || "")}</span></div></td>
-                <td><span class="paper-award-badge">${escapeHtml(award)}</span></td>
-                <td><div class="paper-access-cell">${createFileIcon("paper.pdf").outerHTML}<span><strong>完整 PDF</strong><small>${escapeHtml(formatFileSize(p.source_file_bytes) || "在线阅读")}</small></span></div></td>
-                <td><button class="row-star" data-action="resource-bookmark" aria-label="收藏 ${escapeHtml(displayTitle)}">${icon("star")}</button></td>
-              </tr>`).join("")}
               <tr class="paper-empty-row" data-paper-empty hidden><td colspan="5">${icon("magnifying-glass")}<strong>没有符合条件的论文</strong><span>调整比赛、年份、题组或搜索词后再试。</span></td></tr>
             </tbody>
           </table>
@@ -1391,7 +1411,16 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
   }
 
   function selectedPaperResource() {
+    const id = new URLSearchParams(window.location.search).get("paper");
+    if (desktopLibrary && id) {
+      const index = papers.findIndex(paper => paper.id === id);
+      if (index >= 0) return { item: papers[index], index };
+      if (desktopSnapshot) return { item: { title: "该论文暂无可用原件", team_id: id, problem_code: "", award: "" }, index: -1 };
+    }
     const requested = Number(new URLSearchParams(window.location.search).get("index"));
+    if (desktopLibrary && papers[requested]?.record_type === "unavailable") {
+      return { item: { title: "该论文暂无可用原件", problem_code: "", award: "" }, index: requested };
+    }
     if (Number.isInteger(requested) && requested >= 0 && requested < papers.length && paperPdfUrl(papers[requested])) {
       return { item: papers[requested], index: requested };
     }
@@ -2663,10 +2692,11 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         haystack: `${method.name} ${method.subtitle} ${method.category}`.toLowerCase(),
       }));
     } else {
-      if (!problems.length) {
+      const catalog = libraryLabel === "赛题库" ? "/library/problems/detail" : "/library/papers";
+      if (loadedCatalog !== catalog) {
         toast(t("正在加载知识库…"));
         try {
-          await preloadKnowledgeLibrary();
+          await preloadKnowledgeLibrary(catalog);
         } catch {
           toast(t("知识库加载失败，请稍后重试"));
           return;
@@ -4598,7 +4628,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       }
       if (action === "editor-check") runPaperCheck();
       if (action === "experiment-filter") popupMenu(target, ["全部", "已完成", "进行中", "失败"]);
-      if (action === "page-size") popupMenu(target, ["15 条/页", "20 条/页", "50 条/页"]);
       if (action === "rerun") {
         target.disabled = true; target.textContent = "运行中 0%";
         let value = 0; const timer = setInterval(() => { value += 20; target.textContent = `运行中 ${value}%`; if (value >= 100) { clearInterval(timer); target.disabled = false; target.innerHTML = `${icon("arrow-clockwise")} 重新运行`; toast("实验重新运行完成"); } }, 240);
@@ -4613,17 +4642,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       if (action === "ai-edit") { target.closest(".ai-prompt").textContent = "Agent 正在检查本章逻辑与表达……"; setTimeout(() => toast("检查完成：未发现严重问题"), 700); }
       if (action === "full-case") modal("完整案例", "<p>案例包含题目解析、变量定义、模型建立、求解流程、敏感性分析和可复现代码。</p>");
       if (action === "bookmark") { target.classList.toggle("blue"); target.innerHTML = target.classList.contains("blue") ? `${icon("star-fill")} 已收藏` : `${icon("star")} 收藏`; }
-      if (action === "resource-bookmark") {
-        const row = target.closest("tr");
-        const saved = row?.dataset.saved !== "true";
-        if (row) row.dataset.saved = String(saved);
-        row?.querySelectorAll('[data-action="resource-bookmark"]').forEach(button => {
-          button.classList.toggle("saved", saved);
-          button.setAttribute("aria-pressed", String(saved));
-          button.innerHTML = saved ? '<i class="ph-fill ph-star"></i>' : icon("star");
-        });
-        toast(saved ? "已加入收藏" : "已取消收藏");
-      }
       if (action === "detail-bookmark") {
         const saved = target.getAttribute("aria-pressed") !== "true";
         target.setAttribute("aria-pressed", String(saved));
@@ -4789,9 +4807,16 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     const bindResourceDirectory = kind => {
       const rowSelector = kind === "problem" ? ".problem-item" : ".paper-item";
       const searchSelector = kind === "problem" ? "[data-problem-search]" : "[data-paper-search]";
-      const rows = $$(rowSelector);
+      const list = $(kind === "paper" ? "[data-paper-list]" : "[data-problem-list]");
+      const savedIndices = new Set();
+      const renderRow = kind === "paper" ? paperRow : problemRow;
+      let entries = kind === "paper" ? paperEntries() : problems.map((p, index) => ({
+        problem: p, index,
+        searchText: [p.code, p.title, p.competition, p.category, p.year, p.problem_type, ...p.keywords, ...p.modeling_directions].join(" "),
+      }));
+      const emptyRow = $(kind === "paper" ? "[data-paper-empty]" : "[data-problem-empty]", list);
       const tabs = $$(`[data-resource-kind="${kind}"]`);
-      const pageSize = kind === "paper" ? 10 : RESOURCE_PAGE_SIZE;
+      let pageSize = kind === "paper" ? 10 : RESOURCE_PAGE_SIZE;
       const paperYearSelect = kind === "paper" ? $("[data-paper-year-select]") : null;
       const paperYearOptions = paperYearSelect ? $$("[data-select-option]", paperYearSelect) : [];
       const paperCompetitionFilters = kind === "paper" ? $$('[data-paper-competition-filter]') : [];
@@ -4840,26 +4865,28 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
           field: wrapper.dataset.problemFilter,
           value: $$("[data-select-option]", wrapper).find(option => option.getAttribute("aria-selected") === "true")?.dataset.selectOption || "",
         })).filter(({ value }) => value);
-        const matches = [];
-        rows.forEach(row => {
-          const matchesSearch = !query || row.dataset.resourceSearch.toLowerCase().includes(query);
-          const matchesCategory = selected === "全部赛题" || selected === "全部" || selected === "按赛题" || selected === "按模型"
-            || (selected === "收藏" ? row.dataset.saved === "true" : row.dataset.resourceCategory === selected);
-          const matchesYear = kind !== "paper" || !selectedYear || row.dataset.paperYear === selectedYear;
-          const matchesCompetition = kind !== "paper" || !selectedCompetition || row.dataset.paperCompetition === selectedCompetition;
-          const matchesGroup = kind !== "paper" || !selectedGroup || row.dataset.paperGroup === selectedGroup;
-          const matchesProblemFilters = problemFilters.every(({ field, value }) => {
-            if (field === "competition") return row.dataset.problemCompetition === value;
-            if (field === "year") return row.dataset.problemYear === value;
-            if (field === "type") return row.dataset.problemType === value;
-            return (row.dataset.problemDirections || "").split("|").includes(value);
+        const matches = entries.filter(entry => {
+          if (query && !entry.searchText.toLowerCase().includes(query)) return false;
+          if (kind === "paper") {
+            return (!selectedCompetition || entry.competition === selectedCompetition)
+              && (!selectedYear || String(entry.paper.year) === selectedYear)
+              && (!selectedGroup || entry.group === selectedGroup)
+              && (selected === "全部" || entry.award === selected);
+          }
+          const { problem, index } = entry;
+          if (selected === "收藏" ? !savedIndices.has(index) : selected !== "全部赛题" && selected !== problem.category) return false;
+          return problemFilters.every(({ field, value }) => {
+            if (field === "competition") return problem.competition === value;
+            if (field === "year") return String(problem.year) === value;
+            if (field === "type") return problem.problem_type === value;
+            return problem.modeling_directions.includes(value);
           });
-          if (matchesSearch && matchesCategory && matchesYear && matchesCompetition && matchesGroup && matchesProblemFilters) matches.push(row);
-          row.hidden = true;
         });
         const pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
         currentPage = Math.min(Math.max(1, currentPage), pageCount);
-        matches.slice((currentPage - 1) * pageSize, currentPage * pageSize).forEach(row => { row.hidden = false; });
+        const page = matches.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+        $$(rowSelector, list).forEach(row => row.remove());
+        emptyRow.insertAdjacentHTML("beforebegin", page.map(entry => renderRow(entry, savedIndices.has(entry.index))).join(""));
         const copy = $("[data-resource-page-copy]");
         if (copy) copy.textContent = `共 ${matches.length} ${kind === "problem" ? "题" : "篇"} · 第 ${currentPage}/${pageCount} 页`;
         const resultCopy = kind === "paper" ? $("[data-paper-result-copy]") : null;
@@ -4877,7 +4904,6 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
             : '<span class="paper-filter-empty">未设置筛选条件</span>';
           syncPaperWheels();
         }
-        const emptyRow = kind === "paper" ? $("[data-paper-empty]") : $("[data-problem-empty]");
         if (emptyRow) emptyRow.hidden = matches.length > 0;
         renderPagination(pageCount);
       };
@@ -4967,18 +4993,45 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
       });
       const openResourceDetail = row => {
         const route = kind === "problem" ? routes.problemDetail : routes.paperDetail;
-        window.location.href = `${route}?index=${row.dataset.resourceIndex || 0}`;
+        const index = row.dataset.resourceIndex || 0;
+        const id = kind === "paper" && desktopLibrary && papers[index]?.id;
+        window.location.href = `${route}?index=${index}${id ? "&paper=" + encodeURIComponent(id) : ""}`;
       };
-      rows.forEach(row => {
-        row.addEventListener("click", event => {
-          if (event.target.closest("button")) return;
-          openResourceDetail(row);
+      const pageSizeButton = $('[data-action="page-size"]');
+      pageSizeButton?.addEventListener("click", () => {
+        popupMenu(pageSizeButton, ["15 条/页", "20 条/页", "50 条/页"], choice => {
+          pageSize = Number.parseInt(choice, 10);
+          pageSizeButton.innerHTML = `${choice} ${icon("caret-down")}`;
+          currentPage = 1;
+          applyResourceFilters();
         });
-        row.addEventListener("keydown", event => {
-          if (event.key !== "Enter") return;
-          event.preventDefault();
-          openResourceDetail(row);
-        });
+      });
+      // 翻页后会替换表格行，由稳定的 tbody 接收鼠标和键盘事件。
+      list.addEventListener("click", event => {
+        const row = event.target.closest(rowSelector);
+        if (!row) return;
+        const button = event.target.closest('[data-action="resource-bookmark"]');
+        if (!button) {
+          if (!event.target.closest("button")) openResourceDetail(row);
+          return;
+        }
+        const index = Number(row.dataset.resourceIndex);
+        const saved = !savedIndices.has(index);
+        if (saved) savedIndices.add(index);
+        else savedIndices.delete(index);
+        row.dataset.saved = String(saved);
+        button.classList.toggle("saved", saved);
+        button.setAttribute("aria-pressed", String(saved));
+        button.innerHTML = saved ? '<i class="ph-fill ph-star"></i>' : icon("star");
+        if (!saved && tabs.some(tab => tab.classList.contains("active") && tab.dataset.resourceTab === "收藏")) {
+          applyResourceFilters();
+        }
+        toast(saved ? "已加入收藏" : "已取消收藏");
+      });
+      list.addEventListener("keydown", event => {
+        if (event.key !== "Enter" || !event.target.matches(rowSelector)) return;
+        event.preventDefault();
+        openResourceDetail(event.target);
       });
       // 数字按钮每次筛选后重建，所以监听挂在容器上，而不是挂在按钮本身。
       $("[data-resource-pagination]")?.addEventListener("click", event => {
@@ -4992,6 +5045,14 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
         toast(`已切换到第 ${currentPage} 页`);
       });
       applyResourceFilters();
+      if (kind === "paper" && desktopLibrary) {
+        refreshPaperDirectory = () => {
+          if (!list.isConnected || loadedCatalog !== routes.papers) return;
+          entries = paperEntries();
+          $(".paper-library-total strong").textContent = String(entries.length);
+          applyResourceFilters();
+        };
+      }
     };
 
     if (screen === "projects") {
@@ -5127,19 +5188,62 @@ import { mountWorkflowEmptyStates } from "../integration/workflow-empty";
     }
   }
 
-/**
- * 赛题库约 2MB，静态 import 会把它焊进主 chunk。用 `?url` 让 Vite 把它作为静态资源
- * 输出，再运行时 fetch：JSON 不再参与 JS 打包，由浏览器原生解析并独立缓存。
- * 只有真正用到赛题数据的页面才需要 await，其余页面完全不必下载。
- */
-export async function preloadKnowledgeLibrary(): Promise<void> {
-  if (problems.length) return;
-  const { default: url } = await import("../data/knowledge-library.json?url");
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`知识库加载失败：HTTP ${response.status}`);
-  const library = (await response.json()) as KnowledgeLibrary;
-  problems.push(...library.problems);
-  papers.push(...library.papers);
+// 各模块由 Vite 从同一份快照生成；只在加载成功后替换当前目录。
+const catalogLoaders = new Map([
+  ["/library/problems", () => import("../data/knowledge-library.json?catalog=problems")],
+  ["/library/problems/detail", () => import("../data/knowledge-library.json?catalog=problem-detail")],
+  ["/library/methods", () => import("../data/knowledge-library.json?catalog=methods")],
+  ["/library/papers", () => import("../data/knowledge-library.json?catalog=papers")],
+]);
+
+async function readDesktopPapers() {
+  try {
+    const response = await fetch("/_desktop/papers", {
+      headers: desktopSnapshot ? { "If-None-Match": desktopSnapshot.tag } : {},
+    });
+    if (!response.ok) return;
+    const rows = await response.json();
+    if (Array.isArray(rows)) return { tag: response.headers.get("ETag"), rows };
+  } catch {
+    // The bundled snapshot is usable when the local host is restarting.
+  }
+}
+
+if (desktopLibrary) {
+  const checkPapers = async () => {
+    if (document.hidden || location.pathname !== routes.papers || loadedCatalog !== routes.papers) return;
+    const snapshot = await readDesktopPapers();
+    if (!snapshot || loadedCatalog !== routes.papers || location.pathname !== routes.papers) return;
+    desktopSnapshot = snapshot;
+    papers = snapshot.rows;
+    indexedPapers = undefined;
+    refreshPaperDirectory?.();
+  };
+  window.setTimeout(checkPapers, 6_000);
+  window.setInterval(checkPapers, 60_000);
+  document.addEventListener("visibilitychange", checkPapers);
+}
+
+async function prepareCatalog(path: string) {
+  const catalog = path === "/library/papers/detail" ? "/library/papers" : path;
+  const load = catalogLoaders.get(catalog);
+  if (!load || loadedCatalog === catalog) return () => {};
+  const { default: library } = await load();
+  const snapshot = desktopLibrary && catalog === routes.papers
+    ? desktopSnapshot ?? await readDesktopPapers() : undefined;
+  // 快速切换时旧请求也可能完成，只有最终显示的页面才能接管数据。
+  return () => {
+    problems = library.problems;
+    if (snapshot) desktopSnapshot = snapshot;
+    papers = snapshot?.rows ?? library.papers ?? [];
+    indexedPapers = undefined;
+    loadedCatalog = catalog;
+  };
+}
+
+export async function preloadKnowledgeLibrary(path: string): Promise<void> {
+  const apply = await prepareCatalog(path);
+  apply();
 }
 
 async function initPaperPdfReader(): Promise<void> {
@@ -5324,7 +5428,10 @@ async function initPaperPdfReader(): Promise<void> {
     }
   } catch (error) {
     reader.setAttribute("aria-busy", "false");
-    reader.innerHTML = `<div class="paper-pdf-error">${icon("warning-circle")}<strong>论文正文加载失败</strong><span>请使用下方完整 PDF 入口查看原文。</span></div>`;
+    const hint = desktopLibrary
+      ? "请检查网络后重新打开论文。已缓存的论文可离线阅读。"
+      : "请使用下方完整 PDF 入口查看原文。";
+    reader.innerHTML = `<div class="paper-pdf-error">${icon("warning-circle")}<strong>论文正文加载失败</strong><span>${hint}</span></div>`;
     console.error("完整论文 PDF 加载失败", error);
   }
 }

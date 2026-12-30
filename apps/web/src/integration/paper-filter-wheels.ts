@@ -105,6 +105,7 @@ export function bindPaperFilterWheels(root: HTMLElement) {
     };
 
     const layout = () => {
+      if (!root.isConnected) return;
       const width = viewport.clientWidth;
       slotCount = compact() ? Math.max(1, options.length) : width < 420 ? 3 : 5;
       viewport.style.setProperty('--wheel-slot', (100 / slotCount) + '%');
@@ -133,7 +134,13 @@ export function bindPaperFilterWheels(root: HTMLElement) {
       wheel.dataset.wheelMoving = 'true';
       paint();
       const tick = (now: number) => {
-        if (!root.isConnected) { observer.disconnect(); return; }
+        // A desktop directory can return with the same viewport. Settle the
+        // selection and let ResizeObserver lay it out again on reattachment.
+        if (!root.isConnected) {
+          position = target;
+          wheel.dataset.wheelMoving = 'false';
+          return;
+        }
         const progress = reduced() ? 1 : Math.min(1, (now - started) / duration);
         position = from + distance * (1 - Math.pow(1 - progress, 3));
         paint();

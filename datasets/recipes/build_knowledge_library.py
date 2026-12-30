@@ -488,8 +488,18 @@ def build() -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--release", action="store_true",
+        help="Stamp a changed directory for desktop refresh, including paper-only changes.",
+    )
     args = parser.parse_args()
     result = build()
+    if args.release:
+        previous = json.loads(args.output.read_text(encoding="utf-8")) if args.output.is_file() else {}
+        if previous.get("dataset_version") == result["dataset_version"]:
+            result["generated_at"] = previous["generated_at"]
+        else:
+            result["generated_at"] = datetime.now(timezone.utc).isoformat()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"output": str(args.output), **result["stats"], "dataset_version": result["dataset_version"]}, ensure_ascii=False))
