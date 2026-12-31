@@ -3,12 +3,131 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 from .frozen_numbers import current_check_rows
+
+
+@dataclass(frozen=True)
+class AssumptionGap:
+    premise: str
+    scope: str
+
+
+def _only_missing_evidence(key: str, premise: str, scope: str) -> bool:
+    # A reportable scope can also cite measurements (e.g. a row count) or
+    # another check. In that case retain the entire statement for table review.
+    prefix = f"假设 {key}：{premise}"
+    if len(scope) > 512 or not scope.startswith(prefix) or len(scope.splitlines()) != 1:
+        return False
+    reason = scope[len(prefix):]
+    if not re.fullmatch(
+        r"缺少对[\u4e00-\u9fffA-Za-z0-9_]{1,80}，无法确认是否[\u4e00-\u9fffA-Za-z0-9_]{1,80}。",
+        reason,
+    ):
+        return False
+    if re.search(r"实测|相比|高于|低于|超过|达到|等于|优于|劣于|已通过|已验证", scope):
+        return False
+    # A window length already in the premise is a qualifier, not a new result.
+    windows = set(re.findall(r"(?<![\d.])\d+[天日]", premise))
+    return set(re.findall(r"\d+[天日]?", reason)) <= windows
+
+
+def reviewed_gaps(
+    validation: Mapping[str, Any], reviewed: Sequence[Mapping[str, str]], *,
+    plan_text: str, summary_text: str,
+) -> dict[str, AssumptionGap]:
+    """Bind an untested premise to the current review, never to an old summary alone."""
+    checks = current_check_rows(validation)
+    report = validation.get("robustness") or {}
+    if (not reviewed or not checks or report.get("limitations") != reviewed
+            or len(checks) != len(report["checks"])):
+        return {}
+    coverage = [row for row in report.get("assumption_coverage") or ()
+                if isinstance(row, Mapping) and isinstance(row.get("id"), str)]
+    counts = Counter(row["id"] for row in coverage)
+    scopes = {item["id"]: item["scope"] for item in reviewed if item["kind"] == "evidence_gap"}
+    missing = report.get("unverified_assumptions") or {}
+    if not isinstance(missing, Mapping) or len({item["id"] for item in reviewed}) != len(reviewed):
+        return {}
+    result = {}
+    for row in coverage:
+        key, premise = row["id"], str(row.get("text") or "").strip()
+        scope = scopes.get(f"assumption:{key}", "")
+        if (not re.fullmatch(r"[A-Za-z]\w{0,31}", key) or counts[key] != 1 or not premise
+                or row.get("status") != "to_verify" or row.get("passed", False) is not None
+                or row.get("check_ids") != [] or not str(missing.get(key) or "").strip()
+                or any(check.get("assumption_id") == key for _, check in checks)
+                or not _only_missing_evidence(key, premise, scope)
+                or f"{key}「{premise}」缺少完整的逐项检验依据" not in summary_text
+                or scope.rstrip("。；") not in summary_text):
+            continue
+        rows = [line for line in plan_text.splitlines() if line.startswith(f"- {key}【")]
+        if (len(rows) != 1 or not rows[0].startswith(f"- {key}【待检验｜")
+                or rows[0].partition("】")[2].partition("（依据：")[0] != premise):
+            continue
+        result[key] = AssumptionGap(premise, scope)
+    return result
+
+
+def gap_lines(text: str, gaps: Mapping[str, AssumptionGap]) -> dict[int, AssumptionGap]:
+    """Recognize exact reviewed disclosures or their standalone bullets under a negative lead-in."""
+    if not gaps:
+        return {}
+    result = {}
+    in_list = False
+    fence = ""
+    for index, raw in enumerate(text.splitlines()):
+        line = raw.rstrip()
+        if line.lstrip().startswith(("```", "~~~")):
+            marker = line.lstrip()[:3]
+            fence = "" if marker == fence else fence or marker
+            in_list = False
+            continue
+        if fence or not line:
+            continue
+        bullet = re.fullmatch(r"- 假设 (\w+)：(.+)", line)
+        if not bullet:
+            in_list = (not line.startswith((" ", "\t", ">", "#", "|"))
+                       and bool(re.search(r"(?:^|[。！？])当前检验未覆盖以下假设：$", line)))
+            continue
+        gap = gaps.get(bullet[1])
+        if not gap:
+            continue
+        if line == "- " + gap.scope:
+            result[index] = gap
+        elif in_list:
+            # Allow CJK spacing around a number, never join split digits or identifiers.
+            pair = (bullet[2], gap.premise)
+            if any(re.search(r"[\w.]\s+[\w.]", s, re.ASCII) for s in pair):
+                continue
+            if len({"".join(s.split()).rstrip("；。") for s in pair}) == 1:
+                result[index] = gap
+    return result
+
+
+def expand_gap_disclosures(
+    sections: Sequence[Mapping[str, Any]], gaps: Mapping[str, AssumptionGap],
+) -> list[Mapping[str, Any]]:
+    """Complete a unique generated bullet in place. Ambiguous disclosures stay untouched."""
+    texts = [str(section.get("content") or "") for section in sections]
+    body = "\n".join(texts)
+    locations = [gap_lines(text, gaps) for text in texts]
+    counts = Counter(gap for found in locations for gap in found.values())
+    updated = list(sections)
+    for index, found in enumerate(locations):
+        lines = texts[index].splitlines(keepends=True)
+        for offset, gap in found.items():
+            if counts[gap] == 1 and gap.scope not in body:
+                line = lines[offset]
+                lines[offset] = "- " + gap.scope + line[len(line.rstrip()):]
+        if "".join(lines) != texts[index]:
+            updated[index] = {**sections[index], "content": "".join(lines)}
+    return updated
 
 
 @dataclass(frozen=True)
@@ -533,7 +652,9 @@ def review_assumptions(text: str, evidence: AssumptionEvidence) -> tuple[str, li
             return match[0][: -len(short)] + full
         return match[0]
 
-    def prose(line: str, pattern: re.Pattern[str], edit) -> str:
+    def prose(
+        line: str, pattern: re.Pattern[str], edit: Callable[[re.Match[str]], str],
+    ) -> str:
         # Match against the whole line so a closing quote cannot create a sentence boundary.
         protected = [m.span() for m in _QUOTED.finditer(line)]
 

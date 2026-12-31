@@ -7,15 +7,18 @@ import io
 import json
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from copy import deepcopy
 from itertools import islice
 from typing import Any
 
+from .paper_assumptions import AssumptionGap, gap_lines
 from .paper_audit import cleaning_sentences, cleaning_table_headers, figure_links, row_reduction
 from .paper_calculations import replay_statement
 from .paper_results import (
-    REPLAY_LIMIT, REPLAY_LIMITATION, REPLAY_OUTPUTS, check_summary_counts, measured_input_extrema,
-    measured_raw_ranges, named_replay_summary,
+    REPLAY_LIMIT, REPLAY_LIMITATION, REPLAY_OUTPUTS, REPLAY_QUALIFICATIONS,
+    check_summary_counts, measured_input_extrema, measured_raw_ranges, named_replay_summary,
+    replay_ledger_statement,
 )
 from .paper_table_review import PaperTableReview, ReadBatch
 
@@ -23,6 +26,55 @@ from .paper_table_review import PaperTableReview, ReadBatch
 CHAPTER_REVIEW_PROMPT = "paper_chapter_review.default"
 PREMISE_REVIEW_ERROR = "尚无查表回执。本章包含编号假设。"
 METRIC_REVIEW_ERROR = "本句已交整稿对照实测指标和复算记录核对。"
+
+
+def _reading_rules(
+    catalog: Mapping[str, Mapping[str, Any]], windows: Sequence[Mapping[str, Any]], *,
+    deciding: bool, procedure: bool = False,
+) -> str:
+    """Expose only instructions applicable to the available sources and current action."""
+    rules = []
+    if any(entry.get("format") == "json_pointer" for entry in catalog.values()):
+        rules.append(
+            'JSON 指针表按实际路径筛选，如 filters={"json_pointer":"/metrics/rmse"}。'
+            "路径按 / 分层，数组从 0 起，键中 ~ 和 / 转义为 ~0 和 ~1。"
+            "结合文件阶段、指针含义和 value_type 核对 value。检验同时查对应 /value 和 /detail。"
+            "CSV 无汇总列时先查指标表。指针样例、selector_hints 和搜索匹配数只用于定位。"
+        )
+    if procedure and not deciding:
+        rules.append("先区分定义与结果。举例说明公式或指定测试范围不等于报告了实测值。")
+        return "".join(rules)
+    if not deciding:
+        rules.append(
+            "先找能改变结论的实测断言。短表可跨组读取，必要时同时查多张表。"
+            "若需核对列合计，请限定该列及筛选条件。"
+        )
+        return "".join(rules)
+    rules.append(
+        "判定用本章待核的 C 编号。supported 和 conflict 必须引用该句已查的真实依据，"
+        "最直接的证据列在首项。query 按回执抄写短编号或完整 query_id，不得跨句、跨章借用。"
+        "原值保留空格与精度。核实全称结论须覆盖所有相关方法、条件和范围，"
+        "反驳时一条确凿反例即可。不能从节选、空匹配或列名猜测。"
+        "修正统计口径须保留有依据的值和限定，另一个数值需独立来源。若给 replacement，"
+        "须能直接替换原句并保留公式、引用及表格结构。可分批提交，仍缺依据时判 unresolved。"
+    )
+    if any("matched" in w for w in windows):
+        rules.append(
+            "仅核对该筛选的记录数时，可引用完整扫描计数，如 "
+            '{"query":"Q1","statistic":"matched","value":"18"}。'
+            "照录整数，不能填入 row。计数不代表去重数、均值或通过数，零匹配不能断言未做实验。"
+        )
+    if any("integer_sum" in w or "decimal_sum" in w for w in windows):
+        rules.append(
+            "单列合计按回执填 statistic 为 integer_sum 或 decimal_sum，value 照录合计。"
+            "核实等权均值须同时引用该选择的 matched，检查分母、单位和逐行舍入，不可用于非等权均值。"
+        )
+    if any(w.get("next_row") is not None for w in windows):
+        rules.append(
+            "next_row 表示尚有记录。沿用筛选并以 start_row=next_row 续查，或按组精查。"
+            "仅引用完整扫描的匹配计数无需逐页查。自动续读不代表认可，请依据新增窗口重新判断。"
+        )
+    return "".join(rules)
 
 
 def metric_review_retry(variables: Mapping[str, Any]) -> dict[str, str]:
@@ -245,7 +297,7 @@ _FUTURE_PROPOSAL = re.compile(
 def _validation_statement(text: str) -> bool:
     compact = "".join(text.split())
     return bool(
-        check_summary_counts(compact) or named_replay_summary(text)
+        check_summary_counts(compact) or named_replay_summary(text) or replay_ledger_statement(text)
         or _ASSUMPTION_STATUS.fullmatch(compact)
         or _VALIDATION_LIMITS.fullmatch(compact)
         or _REPLAY_AGREEMENT.fullmatch(compact) or _RECOUNT_LIST.fullmatch(compact)
@@ -260,20 +312,37 @@ def _validation_statement(text: str) -> bool:
     )
 
 
+def _chapter_prose(text: str) -> Iterator[tuple[int, int, str]]:
+    """Locate prose without altering the original line numbers or character offsets."""
+    fence = ""
+    offset = 0
+    for index, line in enumerate(text.splitlines(keepends=True)):
+        start = offset
+        offset += len(line)
+        if fence:
+            # A shorter marker, the other kind of fence, or a language tag
+            # inside an example does not turn its contents back into prose.
+            marker = line.strip()
+            if (marker.startswith(fence) and not marker.strip(fence[0])
+                    and not line.startswith(("    ", "\t"))):
+                fence = ""
+            continue
+        if marker_match := re.match(r" {0,3}(\x60{3,}|~{3,})", line):
+            fence = marker_match[1]
+        # Authors also indent ordinary paragraphs. Keep them addressable,
+        # including a tab before the very first sentence in a chapter.
+        elif not line.lstrip().startswith(("#", "|", ">")):
+            yield index, start, line
+
+
 def group_claims(
     text: str, *, include_check_counts: bool = False, routed: Sequence[str] = (),
 ) -> list[str]:
     """Locate scope qualifiers in prose and captions independently of model-selected numeric claims."""
     claims = []
-    in_code = False
     captions = {index: alt for alt, _, index in figure_links(text)}
-    for index, line in enumerate(text.splitlines()):
+    for index, _, line in _chapter_prose(text):
         line = line.strip()
-        if line.startswith(("```", "~~~")):
-            in_code = not in_code
-            continue
-        if in_code or line.startswith(("#", "|")):
-            continue
         if index in captions:
             line = captions[index] if captions[index] in line else ""
         elif line.startswith(("![", "<img")):
@@ -485,30 +554,59 @@ def _replay_with_cleaning(quote: str, counts: tuple[int, int] | None) -> bool:
     return False
 
 
+def _gap_claims(text: str, gaps: Mapping[str, AssumptionGap]) -> dict[str, str]:
+    """Keep an entire limitation in the full review, including the reason after the premise."""
+    lines = text.splitlines()
+    claims = {}
+    for index, gap in gap_lines(text, gaps).items():
+        line = lines[index].strip()
+        if text.count(line) == 1:
+            claims[line] = gap.scope
+    if (any("缺少对极端值的检测" in scope for scope in claims.values())
+            and not re.search(r"(?m)^\s*(?:\x60{3}|~~~)", text)):
+        for match in re.finditer(
+            r"(?:^|(?<=[。！？\n]))(?:此外，)?由于未对原始数据进行(?:离群|异常)值检测，"
+            r"无法确认是否存在极端值对预测结果造成系统性偏差。", text,
+        ):
+            if text.count(match[0]) == 1:
+                claims[match[0]] = "validation_summary"
+    return claims
+
+
+def _replay_qualification(part: ChapterTableReview, sentence: str) -> bool:
+    method = getattr(part, "verified_method", None)
+    return bool(method and sentence.removesuffix("。") in REPLAY_QUALIFICATIONS.get(method, ()))
+
+
 def validation_only_claims(part: ChapterTableReview) -> list[str]:
     if not part.check_totals:
         return []
     # Re-scan the current manuscript. A previously routed sentence may have
     # acquired a measured comparison, or moved into a quotation or example.
     statements = getattr(part, "validation_statements", ())
-    return [
+    quotes = [
         quote for quote in group_claims(
             part.scope["text"], include_check_counts=True, routed=statements,
         )
         if _validation_statement(quote)
         or (quote in statements and (
-            quote == getattr(part, "verified_replay", "") or part._rank_replay(quote)
+            quote == getattr(part, "verified_replay", "") or _replay_qualification(part, quote)
+            or part._rank_replay(quote)
         ))
         or _replay_with_cleaning(quote, getattr(part, "cleaning_counts", None))
     ]
+    if getattr(part, "gap_claims", None):
+        current = _gap_claims(part.scope["text"], part.gaps)
+        quotes.extend(q for q in part.gap_claims if q in current and q not in quotes)
+    return quotes
 
 
-def uncovered_group_claims(part):
+def uncovered_group_claims(part: ChapterTableReview) -> list[str]:
     # The reviewer has seen the entire, exact definition chapter. A generic
     # word like "all" in a sorting rule does not justify a second CSV review.
     if getattr(part, "procedure", None) and part.reason:
         return []
-    def normalize(quote):
+    def normalize(quote: str) -> str:
         return "".join(quote.split()).rstrip("。！？；;.")
     reviewed = [normalize(v["claim_quote"]) for v in part.verdicts.values() if v["status"] != "unresolved"]
     routed = [*validation_only_claims(part), *getattr(part, "method_statements", {}),
@@ -552,14 +650,19 @@ def _row_anchors(text: str, columns: list[str]) -> dict[str, str]:
     return anchors
 
 
-def chapter_catalog(tables, sources, *, experiment=None):
+def chapter_catalog(
+    tables: Mapping[str, Mapping[str, Any]], sources: Sequence[Mapping[str, str]], *,
+    experiment: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     """A few literal selector values help find records. Samples are never citable evidence."""
     previews = {s["id"]: s["text"] for s in sources if s["id"].startswith("artifact:")}
     catalog = {}
     receipts = (experiment or {}).get("calculation_output_sha256") or {}
     for i, (ident, entry) in enumerate(tables.items(), 1):
         header = entry["table"]["columns"]
-        samples = dict(entry["table"].get("sample_values", {}))
+        # Preview selectors must never change the evidence manifest or its
+        # fingerprint for another chapter or a resumed review.
+        samples = deepcopy(dict(entry["table"].get("sample_values", {})))
         preview = previews.get(f"artifact:{ident}", "")
         rows = csv.reader(io.StringIO(preview, newline=""),
                           delimiter="\t" if entry["name"].lower().endswith(".tsv") else ",")
@@ -616,6 +719,66 @@ class _UnreadRowError(ValueError):
     """An absolute row may be reachable via a verified continuation."""
 
 
+_CLAIM_REFERENCE = r"(?:原句|原文|(?:该|本|这|上述|此)(?:一)?(?:句|断言|结论|说法|陈述))"
+_DISPUTED_SUPPORT = re.compile(
+    rf"(?:无法|不能|未能|不足以)(?:直接|完全|独立)?(?:核实|验证|证实|支持|确认){_CLAIM_REFERENCE}"
+    rf"|(?:与|和){_CLAIM_REFERENCE}(?:中?的[0-9.%]+)?(?:不符|不一致|相矛盾|冲突)"
+    rf"|{_CLAIM_REFERENCE}(?:的说法)?(?:与|和)(?:查到的|实际)?(?:记录|数据|表格|证据)"
+    r"(?:不符|不一致|相矛盾|冲突)"
+    r"|\b(?:the|this) (?:claim|statement|assertion) (?:cannot be (?:verified|confirmed)"
+    r"|is (?:unverified|unsupported|contradicted))\b"
+    r"|\b(?:the|this) (?:evidence|table|record) does not support (?:the|this) claim\b",
+    re.I,
+)
+
+
+def _disputes_support(reason: str) -> bool:
+    """Reject a self-contradictory approval, never infer a verdict from the prose."""
+    # A citation or a limitation on a different conclusion is not a rejection
+    # of this claim. Require an explicit reference to the claim being assessed.
+    plain = re.sub(r'“[^“”]*”|「[^「」]*」|"[^"]*"', " ", reason)
+    for clause in re.split(r"[。！？；;，,\n]", plain):
+        if re.search(
+            r"未发现|并无|并非|不存在|没有发现|假如|如果|若|是否|并不是|不能说|"
+            r"\b(?:if|whether|no evidence that|not true that)\b", clause, re.I,
+        ):
+            continue
+        if _DISPUTED_SUPPORT.search(clause):
+            return True
+    return False
+
+
+_COLUMN_TOKEN = r"(?:\x60[A-Za-z][A-Za-z0-9_]{0,63}\x60|[A-Za-z][A-Za-z0-9_]{0,63})"
+_ATTRIBUTED_COLUMNS = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<alias>T[1-9][0-9]{0,4})(?![A-Za-z0-9_])\s*"
+    r"(?:表格?)?(?:中|里)?(?:实际|直接)?(?:列出|包含|提供|记录|给出|显示)?了?的?\s*"
+    rf"(?P<names>{_COLUMN_TOKEN}(?:\s*[、和与及]\s*{_COLUMN_TOKEN}){{0,15}})"
+    r"\s*(?:字段|列(?!表))"
+)
+
+
+def _missing_column(reason: str, catalog: Mapping[str, Mapping[str, Any]]) -> str:
+    """Check explicit header attributions against the same table shown to the reviewer."""
+    plain = re.sub(r'“[^“”]*”|「[^「」]*」|"[^"]*"', " ", reason)
+    for clause in re.split(r"[。！？；;\n]", plain):
+        if re.search(r"无|不|未|没|假如|如果|若|是否|假设|例如|可能|缺少|误称", clause):
+            continue
+        for match in _ATTRIBUTED_COLUMNS.finditer(clause):
+            alias = match["alias"]
+            columns = catalog.get(alias, {}).get("columns")
+            if not isinstance(columns, list) or not columns:
+                continue
+            for token in re.split(r"[、和与及]", match["names"]):
+                name = token.strip().strip("\x60")
+                if name not in columns:
+                    return (
+                        f"理由称 {alias} 有 {name} 列，实际表头没有该列。"
+                        "请区分已读列、据此计算的量和另行报告的指标。"
+                        "仅在实际引用足以支持原句时才能判为 supported。"
+                    )
+    return ""
+
+
 def _share_display_rows(
     window: dict[str, Any], repeated: dict[str, dict[str, Any]],
     row_sets: dict[str, list[dict[str, Any]]],
@@ -636,11 +799,21 @@ def _share_display_rows(
 
 
 class ChapterTableReview(PaperTableReview):
-    def __init__(self, evidence, lookup, scope, catalog, *, group_quotes=(), check_totals=None,
-                 lookup_pages=None, lookup_batch=None, descriptive=False, cleaning_counts=None,
-                 file_observations=None, cleaning_groups=None, calculation=None, procedure=None,
-                 verified_method=None, raw_ranges=None, aggregate_pair=None,
-                 manuscript_table=False, raw_extrema=None, daily_count=""):
+    def __init__(
+        self, evidence: Mapping[str, Any] | None, lookup: Callable[..., dict[str, Any]] | None,
+        scope: Mapping[str, Any], catalog: Mapping[str, dict[str, Any]], *,
+        group_quotes: Sequence[str] = (), check_totals: str | None = None,
+        lookup_pages: Callable[..., list[dict[str, Any]]] | None = None,
+        lookup_batch: Callable[..., Sequence[list[dict[str, Any]] | ValueError]] | None = None,
+        descriptive: bool = False, cleaning_counts: tuple[int, int] | None = None,
+        file_observations: Mapping[str, Any] | None = None,
+        cleaning_groups: Mapping[str, tuple[int, int]] | None = None,
+        calculation: Mapping[str, Any] | None = None, procedure: Mapping[str, Any] | None = None,
+        verified_method: str | None = None, raw_ranges: Mapping[str, str] | None = None,
+        aggregate_pair: re.Pattern[str] | None = None, manuscript_table: bool = False,
+        raw_extrema: Mapping[str, Any] | None = None, daily_count: str = "",
+        gaps: Mapping[str, AssumptionGap] | None = None,
+    ) -> None:
         super().__init__(evidence, lookup, [scope], lookup_pages=lookup_pages, lookup_batch=lookup_batch,
                          query_prefix=scope["id"] + (".groups.Q" if group_quotes else ".Q"))
         self.scope = scope
@@ -679,27 +852,29 @@ class ChapterTableReview(PaperTableReview):
         ) and not group_quotes else None
         self.group_quotes = {f"C{i}": quote for i, quote in enumerate(group_quotes, 1)}
         self.claims = {quote: ref for ref, quote in self.group_quotes.items()}
-        self.verdicts = {}
-        self.decisions = []
-        self.findings = []
+        self.verdicts: dict[str, dict[str, Any]] = {}
+        self.decisions: list[dict[str, Any]] = []
+        self.findings: list[dict[str, Any]] = []
         self.reason = ""
-        self.pending_errors = {}
-        self._omitted_windows = set()
-        self._auto_pages = {}
-        self._supported = {}
+        self.pending_errors: dict[str, str] = {}
+        self._omitted_windows: set[tuple[Any, ...]] = set()
+        self._auto_pages: dict[str, int] = {}
+        self._supported: dict[str, dict[str, Any]] = {}
         self.reused_claims = 0
         # These are addresses into this chapter, not preselected claims. A
         # sentence must still be selected, queried and judged by the reviewer.
-        self.sentences = {}
+        self.sentences: dict[str, str] = {}
         self.descriptive = descriptive
         self.cleaning_counts = cleaning_counts
         self.file_observations = file_observations
         verified, _ = cleaning_sentences(scope["text"], cleaning_groups)
         self.measured_groups = {s for s, claim in verified.items() if s == claim}
-        self.cleaning_statements = []
-        self.validation_statements = []
-        self.scope_limits = []
-        self._row_anchors = {}
+        self.cleaning_statements: list[str] = []
+        self.validation_statements: list[str] = []
+        self.gaps = gaps if self.check_totals and gaps else {}
+        self.gap_claims: dict[str, str] = {}
+        self.scope_limits: list[str] = []
+        self._row_anchors: dict[str, dict[str, str]] = {}
         self._addressed_rows: set[tuple[str, str]] = set()
         # Captions identify Markdown tables. Keep them in the chapter and in
         # the cross-reference audit, without treating the table number as data.
@@ -885,12 +1060,19 @@ class ChapterTableReview(PaperTableReview):
             return "EXPERIMENTING.calculation_rule"
         return ""
 
-    def _numbered_chapter(self, scope):
+    def _numbered_chapter(self, scope: Mapping[str, Any]) -> Mapping[str, Any]:
         """Address sentences in place. Keep even unnumbered Markdown and whitespace verbatim."""
         text = scope["text"]
+        self.gap_claims = _gap_claims(text, self.gaps)
+        self.validation_statements.extend(self.gap_claims)
+        gap_sentences = {
+            sentence.strip() for line in self.gap_claims
+            for sentence in re.split(r"(?<=[。！？])", line)
+            if sentence.strip() and text.count(sentence.strip()) == 1
+        }
         parts = []
-        offset = end = 0
-        for line in text.splitlines(keepends=True):
+        end = 0
+        for _, offset, line in _chapter_prose(text):
             position = 0
             for sentence in re.split(r"(?<=[。！？])|(?<=\.)\s+(?=[A-Z])", line.strip()):
                 sentence = sentence.strip()
@@ -902,7 +1084,9 @@ class ChapterTableReview(PaperTableReview):
                     continue
                 if self.check_totals and (
                     _validation_statement(sentence)
+                    or sentence in gap_sentences
                     or sentence == self.verified_replay
+                    or _replay_qualification(self, sentence)
                     or self._rank_replay(sentence)
                     or _replay_with_cleaning(sentence, self.cleaning_counts)
                 ):
@@ -944,7 +1128,6 @@ class ChapterTableReview(PaperTableReview):
                     parts.append(text[end:offset + index])
                 parts.append([ref, sentence])
                 end = offset + position
-            offset += len(line)
         if not self.sentences or (
             not self.descriptive and sum(map(len, self.sentences.values())) < 256
         ):
@@ -1035,7 +1218,7 @@ class ChapterTableReview(PaperTableReview):
                 return query
         return None
 
-    def _continue_claims(self, claims):
+    def _continue_claims(self, claims: Mapping[str, str]) -> set[str]:
         """Read available continuations before treating a preview limit as missing evidence.
 
         Never adjudicate a claim here. The reviewer sees the new rows and must
@@ -1253,6 +1436,10 @@ class ChapterTableReview(PaperTableReview):
         # for the other phase led small models to reissue an entire read batch.
         queried = {receipt["claim_quote"] for receipt in self.receipts}
         unread = [ref for ref, quote in claims.items() if quote not in queried]
+        deciding = bool(self.receipts) and not (self.group_quotes and unread)
+        observations["reading_rules"] = _reading_rules(
+            self.catalog, windows, deciding=deciding, procedure=bool(self.procedure),
+        )
         if self.group_quotes and unread:
             # A first successful read covers only its own claim. Keep the
             # remaining claims in query mode, even when the artifact is shared.
@@ -1288,6 +1475,11 @@ class ChapterTableReview(PaperTableReview):
                     "不要为这些断言查询实验表，也不能引用上述提示当作表格单元。"
                     "若同一句有实验数值，仍须截取连续的数值断言逐项查表。"
                 )
+                if self.gap_claims:
+                    observations["next_action"] += (
+                        "未检验的假设及缺证原因交整稿对照 model_assumptions 和 validation_summary。"
+                        "缺证说明不表示假设成立，不要用结果行证明假设。"
+                    )
             observations["response_format"] = {"table_queries": [
                 {"claim_quote": "C1" if self.group_quotes else "S1" if self.sentences else "连续原文",
                  "artifact_id": "T1"}
@@ -1300,6 +1492,7 @@ class ChapterTableReview(PaperTableReview):
                 "只有原文与所引证据存在具体矛盾才判 conflict。数值和组别均一致时，摘要未重述计算公式本身不构成矛盾。"
                 "统计口径确实无法核实则判 unresolved 并指出缺少什么。"
                 "禁止重复查询已展示的窗口。仅当需要新表、新范围或下一页时才补查。"
+                "重复查询会合并，引用返回的编号，不按请求顺序推算。"
             )
             observations["response_format"] = {"verdicts": [
                 {"claim": "C编号", "status": "supported|conflict|unresolved", "reason": "具体核对依据",
@@ -1443,11 +1636,11 @@ class ChapterTableReview(PaperTableReview):
                 for key, value in (("chapter", chapter), ("catalog", self.catalog),
                                    ("observations", observations))}
 
-    def _window_visible(self, key, visible_ids):
+    def _window_visible(self, key: tuple[Any, ...], visible_ids: set[str]) -> bool:
         return key not in self._omitted_windows and super()._window_visible(key, visible_ids)
 
-    def _premise(self, quote):
-        return ("假设" in self.scope.get("scope", "") and _PREMISE.match(quote.strip())
+    def _premise(self, quote: str) -> bool:
+        return bool("假设" in self.scope.get("scope", "") and _PREMISE.match(quote.strip())
                 and re.search(r"假设|设定|规则|标准|定义|标识|剔除|确保|需按|可基于|应当|需满足", quote)
                 and not _OBSERVATION.search(quote) and not _COMPARISON.search(quote))
 
@@ -1508,6 +1701,10 @@ class ChapterTableReview(PaperTableReview):
                     quote = self.scope["text"][chars[start]:chars[start + len(target) - 1] + 1]
             if quote not in self.scope["text"] or len("".join(quote.split())) < 4:
                 return ["claim_quote 须逐字复制本章同一处连续原句。已登记原句可直接使用 observations.claims 中的本章 C 编号。"]
+            # Only a unique complete sentence may use its existing route when
+            # the reviewer drops the final stop. Never match a shared prefix.
+            if quote + "。" in routed and self.scope["text"].count(quote) == 1:
+                quote += "。"
             q["claim_quote"] = quote
             if len(queries) > 1 and (
                 quote in routed or (
@@ -1552,7 +1749,7 @@ class ChapterTableReview(PaperTableReview):
                 return ["该原句已经有核对结论。"]
             read.append(q)
         if not read:
-            return ["本批仅含表题、清洗回执或研究范围，由整稿核对。请查实测结果，"
+            return ["本批原句均有其他核对来源，不能以表格单元作证。请查实测结果，"
                     "若无此类断言请用 no_table_claims 说明。"]
         if len(read) != len(queries):
             # Validate even the routed selectors before discarding them. Never
@@ -1577,7 +1774,9 @@ class ChapterTableReview(PaperTableReview):
                 self.claims[quote] = f"C{len(self.claims) + 1}"
         super().fetch(queries, batch=batch, page_count=page_count)
 
-    def _citations(self, verdict, receipts):
+    def _citations(
+        self, verdict: Mapping[str, Any], receipts: Mapping[str, dict[str, Any]],
+    ) -> list[tuple[dict[str, Any], str, str]]:
         refs = []
         for cell in verdict.get("evidence", []):
             statistic = cell.get("statistic")
@@ -1711,7 +1910,12 @@ class ChapterTableReview(PaperTableReview):
                     return True
         return False
 
-    def _verdicts(self, verdicts):
+    def _verdicts(
+        self, verdicts: Sequence[Mapping[str, Any]],
+    ) -> tuple[
+        dict[str, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]],
+        dict[str, str], dict[str, str],
+    ]:
         pending = {ref: quote for quote, ref in self.claims.items() if ref not in self.verdicts}
         receipts = {f"Q{i}": r for i, r in enumerate(self.receipts, 1)}
         completed = self._complete_windows()
@@ -1726,6 +1930,16 @@ class ChapterTableReview(PaperTableReview):
             quote = pending[claim]
             if not reason:
                 errors[claim] = "须说明核对理由。"
+                continue
+            if status == "supported" and _disputes_support(reason):
+                errors[claim] = (
+                    "理由指出原句无法核实或与记录矛盾，与 supported 不一致。"
+                    "请重新对照本句和已读证据。缺证时用 unresolved，确有矛盾时用 conflict "
+                    "并提供引用与修改建议。若原句成立，须说明证据如何支持它。"
+                )
+                continue
+            if status == "supported" and (problem := _missing_column(reason, self.catalog)):
+                errors[claim] = problem
                 continue
             try:
                 refs = self._citations(v, receipts)
@@ -1938,7 +2152,7 @@ class ChapterTableReview(PaperTableReview):
         self.findings.extend(findings)
         return len(self.verdicts) == len(self.claims)
 
-    def table_decisions(self, issue):
+    def table_decisions(self, issue: str | None) -> list[dict[str, Any]]:
         pending = {(r["artifact_id"], r["claim_quote"]) for r in self.receipts
                    if self.claims[r["claim_quote"]] not in self.verdicts}
         return [*self.decisions, *(
@@ -1947,7 +2161,7 @@ class ChapterTableReview(PaperTableReview):
             for ident, quote in sorted(pending)
         )]
 
-    def record(self, issue):
+    def record(self, issue: str | None) -> dict[str, Any]:
         unresolved = any(v["status"] == "unresolved" for v in self.verdicts.values())
         return {"scope_id": self.scope["id"], "scope": self.scope["scope"],
                 **({"reused_claims": self.reused_claims} if self.reused_claims else {}),

@@ -191,7 +191,8 @@ from .frozen_numbers import (
 )
 from .plan_tournament import PROMPT_ID as TOURNAMENT_PROMPT_ID, compare_plans
 from .paper_assumptions import (
-    assumption_evidence, checked_validation_summary, requires_field_scan, review_assumptions,
+    assumption_evidence, checked_validation_summary, expand_gap_disclosures, requires_field_scan,
+    review_assumptions, reviewed_gaps,
     unsupported_quality_check,
 )
 from .paper_results import (
@@ -12021,6 +12022,17 @@ class PaperWritingNode(LlmSkillNode):
         # result CSV cannot support or refute independent validation outcomes.
         check_totals = next((s["text"] for s in sources
                              if s.get("id") == "VALIDATING.robustness.current_totals"), None)
+        gaps = {}
+        if check_totals and verified_method and validation and experiment:
+            summaries = [s["text"] for s in sources if s.get("id") == "validation_summary"]
+            plans = [s["text"] for s in sources if s.get("id") == "model_assumptions"]
+            if len(summaries) == len(plans) == 1:
+                reviewed = _reviewed_limitations(
+                    validation.get("robustness") or {}, experiment.get("review"),
+                )
+                gaps = reviewed_gaps(
+                    validation, reviewed, plan_text=plans[0], summary_text=summaries[0],
+                )
         # Use the same pinned observations as the full review. Never infer a
         # duplicate policy from a difference between row counts alone.
         file_observations = None
@@ -12040,7 +12052,7 @@ class PaperWritingNode(LlmSkillNode):
         basis = hashlib.sha256(json.dumps(
             [evidence, catalog, sources, descriptive, cleaning_groups, calculation,
              cleaning_counts, file_observations, check_totals, verified_method, raw_ranges,
-             pair.pattern if pair else None,
+             pair.pattern if pair else None, {key: gap.scope for key, gap in gaps.items()},
              template.version, template.body,
              template.input_schema, template.output_schema],
             ensure_ascii=False, sort_keys=True, allow_nan=False,
@@ -12101,7 +12113,7 @@ class PaperWritingNode(LlmSkillNode):
         for scope in scopes:
             part = ChapterTableReview(
                 evidence, tables.lookup, scope, catalog, check_totals=check_totals,
-                calculation=calculation,
+                calculation=calculation, gaps=gaps,
                 procedure=procedures.get(scope["id"]) if calculation else None,
                 verified_method=verified_method, raw_ranges=raw_ranges, raw_extrema=raw_extrema,
                 aggregate_pair=pair, daily_count=daily_count,
@@ -12801,6 +12813,24 @@ class PaperWritingNode(LlmSkillNode):
         robustness = validation.get("robustness") or {}
         reported = robustness.get("limitations") or []
         if reported:
+            # Keep an existing manuscript intact. Only complete a generated list
+            # when both reviews, the adopted plan and the current checks agree.
+            if (not (page_plan or {}).get("review_only")
+                    and robustness.get("unverified_assumptions")):
+                planning = ctx.prior_outputs.get(TaskState.MODEL_PLANNING.value) or {}
+                selected = selected_plan(planning, ctx.review_decisions) or {}
+                experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
+                reviewed = _reviewed_limitations(robustness, experiment.get("review"))
+                if selected and reviewed:
+                    assumptions = plan_assumptions(planning, selected.get("id"))
+                    gaps = reviewed_gaps(
+                        validation, reviewed,
+                        plan_text=assumption_material(assumptions),
+                        summary_text=_validation_material(validation, ctx.review_decisions),
+                    )
+                    if gaps:
+                        sections = expand_gap_disclosures(sections, gaps)
+                        outputs = {**outputs, "sections": sections}
             body = "\n".join(str(section.get("content") or "") for section in sections)
             names = {row["id"]: row.get("name") or row["id"]
                      for row in robustness.get("failed_checks") or []}
