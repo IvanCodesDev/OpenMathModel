@@ -32,8 +32,9 @@ from functools import partial
 from .model_selection import selection_problem
 from .calculation_judgement import (
     OBSERVATION_CLAIM_ERROR, OBSERVATION_KEYS_ERROR, OBSERVATION_PROMPT,
-    SCOPE_PROMPT, SCOPE_QUOTE_ERROR,
-    disambiguate_assumptions, disputed_observations, new_observations,
+    SCOPE_IDS_ERROR, SCOPE_PROMPT, SCOPE_QUOTE_ERROR,
+    conflicting_input_counts, disambiguate_assumptions, disputed_observations, disputed_time_units,
+    new_observations,
     observation_problems, record_observations, resolve_scope_quotes,
     scope_initial, scope_passages, scope_questions, scope_repair_hint,
 )
@@ -61,7 +62,10 @@ from .calculation_protocol import (
     planning_scope,
     review_problems,
 )
-from .calculation_receipts import calculation_binding, calculation_record, reconstructed_record
+from .calculation_receipts import (
+    calculation_binding, calculation_record, classification_counts, reconstructed_record,
+    time_measurements,
+)
 from .paper_calculations import (
     INTRODUCTION_NOTATION, abstract_observation, abstract_scope, after_summary_note, aggregate_pair,
     calculation_prose_problem, calculation_summary_scope, chapter_calculation, input_section,
@@ -111,6 +115,7 @@ from .criteria import (
     field_scan_outcome, literal_check_problem, python_criteria, verdict_mismatch,
 )
 from .criterion_sources import compact_criterion_scripts, historical_criterion_material
+from .forecast_history import history_guidance
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -489,6 +494,7 @@ def _port_chat(llm: Any, template: PromptTemplate, variables: dict[str, Any]):
                                 code in match.group(1)
                                 for code in (
                                     "not in enum", "missing required property", SCOPE_QUOTE_ERROR,
+                                    SCOPE_IDS_ERROR,
                                 )
                             ):
                                 # A schema error means the same parser already succeeded.
@@ -5409,6 +5415,7 @@ def _spawn_reviewer(
     contradictions: list[str] = []
     disputed_findings: list[dict[str, Any]] = []
     disputed_checks: dict[str, str] = {}
+    precision = timing_precision_note(_user_goal(ctx), original_experiment) if paired else ""
 
     def validate_review(value: Any) -> list[str]:
         problems = validate(value, template.output_schema)
@@ -5424,7 +5431,17 @@ def _spawn_reviewer(
             if disputed_checks and value.get("verdict") == "accept":
                 cited = set(re.findall(r"\bobserved_\d+\b", value["summary"], re.ASCII))
                 if set(disputed_checks.values()) - cited:
-                    contradictions.append("撤回缺证意见须在 summary 逐项说明原检查编号与实测依据。")
+                    contradictions.append("撤回意见须在 summary 逐项说明原检查编号与实测依据。")
+            elif precision and (mismatch := disputed_time_units(
+                value, capture.metrics, rerun, original_experiment["calculation_record"],
+            )):
+                disputed_checks.update(mismatch)
+                contradictions.append(
+                    "请核对整数要求的来源。秒等时间单位本身不限定整数。对照原始题面、"
+                    "采用的假设与逐列检查 " + json.dumps(mismatch, ensure_ascii=False)
+                    + "。若仍有问题请 reject，在 issue 引用原条件、检查编号和缺陷。"
+                    "若撤回，请在 summary 逐项写检查编号与依据，保留其他未验证事项。"
+                )
             elif disputed := disputed_observations(value, capture.metrics, rerun):
                 disputed_checks.update(disputed)
                 disputed_rows = [
@@ -7985,6 +8002,7 @@ class ValidationNode(LlmSkillNode):
         experiment = _require_outputs(ctx, TaskState.EXPERIMENTING)
         plan = chosen_plan(planning, ctx.review_decisions)
         evidence = experiment.get("calculation_evidence")
+        focus = self._focus_assumptions(ctx)
         proof = ""
         if evidence:
             review = experiment.get("review") or {}
@@ -8010,7 +8028,9 @@ class ValidationNode(LlmSkillNode):
                  else _task_review_guidance(ctx)) + proof,
             "metrics": json.dumps(dict(experiment.get("metrics") or {}), ensure_ascii=False),
             # 判读要对每条须检验的假设给结论（结果页 validation.checks 直接展示）
-            "model_assumptions": self._focus_material(ctx, self._focus_assumptions(ctx)),
+            "model_assumptions": (
+                self._focus_material(ctx, focus) + history_guidance(experiment, focus)
+            ),
         }
 
     @staticmethod
@@ -8056,6 +8076,8 @@ class ValidationNode(LlmSkillNode):
             robustness["limitations"] = limitations
             boundaries = "；".join(_limitation_text(item).rstrip("。；") for item in limitations)
             robustness["summary_text"] += f" 独立审稿确认的结论边界：{boundaries}。"
+        if conflict := conflicting_input_counts(judgement, experiment, robustness):
+            robustness["summary_text"] = f"{robustness.get('summary_text', '')} {conflict}".strip()
         if self._automatic_resolution:
             assessed = reconcile_assumptions(outputs)
             if assessed != outputs:
@@ -8096,15 +8118,23 @@ class ValidationNode(LlmSkillNode):
                 ))):
             # A single follow-up, either about measured warnings or about
             # the scope of a closed calculation with no unresolved checks.
+            review = {
+                "experiment": experiment["review"].get("summary"),
+                "verification": robustness["review"].get("summary"),
+                "metrics": experiment.get("metrics"),
+            }
+            # new_observations has verified the binding to the independent
+            # replay. Keep counts apart from both reviewers' commentary.
+            record = experiment["calculation_record"]
+            if votes := classification_counts(record):
+                review["observed_counts"] = votes.describe(*record["spec"]["fields"][1:])
+            elif clocks := time_measurements(record):
+                review["observed_counts"] = "".join(c.describe(k) for k, c in clocks.items())
             review_vars = {
                 "goal": goal,
                 "initial": json.dumps(scope_initial(judgement, questions), ensure_ascii=False),
                 "observations": json.dumps(measured, ensure_ascii=False),
-                "review": json.dumps({
-                    "experiment": experiment["review"].get("summary"),
-                    "verification": robustness["review"].get("summary"),
-                    "metrics": experiment.get("metrics"),
-                }, ensure_ascii=False),
+                "review": json.dumps(review, ensure_ascii=False),
             }
             if questions:
                 review_vars["questions"] = json.dumps(questions, ensure_ascii=False)

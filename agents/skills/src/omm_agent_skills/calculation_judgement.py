@@ -5,13 +5,15 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from .calculation_claims import quality_claim_problem
+from .calculation_claims import quality_claim_problem, time_count_problem
 from .calculation_protocol import _single_output, _unsupported
-from .calculation_receipts import checked_calculation, pending_verification
+from .calculation_receipts import checked_calculation, pending_verification, time_measurements
+from .forecast_history import history_coverage, reconcile_history
 
 OBSERVATION_PROMPT = "validating.observation"
 SCOPE_PROMPT = "validating.scope"
 SCOPE_QUOTE_ERROR = "的 goal_quote 未逐字引用原任务"
+SCOPE_IDS_ERROR = "boundaries 须完整覆盖初评摘要和风险清单"
 OBSERVATION_KEYS_ERROR = "decisions 只回应本轮待核假设"
 OBSERVATION_CLAIM_ERROR = "的结论超出实测范围"
 _HEADING = re.compile(r"^\s*假设\s*([A-Za-z][\w-]*)\s*[:：]\s*")
@@ -28,6 +30,7 @@ def scope_initial(
             or list(questions.values()) != [initial["validation_summary"], *risks]):
         return shown
     del shown["validation_summary"], shown["risks"]
+    shown["boundaries 必填编号（从初评摘要 R0 开始）"] = list(questions)
     cautions = {key: note for key, text in questions.items()
                 if (note := quality_claim_problem(text))}
     if cautions:
@@ -81,6 +84,31 @@ def _quotation_error(answer: Mapping[str, Any], goal: str) -> str:
     )
 
 
+def _boundary_error(answer: Mapping[str, Any], questions: Mapping[str, str]) -> str:
+    """Report every omitted or repeated ID without copying untrusted model output."""
+    counts = dict.fromkeys(questions, 0)
+    unknown = False
+    for row in answer.get("boundaries", []):
+        key = row.get("id") if isinstance(row, Mapping) else None
+        if not isinstance(key, str) or key not in counts:
+            unknown = True
+        else:
+            counts[key] += 1
+    if not unknown and all(n == 1 for n in counts.values()):
+        return ""
+    if len(counts) > 9 or any(not re.fullmatch(r"R[0-8]", key) for key in counts):
+        return SCOPE_IDS_ERROR + "。每个编号只填一次。"
+    missing = "、".join(k for k, n in counts.items() if not n)
+    repeated = "、".join(k for k, n in counts.items() if n > 1)
+    return (
+        SCOPE_IDS_ERROR + "。"
+        + (f"缺少 {missing}。" if missing else "")
+        + (f"重复 {repeated}。" if repeated else "")
+        + ("含有清单以外的编号。" if unknown else "")
+        + f"按 {'、'.join(counts)} 各写一项，共 {len(counts)} 项。"
+    )
+
+
 def scope_repair_hint(error: str, answer: Any, *, goal: str = "") -> str:
     """Call out the offending row even if it fell beyond the previous-output excerpt."""
     missing = r"\$: missing required property '(?:decisions|boundaries|verdict|summary)'"
@@ -97,6 +125,11 @@ def scope_repair_hint(error: str, answer: Any, *, goal: str = "") -> str:
             "decisions 的键名必须是 check_id，勿添加前缀。"
             "从各项实测依据的 check.id 取值，与 assumption_id 一一对应。"
             + citation + "核对每条 impact 与总体 verdict 是否一致，再返回完整 JSON。"
+        )
+    if SCOPE_IDS_ERROR in error:
+        return (
+            "已省略编号不全的答卷。先单独核对 R0 的初评疑点，再逐项核查其余风险。"
+            "根据各项证据确定 impact 和 verdict，返回完整 JSON。"
         )
     if SCOPE_QUOTE_ERROR in error:
         return "已省略错误引文。请依据原任务重新核对每项风险并重新提交完整 JSON。"
@@ -183,8 +216,78 @@ def disputed_observations(
     return missing
 
 
+def disputed_time_units(
+    answer: Mapping[str, Any], metrics: Mapping[str, Any], rerun: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> dict[str, str]:
+    """Ask for the source of an alleged integer constraint, never waive a finding."""
+    if (answer.get("verdict") != "reject" or rerun.get("executed") is not True
+            or rerun.get("consistent") is not True or metrics.get("not_rechecked")):
+        return {}
+    rows = metrics.get("checks")
+    if (not isinstance(rows, list) or not rows or not all(
+        isinstance(row, Mapping) and row.get("passed") is True for row in rows
+    )):
+        return {}
+    result = {}
+    for item in answer.get("findings", []):
+        if item.get("severity") not in ("major", "blocker"):
+            continue
+        key = str(item.get("id", "")).removeprefix("assumption:")
+        issue = str(item.get("issue") or "")
+        matching = [r for r in rows if key and r.get("assumption_id") == key]
+        if (len(matching) != 1 or not _measured_zero(matching[0])
+                or "observed_" in issue
+                or not re.search(r"题面(?:描述|要求|指定|规定)?的?(?:非负|正)?整数", issue)):
+            return {}
+        row = matching[0]
+        for column, clock in time_measurements(record).items():
+            if (clock.fractional and row.get("name") in (
+                f"{column} 不符合非负数条件的记录数", f"{column} 不符合正数条件的记录数",
+            ) and f"非整数 {clock.fractional} 个" in row["detail"]
+                    and re.search(rf"(?<![A-Za-z0-9_]){re.escape(column)}(?![A-Za-z0-9_])", issue)):
+                result[key] = row["id"]
+                break
+        else:
+            return {}
+    return result
+
+
 def _statement(text: str) -> str:
     return "".join(text.split()).rstrip("。")
+
+
+def conflicting_input_counts(
+    initial: Mapping[str, Any], experiment: Mapping[str, Any], report: Mapping[str, Any],
+) -> str:
+    """Annotate a specific disagreement without promoting an incomplete verdict."""
+    if not (record := checked_calculation(experiment, report)):
+        return ""
+    notes = [initial.get("validation_summary"), report.get("summary_text")]
+    if isinstance(risks := initial.get("risks"), list):
+        notes.extend(risks)
+    if isinstance(checks := initial.get("checks"), list):
+        notes.extend(c.get("note") for c in checks if isinstance(c, Mapping))
+    if history := history_coverage(record, report):
+        if any(isinstance(note, str) and reconcile_history(note, history) != note
+               for note in notes):
+            return (
+                "初评中有关日期缺口的判断与原表复算冲突，日期覆盖以逐日检查为准。"
+                "数值可读仍不能排除特殊编码和离群值。"
+            )
+        return ""
+    if not (counts := time_measurements(record)):
+        return ""
+    conflicts = dict.fromkeys(
+        problem for note in notes if isinstance(note, str)
+        and (problem := time_count_problem(note, counts))
+    )
+    if not conflicts:
+        return ""
+    return (
+        "评述中的计数与原表复算冲突。" + "".join(conflicts)
+        + "上述计数以本轮原表为准，其他待查假设和风险仍须保留。"
+    )
 
 
 def disambiguate_assumptions(
@@ -269,6 +372,16 @@ def _disputed_pair_coverage(
     )
 
 
+def _scope_eligible(goal: str) -> bool:
+    """A fixed calculation cannot settle a second requested study."""
+    return (_single_output(goal) and not _unsupported(goal)
+            and not re.search(
+                r"显著|推断|推广|外推|泛化|因果|代表性|稳健|稳定|敏感|扰动|置信|分布|"
+                r"适用性|可靠性|独立性|未来|样本外|假设检验|压力测试|泛用|统计检验|"
+                r"generaliz|significan|robust|sensitivity|out.of.sample", goal, re.I,
+            ))
+
+
 def scope_questions(
     goal: str, initial: Mapping[str, Any], *, experiment: Mapping[str, Any] | None = None,
     report: Mapping[str, Any] | None = None,
@@ -287,12 +400,7 @@ def scope_questions(
                 isinstance(c, Mapping) and c.get("result") == "pass" for c in checks
             ) or not isinstance(risks, list) or not 1 <= len(risks) <= 8
             or not all(isinstance(r, str) and 0 < len(r.strip()) <= 400 for r in risks)
-            or not _single_output(goal) or _unsupported(goal)
-            or re.search(
-                r"显著|推断|推广|外推|泛化|因果|代表性|稳健|稳定|敏感|扰动|置信|分布|"
-                r"适用性|可靠性|独立性|未来|样本外|假设检验|压力测试|泛用|统计检验|"
-                r"generaliz|significan|robust|sensitivity|out.of.sample", goal, re.I,
-            )):
+            or not _scope_eligible(goal)):
         return {}
     if (not re.search(r"(?:^|[。；])\s*(?:只用|仅用|仅使用)这些规则[。；]", goal)
             and not _disputed_pair_coverage(goal, initial, experiment, report)):
@@ -415,6 +523,8 @@ def observation_problems(
     if not answer["summary"].strip():
         return ["须说明总体判定的证据和适用范围。"]
     problems = []
+    if questions and (coverage := _boundary_error(answer, questions)):
+        problems.append(coverage)
     if questions and (citation := _quotation_error(answer, goal)):
         problems.append(citation)
     # Even a retained objection must not introduce an unmeasured finding.
@@ -434,13 +544,18 @@ def observation_problems(
             problems.append("仍有 material 或 uncertain 的风险时，应在总体判定中保留 concerns。")
         return problems
     if questions:
-        cited = set()
+        # Recheck the current goal even when the supplied risk list and
+        # every quotation still match an earlier, narrower calculation.
+        if answer["verdict"] == "pass" and not _scope_eligible(goal):
+            return [
+                "现有复算只覆盖原定计算，不能确认当前任务的全部要求。"
+                "请逐项核对题面补充要求及未验证的证据，保留 concerns。"
+            ]
         for row in answer.get("boundaries", []):
             key, quote = row["id"], row["goal_quote"].strip()
             if row.get("impact") not in ("limited", "material", "uncertain"):
                 return ["风险影响 impact 只能是 limited、material 或 uncertain。"]
-            if (key not in questions or key in cited or not row["reason"].strip()
-                    or len(quote) < 4 or quote not in goal):
+            if not row["reason"].strip() or len(quote) < 4 or quote not in goal:
                 return ["须逐项回应初评和每条风险，引用原任务连续原文并说明影响。"]
             if answer["verdict"] == "pass" and row["impact"] != "limited":
                 return ["仍有影响指定计算的风险或无法确定影响时，总体判定须为 concerns。"]
@@ -453,9 +568,6 @@ def observation_problems(
                     "全部 resolved 且所有风险均 limited 时应为 pass，"
                     "如仍有 concerns，须准确指出 open、material 或 uncertain 的事项。"
                 ]
-            cited.add(key)
-        if cited != questions.keys():
-            return ["初评结论和每项风险均须单独复核，不能遗漏或重复编号。"]
         if (answer["verdict"] == "concerns"
                 and all(d["status"] == "resolved" for d in answer["decisions"])
                 and all(b["impact"] == "limited" for b in answer["boundaries"])):
@@ -487,6 +599,16 @@ def record_observations(
         outputs["observation_review"]["invalid"] = True
         return
     if observation_problems(answer, evidence, questions=questions, goal=goal):
+        outputs["observation_review"]["invalid"] = True
+        return
+    if questions and (
+        not isinstance(original.get("risks"), list)
+        or list(questions.items()) != [
+            (f"R{i}", text) for i, text in enumerate(
+                [original.get("validation_summary"), *original["risks"]]
+            )
+        ]
+    ):
         outputs["observation_review"]["invalid"] = True
         return
     if answer["verdict"] != "pass":

@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .calculation_receipts import TimeCounts
+
 _CLAUSE = re.compile(r"[。；，,！\n]|但是?|然而|却|因此|所以|从而|并且|同时")
 IDENTICAL_RANKS = re.compile(
     r"(?:(?:确认|验证|证实|表明|说明)(?:了)?)?"
@@ -14,6 +16,70 @@ IDENTICAL_RANKS = re.compile(
     r"(?:全部|所有)?(?:对象的?)?(?:排名|名次|排序)(?:结果)?)"
     r"(?:完全|均|都)?(?:相同|一致|没有变化|不变)"
 )
+_RANK_COMPLETION = re.compile(
+    r"主方案[与和](?:敏感性分析|敏感性方案)(?:均|都)已完成"
+)
+
+
+def same_rank_claim(clause: str, preceding: str = "") -> bool:
+    """Resolve ‘结果一致’ only when immediately attached to the two completed plans."""
+    return bool(IDENTICAL_RANKS.fullmatch(clause) or (
+        _RANK_COMPLETION.fullmatch(preceding)
+        and re.fullmatch(r"(?:结果|排名|名次|排序)(?:完全)?(?:相同|一致)", clause)
+    ))
+
+_RAW_MATCH = re.compile(
+    r"与(?:原始(?:数据|记录)|原表)(?:逐日|逐行|逐项)?(?:核对)?(?:完全)?(?:一致|匹配)"
+)
+
+
+def time_count_problem(text: str, counts: Mapping[str, TimeCounts]) -> str:
+    """Flag a direct misquotation of an input count. Do not rewrite qualified prose."""
+    if not counts:
+        return ""
+    for sentence in re.split(r"[。；;！\n]", text):
+        if re.search(r"如果|若|假设|可能有|是否|能否|未必|并非|[“”「」？?\x22]", sentence):
+            continue
+        for key, observed in counts.items():
+            values = {
+                "非正数": observed.zero, "负数": 0, "零值": observed.zero,
+                "正数": observed.rows - observed.zero, "非整数": observed.fractional,
+            }
+            for match in re.finditer(
+                rf"(?<![A-Za-z0-9_])(?:\x60{re.escape(key)}\x60|{re.escape(key)})"
+                r"\s*(?:字段|列)?(?:中|内)?(?:存在|有)\s*"
+                r"(?:(?P<n>\d{1,6})\s*(?:条|行|个)\s*(?:记录(?:为|是)?)?|大量|部分)?"
+                r"(?P<kind>非正数|负数|零值|正数|非整数)(?:记录|值)?"
+                r"(?=$|[，,（(、\s])", sentence,
+            ):
+                expected = values[match["kind"]]
+                if (int(match["n"]) != expected if match["n"] else expected == 0):
+                    return observed.describe(key) + "请区分正负、零值和整数精度。"
+    return ""
+
+
+def source_comparison_problem(text: str) -> str:
+    """Only a derived output table is in scope, never a copy or an input key check."""
+    for sentence in re.split(r"[。；;！\n]", text):
+        compact = "".join(sentence.split())
+        if (not _RAW_MATCH.search(compact)
+                or not re.search(r"交付表|结果表|输出表|results\.csv|表1所示结果", compact)
+                or re.search(
+                    r"若|假设|如果|能否|是否|尚未|并非|不能|未必|声称|清洗|[“”「」？?\x22]",
+                    compact,
+                )):
+            continue
+        if re.search(
+            r"(?:交付表|结果表|输出表|results\.csv)(?:\x60)?(?:中|的)?(?:结果|全部字段|所有列|各项数值)"
+            r"|(?:所有|全部|各)(?:列值?|字段|数值|记录)(?:与指标)?(?:均|都)?与(?:原始|原表)"
+            r"|(?:两种预测值|排名及得分|排名及指标|各列数值|指标值|汇总指标).{0,28}与(?:原始|原表)",
+            compact,
+        ):
+            return (
+                "原表是复算输入。结果表含计算生成的列，应与独立复算结果核对。"
+                "若只核对了原表中的标识或实测值，请写明对应列。"
+            )
+    return ""
 
 
 def rank_equivalence_problem(text: str) -> str:
@@ -21,8 +87,9 @@ def rank_equivalence_problem(text: str) -> str:
     for statement in re.split(r"[。；;！\n]", text):
         if re.search(r"若|假设|假如|如果|是否|能否|否则|可能|并非|不能|[“”「」？?\x22]", statement):
             continue
-        if any(IDENTICAL_RANKS.fullmatch("".join(part.split()))
-               for part in _CLAUSE.split(statement)):
+        parts = ["".join(part.split()) for part in _CLAUSE.split(statement)]
+        if any(same_rank_claim(part, parts[i - 1] if i else "")
+               for i, part in enumerate(parts)):
             return (
                 "两套排名存在名次变化。请区分两套结果分别与独立复算一致、"
                 "前列成员重合、全部名次相同。只写本次逐项核实的事实。"
@@ -95,7 +162,8 @@ _LEAK_FREE = re.compile(
     r"(?:(?:这|上述|该|本次)?(?:数据|样本)?(?:划分|分组|留出|做法|方法|检查|方案|策略)?"
     r"(?:确保|保证|证明|证实|表明)(?:了)?)?"
     r"(?:在?(?:模型构建过程|建模过程|整个流程|全部流程|数据划分|训练和测试|训练集与测试集)(?:中|之间)?)?"
-    r"(?:无|不存在|没有|排除了?|完全避免了?)(?:任何|所有|全部)?(?:数据|信息|标签)?泄[漏露]"
+    r"(?:(?:无|不存在|没有|排除了?|完全避免了?)(?:任何|所有|全部)?(?:数据|信息|标签|模型)?"
+    r"|未发现数据污染[或和及]模型)泄[漏露]"
     r"(?:的?风险|问题)?"
 )
 _FAIRNESS = re.compile(
@@ -152,7 +220,9 @@ def quality_claim_problem(text: str) -> str:
             r"(?:(?:计算不一致|(?:计算|逻辑|数值)错误|标签泄[漏露]|数据泄[漏露]|缺失(?:值|记录|数据))[或和及、])?"
             r"(?:任何|明显)?"
             r"(?:数据异常|异常数据|异常记录|离群值|异常值|异常(?=[或和及、]缺失))"
-            r"(?:[或和及、](?:缺失(?:值|记录|数据)|离群值|异常值))?",
+            r"(?:[或和及、](?:缺失(?:值|记录|数据)|离群值|异常值|格式错误|非数值(?:型)?编码))?"
+            r"|(?:证明|确认|证实|表明|说明)(?:了)?(?:模型(?:运行稳定|稳定性良好)[且和及、])?"
+            r"(?:原始)?数据(?:集)?(?:中)?(?:没有|无|不存在)(?:任何)?异常(?:值|记录)?",
             phrase,
         ):
             # Leave claims tied to a specific screen for the evidence reader.
@@ -167,11 +237,20 @@ def quality_claim_problem(text: str) -> str:
         if _QUALIFIED.search(phrase):
             continue
         if re.fullmatch(
+            r"(?:模拟|仿真|模型|等待时间)(?:的)?(?:计算|结果|计算结果)?"
+            r"(?:准确|真实|完全)(?:地)?(?:反映|刻画|再现)(?:了)?(?:实际|真实)(?:的)?"
+            r"(?:旅客|顾客)?排队(?:行为|过程|情况)", phrase,
+        ):
+            return "递推和均值不能证明模拟符合现场行为。请提供观测对照，或限定为给定规则下的模拟。"
+        if re.fullmatch(
             r"(?:表明|说明|证明|证实|确认)(?:了)?(?:全部|整个)?"
-            r"(?:实验过程[与和])?(?:结果表生成逻辑|实验逻辑|全部计算逻辑|实验过程)"
-            r"(?:均|完全)?(?:无误|正确|没有错误)", phrase,
+            r"(?:(?:实验|计算)过程[与和](?:结果表生成逻辑|结果)|结果表生成逻辑|"
+            r"实验逻辑|全部计算逻辑|实验过程|计算过程)"
+            r"(?:均|完全)?(?:准确无误|无误|正确|没有错误)", phrase,
         ):
             return "逐项复算只检验本次数据和输出。请说明实际核对的值，不能保证整个实现无误。"
+        if re.fullmatch(r"(?:确保|保证|证明)了数据质量与分组逻辑的正确性", phrase):
+            return "请列出实际核对的字段和分组条件，不能把局部核对扩大为整体数据质量保证。"
         if _INDEPENDENCE_CLAIM.search(phrase):
             return _INDEPENDENCE_HINT
         if _LEAK_FREE.fullmatch(phrase):
