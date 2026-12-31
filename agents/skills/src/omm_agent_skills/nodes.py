@@ -41,11 +41,14 @@ from .calculation_checks import RESULT_CHAR_LIMIT
 from .calculation_planning import (
     calculation_views,
     daily_input_risk,
+    daily_prediction_checks,
     fixed_vote_comparison,
     inferred_input_claims,
     input_quality_scope,
+    timing_precision_note,
     ranking_identifier_note,
     ranking_input_risk,
+    split_capacity_premise,
     split_quality_premise,
 )
 from .calculation_preparation import preparation_script
@@ -2000,8 +2003,8 @@ class ModelPlanningNode(LlmSkillNode):
         briefs = {}
         textual_identifier = False
         quality_scope = None
+        preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
         if initial_plan and self._views == PROPOSER_VIEWS and not _descriptive_planning(ctx):
-            preparation = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
             briefs = calculation_views(
                 _user_goal(ctx), preparation, ctx.review_decisions,
             )
@@ -2104,7 +2107,7 @@ class ModelPlanningNode(LlmSkillNode):
             )
         elif initial_plan and assumptions:
             separated = daily_input_risk(
-                _user_goal(ctx), ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
+                _user_goal(ctx), preparation,
                 ctx.review_decisions, plans, ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {},
                 assumptions,
             )
@@ -2119,8 +2122,20 @@ class ModelPlanningNode(LlmSkillNode):
                 cards, assumptions = ranking
                 reduced = {**reduced, "plans": cards}
                 warnings.append("原表两项指标将逐行核对。画像未给离群判据，原表述保留在方案风险中。")
+            assumptions, prediction_notes = daily_prediction_checks(
+                _user_goal(ctx), preparation, ctx.review_decisions, reduced["plans"], assumptions,
+            )
+            warnings.extend(prediction_notes)
         if briefs and assumptions:
             analysis = ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}
+            capacity = split_capacity_premise(
+                _user_goal(ctx), preparation, ctx.review_decisions, reduced["plans"],
+                analysis, assumptions,
+            )
+            if capacity:
+                cards, assumptions, note = capacity
+                reduced = {**reduced, "plans": cards}
+                warnings.append(note)
             split = split_quality_premise(
                 _user_goal(ctx), preparation, ctx.review_decisions, reduced["plans"],
                 analysis, assumptions,
@@ -7955,6 +7970,7 @@ class ValidationNode(LlmSkillNode):
         proof = ""
         if evidence:
             review = experiment.get("review") or {}
+            evidence += timing_precision_note(_user_goal(ctx), experiment)
             proof = (
                 f"\n本轮实验验收记录（数据）\n{evidence}\n"
                 f"独立审稿意见：{review.get('summary') or '无'}。"
@@ -8203,6 +8219,7 @@ class ValidationNode(LlmSkillNode):
         if script_path != experiment_script_path(language):
             risk_points = f"本轮实验入口为 {script_path}，按此路径核对脚本。\n" + risk_points
         risk_points += _task_review_guidance(ctx)
+        risk_points += timing_precision_note(_user_goal(ctx), experiment)
         stdlib_only = language == "python" and _stdlib_only(ctx)
         if stdlib_only or (language == "python" and re.search(
             r"(?:^|[。；，,\n])\s*使?用\s*Python\s*标准库\s*(?:[。；，,\n]|$)",

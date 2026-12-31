@@ -283,13 +283,38 @@ _ADDITIONAL_STUDY = re.compile(
 )
 
 
+_RESAMPLING = re.compile(
+    r"(?:留一(?:法|验证|检验|交叉)|逐折|每折|第?[二三四五六七八九十两\dKk]+\s*折"
+    r"(?:划分|训练|验证|检验|测试|评估|对照)|自助法|重(?:复)?抽样|重复(?:评估|划分|试验|模拟)|"
+    r"置换检验|随机化检验|置信限|置信水平)|"
+    r"(?<![a-z0-9_])(?:bootstrap(?:ping)?|jackknife|resampling|loocv|"
+    r"leave[ -]one[ -]out|(?:k|\d+)[ -]?fold|permutation test)(?![a-z0-9_])",
+    re.I,
+)
+_OTHER_RESULT = re.compile(
+    r"(?:精确率|召回率|查全率|查准率|受试者工作特征|混淆矩阵的?归一化|"
+    r"方差|标准差|标准误|不确定度|公平性|偏差分析|对照实验|可行性评估|"
+    r"分布与总体比较|总体(?:中的?|分布|代表性|推断))|"
+    r"(?<![a-z0-9_])(?:auc|roc|rmse|mape|mse|mcc|f1[ -]?(?:score|分数|得分|值)|"
+    r"fairness|recall|precision|standard deviation)(?![a-z0-9_])|"
+    r"(?:计算|报告|分析|给出|求取|求|评估|核对|检查|判断|验证|核实|比较|检验|要求|预测|找出)"
+    r"[^。；;！？\n]{0,32}(?:漏采|漏记|漏报|未知组|分组偏差|预测偏差|可扩建|现场|"
+    r"每(?:个|一)?组的?(?:预测|性能|得分|准确率)|其他指标|(?<![a-z0-9_])f1(?![a-z0-9_]))|"
+    r"(?:另(?:外|需|加|算)|额外|附加|再做|多给)[^。；;！？\n]{0,16}"
+    r"(?:结果|对照|实验|试验|分析|验证|检验|指标|表格|预测|计算)",
+    re.I,
+)
+
+
 def additional_study(requirements: str) -> bool:
     """An extra analysis may be required even if the task names just one CSV.
 
     Ambiguous requests keep the general planner and writer. Merely describing
     limitations, or swapping two prescribed weights, needs no extra study.
     """
-    return bool(_ADDITIONAL_STUDY.search(requirements))
+    return any(rule.search(requirements) for rule in (
+        _ADDITIONAL_STUDY, _RESAMPLING, _OTHER_RESULT,
+    ))
 
 
 def shared_computation(goal: str) -> bool:
@@ -574,6 +599,18 @@ def _paper_step(goal: str, text: str) -> bool:
     compact = "".join(text.split())
     if re.search(r"\d\s+\d", text) or "页数" in compact:
         return False
+    # A single tail node can describe both the requested numerical review
+    # and the paper. Peel off only these explicit tasks for classification.
+    # shared_pipeline retains the full text and checks the export dependency.
+    if prefix := re.match(
+        r"(?P<check>(?:复核|核对)(?:主要|关键|核心)数值)"
+        r"(?:(?:[，,、]|并)(?P<limits>(?:说明|讨论)(?:模型)?局限)性?)?"
+        r"(?:[，,、](?:并)?|并)(?=撰写|编写|完成|生成)", compact,
+    ):
+        instructions = "".join(goal.split())
+        if not all(part in instructions for part in prefix.groups() if part):
+            return False
+        compact = compact[prefix.end():]
     if spans := pages.findall(compact):
         requested = [
             span for sentence in re.split(r"[。；;\n]", goal) if re.search("论文|正文", sentence)
@@ -608,6 +645,7 @@ def _calculation_steps(goal: str, steps: list[dict[str, Any]]) -> list[dict[str,
         review = steps[-1]["text"].strip()
         references = re.findall(r"(?<![a-zA-Z0-9_./-])([a-zA-Z0-9_.-]+\.csv)", review, re.I)
         if (steps[-2]["id"] not in steps[-1]["depends_on"]
+                or additional_study(review)
                 or re.search(r"第三|另一|独立(?:求解|建模)|重新拟合|新模型|另做", review)
                 or (references and references != _exports(goal))):
             return []
