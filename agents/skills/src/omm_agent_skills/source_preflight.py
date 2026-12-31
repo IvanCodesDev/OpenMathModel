@@ -834,47 +834,125 @@ def group_slice_problem(source: str, groups: int) -> str:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         return ""
+    return _row_holdout(tree, groups)
+
+
+def _row_holdout(tree: ast.Module, groups: int, sources: set[str] | None = None) -> str:
+    """Track CSV rows through a materialization or sort, not a group transformation."""
+    handles: dict[ast.stmt, str] = {}
+    if sources is not None:
+        # A trial may also read summaries or a separate validation set. Only
+        # consider direct reads of the original or its byte-identical copy.
+        for block in tree.body:
+            if not isinstance(block, ast.With) or len(block.items) != 1:
+                continue
+            item = block.items[0]
+            call = item.context_expr
+            if (not isinstance(item.optional_vars, ast.Name)
+                    or not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
+                    or call.func.id != "open" or not call.args
+                    or not isinstance(call.args[0], ast.Constant)
+                    or not isinstance(call.args[0].value, str)
+                    or _relative(call.args[0].value) not in sources):
+                continue
+            handle = item.optional_vars.id
+            for stmt in block.body:
+                if any(isinstance(node, ast.Name) and node.id == handle
+                       and not isinstance(node.ctx, ast.Load) for node in ast.walk(stmt)):
+                    break
+                handles[stmt] = handle
+        if not handles:
+            return ""
     readers: set[str] = set()
     rows: set[str] = set()
-    training: set[str] = set()
+    training: dict[str, str] = {}
+    testing: dict[str, str] = {}
+    bounds: set[str] = set()
+
+    def limit(expr: ast.expr | None) -> bool:
+        if not isinstance(expr, ast.UnaryOp) or not isinstance(expr.op, ast.USub):
+            return False
+        value = expr.operand
+        return (isinstance(value, ast.Constant) and type(value.value) is int
+                and value.value == groups) or (isinstance(value, ast.Name) and value.id in bounds)
+
+    def csv_reader(value: ast.expr, stmt: ast.stmt) -> bool:
+        return bool(
+            isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name) and value.func.value.id == "csv"
+            and value.func.attr in {"reader", "DictReader"} and value.args
+            and (sources is None or (isinstance(value.args[0], ast.Name)
+                                     and handles.get(stmt) == value.args[0].id))
+        )
+
+    def row_slice(target: ast.expr, value: ast.expr) -> tuple[str, str] | None:
+        if not (isinstance(target, ast.Name) and isinstance(value, ast.Subscript)
+                and isinstance(value.value, ast.Name) and value.value.id in rows
+                and isinstance(value.slice, ast.Slice) and value.slice.step is None):
+            return None
+        left, right = value.slice.lower, value.slice.upper
+        if left is None and limit(right) and target.id.startswith("train"):
+            return value.value.id, "train"
+        if right is None and limit(left) and target.id.startswith("test"):
+            return value.value.id, "test"
+        return None
+
+    def problem(line: int) -> str:
+        return (
+            f"第 {line} 行截取的是末尾若干行，原表的整组测试包含更多记录。"
+            "请在去重后的组标识上划分，再取回组内全部记录。不要把测试组数写成样本数。"
+        )
+
     statements = [s for stmt in tree.body
                   for s in (stmt.body if isinstance(stmt, ast.With) else [stmt])]
     for statement in statements:
+        # Destructuring evaluates both slices before either name changes.
+        if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Tuple)
+                and isinstance(statement.value, ast.Tuple)
+                and len(statement.targets[0].elts) == len(statement.value.elts) == 2):
+            first, second = (
+                row_slice(target, value) for target, value in zip(
+                    statement.targets[0].elts, statement.value.elts, strict=True,
+                )
+            )
+            if first and second and first[0] == second[0] and first[1] != second[1]:
+                return problem(statement.lineno)
         if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1
                 and isinstance(statement.targets[0], ast.Name)):
             # Sorting preserves rows. Unknown transformations are not proof of a row split.
             if (isinstance(statement, ast.Expr) and isinstance(call := statement.value, ast.Call)
                     and isinstance(call.func, ast.Attribute) and call.func.attr == "sort"):
                 continue
-            if any(isinstance(n, ast.Name) and n.id in rows | readers for n in ast.walk(statement)):
+            if any(isinstance(n, ast.Name) and n.id in rows | readers | bounds
+                   for n in ast.walk(statement)):
                 return ""
             continue
-        name = statement.targets[0].id
+        target = statement.targets[0]
+        name = target.id
+        # A reassigned name no longer points to the previous rows or slice.
+        tables = rows | readers
         rows.discard(name)
         readers.discard(name)
-        training.discard(name)
+        for slices in (training, testing):
+            for table in [key for key, target in slices.items() if name in (key, target)]:
+                del slices[table]
+        bounds.discard(name)
         match statement.value:
-            case ast.Call(func=ast.Attribute(
-                value=ast.Name(id="csv"), attr="reader" | "DictReader",
-            )):
+            case ast.Constant(value=n) if type(n) is int and n == groups:
+                bounds.add(name)
+            case ast.Call() as call if csv_reader(call, statement):
                 readers.add(name)
             case ast.Call(
-                func=ast.Name(id="list"), args=[ast.Name(id=reader)],
-            ) if reader in readers:
+                func=ast.Name(id="list" | "sorted"), args=[value],
+            ) if ((isinstance(value, ast.Name) and value.id in tables)
+                  or csv_reader(value, statement)):
                 rows.add(name)
-            case ast.Subscript(value=ast.Name(id=table), slice=ast.Slice(
-                lower=None, upper=ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=n)),
-                step=None,
-            )) if table in rows and n == groups and name.startswith("train"):
-                training.add(table)
-            case ast.Subscript(value=ast.Name(id=table), slice=ast.Slice(
-                lower=ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=n)), upper=None,
-                step=None,
-            )) if table in training and n == groups and name.startswith("test"):
-                return (
-                    f"第 {statement.lineno} 行截取的是末尾若干行，原表的整组测试包含更多记录。"
-                    "请在去重后的组标识上划分，再取回组内全部记录。不要把测试组数写成样本数。"
-                )
+            case ast.Subscript() as part if split := row_slice(target, part):
+                table, role = split
+                (training if role == "train" else testing)[table] = name
+                if table in training and table in testing:
+                    return problem(statement.lineno)
     return ""
 
 
@@ -1421,9 +1499,12 @@ class PythonPreflight:
     def __init__(
         self, files: Sequence[str], headers: Mapping[str, str], probe: Mapping[str, Any],
         *, pinned_tables: Sequence[str] = (), past_only: bool = False, goal: str = "",
+        holdout_groups: int = 0, holdout_inputs: Sequence[str] = (),
     ) -> None:
         self.past_only = past_only
         self.goal = goal
+        self.holdout_groups = holdout_groups
+        self.holdout_inputs = {p for path in holdout_inputs if (p := _relative(path))}
         self.pinned_tables = {p for path in pinned_tables if (p := _relative(path))}
         self.files = {_relative(path).casefold() for path in files}
         self.headers = {_relative(key): value for key, value in headers.items()}
@@ -1458,6 +1539,7 @@ class PythonPreflight:
             return
         self.files.clear()
         self.headers.clear()
+        self.holdout_inputs.clear()
 
     def problem(self, source: str) -> str:
         if not source or len(source) > 128 * 1024:
@@ -1469,6 +1551,10 @@ class PythonPreflight:
         if issue := _pinned_table_write(tree, self.pinned_tables):
             return issue
         if self.past_only and (issue := _forecast_leakage(tree)):
+            return issue
+        if self.holdout_inputs and self.holdout_groups > 0 and (
+            issue := _row_holdout(tree, self.holdout_groups, self.holdout_inputs)
+        ):
             return issue
         if self.goal and (issue := _shared_accuracy_counter(tree, self.goal)):
             return issue

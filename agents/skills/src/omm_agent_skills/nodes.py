@@ -3383,7 +3383,10 @@ def _sandbox_tool_executor(
                 findings = run_static_checks(str(arguments.get("code") or ""), profile, language)
                 prohibited = [
                     item for item in findings
-                    if item["id"] in {"banned_call", "network", "abs_path", "syntax_error", "filtered_rate_denominator"}
+                    if item["id"] in {
+                        "banned_call", "network", "abs_path", "syntax_error",
+                        "filtered_rate_denominator", "constant_check_verdict",
+                    }
                     and item["severity"] == "major"
                 ]
                 excluded = _excluded_imports(ctx, str(arguments.get("code") or "")) if language == "python" else []
@@ -6617,9 +6620,18 @@ class ExperimentExecutionNode(LlmSkillNode):
             [pin["path"] for pin in cleaned_files]
             if cleaned_files and template_id == "experiment_code.sandbox.descriptive" else []
         )
+        holdout_inputs: list[str] = []
+        if holdout and holdout.rows > holdout.groups:
+            holdout_inputs.extend(raw_paths)
+            holdout_inputs.extend(
+                pin["path"] for pin in cleaned_files or ()
+                if pin.get("sha256") == holdout.input_sha256
+            )
         preflight = (
             PythonPreflight(files, first_lines, probe, pinned_tables=pinned_tables,
-                            past_only=past_only_forecast(goal), goal=goal)
+                            past_only=past_only_forecast(goal), goal=goal,
+                            holdout_groups=holdout.groups if holdout else 0,
+                            holdout_inputs=holdout_inputs)
             if language == "python" and not device_execution else None
         )
 

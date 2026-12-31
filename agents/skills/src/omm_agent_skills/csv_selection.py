@@ -71,6 +71,7 @@ class GroupHoldout:
     column: str
     groups: int
     rows: int
+    input_sha256: str
 
     def guidance(self) -> str:
         return (
@@ -114,7 +115,7 @@ def group_holdout(text: str, digest: str, column: str, count: int) -> GroupHoldo
     if count >= len(unique):
         return None
     held = set(unique[-count:])
-    return GroupHoldout(column, count, sum(k in held for k in keys))
+    return GroupHoldout(column, count, sum(k in held for k in keys), digest)
 
 
 def forecast_error_problem(goal: str, text: str, metrics: Mapping[str, Any]) -> str:

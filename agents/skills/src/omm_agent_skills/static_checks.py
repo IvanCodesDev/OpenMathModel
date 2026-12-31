@@ -56,6 +56,7 @@ STATIC_RULES: dict[str, tuple[str, str]] = {
     "holdout_leakage": ("major", "评分样本进入拟合、基线估计或重采样，或实测值直接充当预测"),
     "empty_sample_score": ("major", "没有有效观测时将误差写成零"),
     "literal_cv_scores": ("major", "输出的交叉验证误差和基线误差均为字面常数"),
+    "constant_check_verdict": ("major", "检验函数把随实测值变化的通过状态写成了常量"),
     "single_sample_score": ("minor", "误差调用只接收一对观测"),
     "unused_input_table": ("minor", "已读取的输入表变量在脚本中没有被引用"),
     "filtered_rate_denominator": ("major", "分母提前按分子条件筛选，非空时比例恒为 1"),
@@ -221,8 +222,9 @@ def _within(literal: str, prefixes: Iterable[str], files: Iterable[str] = ()) ->
 
 
 def _literal_arg(call: ast.Call, index: int = 0) -> tuple[str, ast.AST] | None:
-    if len(call.args) > index and isinstance(call.args[index], ast.Constant) and isinstance(call.args[index].value, str):
-        return call.args[index].value, call.args[index]
+    arg = call.args[index] if len(call.args) > index else None
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value, arg
     return None
 
 
@@ -265,7 +267,7 @@ def _boolean_selector(value: ast.expr, roots: dict[str, str]) -> bool:
 def _empty_sample_scores(tree: ast.Module, aliases: set[str], roots: dict[str, str]) -> list[dict[str, Any]]:
     """Match a scored sample count guard and the same score's literal zero fallback."""
     findings = []
-    previous_statement = {}
+    previous_statement: dict[ast.If, ast.AST] = {}
     for node in ast.walk(tree):
         for _, block in ast.iter_fields(node):
             if isinstance(block, list):
@@ -320,10 +322,10 @@ def _empty_sample_scores(tree: ast.Module, aliases: set[str], roots: dict[str, s
             if (name != "len" and isinstance(value, ast.Subscript)
                     and isinstance(value.slice, ast.Name) and value.slice.id == sample):
                 scored_inputs.add(target)
-        for target in default.targets:
-            if isinstance(target, ast.Name) and target.id in scores:
+        for target_node in default.targets:
+            if isinstance(target_node, ast.Name) and target_node.id in scores:
                 findings.append(_finding("empty_sample_score", default.lineno,
-                    f"{target.id} 在缺少评分观测时直接赋零。请核对实际列和样本对数，缺测时报告无法评分。"))
+                    f"{target_node.id} 在缺少评分观测时直接赋零。请核对实际列和样本对数，缺测时报告无法评分。"))
     return findings
 
 
@@ -360,7 +362,8 @@ def _reported_cv_constants(tree: ast.Module, roots: dict[str, str]) -> list[dict
                 payload = _printed_metrics_dict(stmt, block[index - 1] if index else None, roots)
                 if payload is None or not all(isinstance(key, ast.Constant) for key in payload.keys):
                     continue
-                values = {key.value: value for key, value in zip(payload.keys, payload.values)}
+                values = {key.value: value for key, value in zip(payload.keys, payload.values)
+                          if isinstance(key, ast.Constant)}
                 constants = {key for key, value in values.items() if isinstance(value, ast.Constant)
                              and type(value.value) in (int, float)}
                 for metric in ("rmse", "mae", "mse"):
@@ -429,6 +432,59 @@ def _observation_fallbacks(tree: ast.Module) -> list[dict[str, Any]]:
                 f"{name} 在找不到观测键时取 {fallback}。请核对键的命中数；缺测须单列，"
                 "不要把代入的目标或预测当作实测值计算偏差。"))
     return findings
+
+
+def _literal_check_verdicts(tree: ast.Module) -> Iterable[dict[str, Any]]:
+    """Inspect simple, unconditional check builders, not previously filtered results.
+
+    A helper that accepts a measurement and immediately appends or returns a
+    check with a constant verdict cannot detect a change in the measurement.
+    A concrete reported result, guarded return, or dynamic criterion is outside
+    this proof. Never execute the submitted code to infer a counterexample.
+    """
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef) or func.decorator_list:
+            continue
+        body = func.body[1:] if ast.get_docstring(func) is not None else func.body
+        if len(body) != 1:
+            continue
+        stmt = body[0]
+        if isinstance(stmt, ast.Return):
+            row = stmt.value
+        elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+              and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "append"
+              and len(stmt.value.args) == 1 and not stmt.value.keywords):
+            row = stmt.value.args[0]
+        else:
+            continue
+        fields: dict[str, ast.expr] = {}
+        if isinstance(row, ast.Dict):
+            for key, value in zip(row.keys, row.values, strict=True):
+                if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                    break
+                fields[key.value] = value
+            if len(fields) != len(row.keys):
+                continue
+        elif (isinstance(row, ast.Call) and isinstance(row.func, ast.Name)
+              and row.func.id == "dict" and not row.args):
+            fields = {kw.arg: kw.value for kw in row.keywords if kw.arg is not None}
+            if len(fields) != len(row.keywords):
+                continue
+        if not {"id", "value", "operator", "threshold", "passed"} <= fields.keys():
+            continue
+        params = [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]
+        measured, limit = fields["value"], fields["threshold"]
+        passed, op = fields["passed"], fields["operator"]
+        if (isinstance(measured, ast.Name) and any(p.arg == measured.id for p in params)
+                and isinstance(limit, ast.Constant) and type(limit.value) in (int, float)
+                and isinstance(op, ast.Constant) and isinstance(op.value, str)
+                and op.value in ("==", "!=", "<", "<=", ">", ">=")
+                and isinstance(passed, ast.Constant) and type(passed.value) is bool):
+            yield _finding(
+                "constant_check_verdict", passed.lineno,
+                f"{func.name} 接收 {measured.id}，却固定返回 passed={passed.value}。"
+                f"请按实测值计算 passed=({measured.id} {op.value} {limit.value!r})，保留原判据。",
+            )
 
 
 def run_static_checks(
@@ -577,6 +633,9 @@ def run_static_checks(
     if profile.figure_rules:
         findings.extend(_figure_findings(tree, import_roots, uses_random))
 
+    if profile.name == VALIDATION_STATIC_PROFILE.name:
+        findings.extend(_literal_check_verdicts(tree))
+
     if profile.holdout_rules:
         findings.extend(_finding("holdout_leakage", line, detail) for line, detail in holdout_leaks(tree))
         findings.extend(_empty_sample_scores(tree, metric_aliases, import_roots))
@@ -674,7 +733,9 @@ def _figure_findings(
         if name == "use" and root == "matplotlib" and call.args:
             backend = _string_constant(call.args[0])
             if backend is not None and backend.lower() not in _HEADLESS_BACKENDS:
-                findings.append(_finding("interactive_backend", call.lineno, f'matplotlib.use("{backend}")'))
+                findings.append(_finding(
+                    "interactive_backend", call.lineno, f'matplotlib.use("{backend}")',
+                ))
         if name == "savefig":
             dpi = kwargs.get("dpi")
             dpi_value = _numeric_constant(dpi) if dpi is not None else None
@@ -727,7 +788,8 @@ def _path_findings(path: str, lineno: int, profile: StaticCheckProfile, writing:
         ):
             return [_finding("write_outside_whitelist", lineno, f"写 {path}（允许前缀：{'、'.join(profile.allowed_write_prefixes)}）")]
         return []
-    allowed = tuple(dict.fromkeys(tuple(profile.allowed_read_prefixes) + tuple(profile.allowed_write_prefixes)))
+    prefixes = (*profile.allowed_read_prefixes, *profile.allowed_write_prefixes)
+    allowed = tuple(dict.fromkeys(prefixes))
     if allowed and not _within(path, allowed, profile.allowed_read_files):
         return [_finding("read_outside_whitelist", lineno, f"读 {path}（允许前缀：{'、'.join(allowed)}）")]
     return []
@@ -771,7 +833,9 @@ def major_static_feedback(findings: Sequence[Mapping[str, Any]]) -> str | None:
         lines.append(f"- {where}{item['rule']}（{item['detail']}）")
     if all(item.get("id") == "syntax_error" for item in majors):
         lines.append("请按报错行列检查源码的 Python 语法，并重新提交完整脚本。")
-    elif all(item.get("id") in SCORE_BLOCKERS | {"filtered_rate_denominator"} for item in majors):
+    elif all(item.get("id") in SCORE_BLOCKERS | {
+        "filtered_rate_denominator", "constant_check_verdict",
+    } for item in majors):
         if any(item.get("id") == "holdout_leakage" for item in majors):
             lines.append(
                 "先按任务卡划分训练集和留出集。用训练集拟合模型和估计基线。"
