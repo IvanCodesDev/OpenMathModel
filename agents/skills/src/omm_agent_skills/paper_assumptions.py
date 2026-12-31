@@ -253,6 +253,13 @@ def assumption_evidence(
 # Match categorical verdicts, not conditionals, instructions or questions.
 _ID = r"[A-Za-z]+\d+"
 _LABELED_ID = rf"{_ID}（[^（）\n。；]{{1,100}}）"
+_ID_SERIES = rf"{_LABELED_ID}(?:[ \t]*(?:、|，以及|和|及|与)[ \t]*{_LABELED_ID}){{0,15}}"
+_MIXED_LIST = re.compile(
+    r"(?P<start>^|[。；])(?P<space>[ \t]*)(?:所有|全部)(?:模型)?假设中[，,][ \t]*"
+    rf"(?P<passed>{_ID_SERIES})[ \t]*(?:均|都)已?通过(?:验证|检验)[，,]但未对[ \t]*"
+    rf"(?P<missing>{_ID_SERIES})[ \t]*进行独立(?:检验|验证)"
+    r"(?:[，,]因此相关假设仍存在未覆盖风险)?(?=。)"
+)
 _MISSING_LIST = re.compile(
     r"(?P<start>^|[。；])(?P<space>[ \t]*)本轮(?:检验|复算)未覆盖以下假设：\s*"
     rf"(?P<items>{_LABELED_ID}(?:(?:、|，以及|和|及)\s*{_LABELED_ID}){{1,15}})"
@@ -291,8 +298,9 @@ _CLAIM = re.compile(
     r"(?:均|都|全部|同样|亦)?(?:已经|已)?"
     r"(?:(?P<negative>未(?:能)?通过(?:检验|验证|复核))|"
     r"(?:(?:基于|经过?|通过)(?:实验|检验|复核|数据清洗|与|和|及|程序|结果|数据|的){1,10})?"
-    r"(?:得到(?:了)?(?:验证|实证支持)|获得验证|通过(?:了)?(?:本轮)?(?:全部检验项|检验|验证|复核)|验证通过|验证|成立))"
-    r"(?:[，,]表明数据结构与处理逻辑符合题面要求(?=[。；]|$))?)"
+    r"(?:得到(?:了)?(?:验证|实证支持)|获得验证|通过(?:了)?(?:本轮)?(?:全部检验项|检验|实测验证|验证|复核)|验证通过|验证|成立))"
+    r"(?:(?:[，,]表明数据结构与处理逻辑符合题面要求"
+    r"|(?P<guarantee>[，,](?:确保|保证|证明)了数据质量与分组逻辑的正确性))(?=[。；]|$))?)"
     r"(?=[，,。；！]|\r?$)(?![，,]\s*(?:才|则|方可|是否|能否|就能))",
     re.MULTILINE,
 )
@@ -404,6 +412,26 @@ def review_assumptions(text: str, evidence: AssumptionEvidence) -> tuple[str, li
     """Return a proposed local edit and the unsupported phrases, without changing the input."""
     problems: list[str] = []
 
+    def mixed_list(match: re.Match[str]) -> str:
+        # Do not accept a fabricated description just because the ID exists.
+        # Only restate a complete partition whose measurement links agree.
+        if not evidence.independent_recount or not evidence.check_ids or evidence.failed:
+            return match[0]
+        items = re.findall(rf"({_ID})（([^（）]+)）", match["passed"])
+        missing = re.findall(rf"({_ID})（([^（）]+)）", match["missing"])
+        labels = items + missing
+        plan = dict(evidence.plan_texts)
+        if (len(labels) != len(plan) or len(plan) != len(evidence.plan_texts)
+                or len({key for key, _ in labels}) != len(plan)
+                or {key for key, _ in items} != set(evidence.passed)
+                or {key for key, _ in missing} != set(evidence.incomplete)
+                or not all(plan.get(key) for key, _ in labels)
+                or all(label.strip() in plan[key] for key, label in labels)
+                or any(re.search(r"[“”「」\x60]|如果|可能|建议|若", label) for _, label in labels)):
+            return match[0]
+        problems.append(match[0].lstrip("。；"))
+        return match["start"] + match["space"] + evidence.summary
+
     def missing_list(match: re.Match[str]) -> str:
         # The model can reuse real IDs for unrelated premises. Keep only
         # confirmed coverage facts when the glosses cannot be traced back.
@@ -431,7 +459,11 @@ def review_assumptions(text: str, evidence: AssumptionEvidence) -> tuple[str, li
         if not selected:
             return match[0]
         contradicted = selected.passed if match["negative"] else selected.failed
-        if not (contradicted or selected.incomplete):
+        # A verified range establishes only the checks linked to those IDs.
+        # Do not turn it into a guarantee about the entire training dataset.
+        overreach = (match["guarantee"] and ids and not match["negative"] and selected.passed
+                     and evidence.independent_recount and evidence.check_ids)
+        if not (contradicted or selected.incomplete or overreach):
             return match[0]
         problems.append(match["claim"])
         return match["start"] + match["space"] + selected.summary
@@ -532,6 +564,7 @@ def review_assumptions(text: str, evidence: AssumptionEvidence) -> tuple[str, li
             line = prose(line, _RECOUNT_OVERREACH, narrow)
             line = prose(line, _RECOUNT_METHOD, narrow_method)
             line = prose(line, _RECOUNT_GUARANTEE, trim_guarantee)
+            line = prose(line, _MIXED_LIST, mixed_list)
             line = prose(line, _MISSING_LIST, missing_list)
             line = prose(line, _CLAIM, replace)
         lines.append(line)

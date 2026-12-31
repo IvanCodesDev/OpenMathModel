@@ -70,10 +70,11 @@ from .paper_calculations import (
     INTRODUCTION_NOTATION, abstract_observation, abstract_scope, after_summary_note, aggregate_pair,
     calculation_prose_problem, calculation_summary_scope, chapter_calculation, input_section,
     introduction_for_revision,
-    figure_source_schema, interpretation_note, introduction_problem, method_formulas,
-    method_section, place_summary,
+    figure_source_schema, forecast_span_issue, interpretation_note, introduction_problem,
+    method_formulas,
+    place_summary, writing_method,
     procedure_sources, prose_repair_excerpt, replay_statement,
-    short_abstract_problems, short_outline_problems,
+    short_abstract_candidate, short_abstract_problems, short_outline_problems,
     short_report_preview,
     short_report_scope, short_result_problems, short_result_section,
     summary_table, supported_figure_sources, verified_calculation,
@@ -9835,7 +9836,7 @@ def _paper_audit_scope(ctx: NodeContext) -> dict[str, Any]:
                 goal, ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {},
                 ctx.review_decisions, experiment,
             ) if descriptive and _summary_scopes(goal) else {},
-            "result_checks": result_evidence(experiment, validation),
+            "result_checks": result_evidence(experiment, validation, goal=goal),
             "assumption_checks": assumption_evidence(
                 assumptions, validation,
                 independent_recount=(
@@ -10361,7 +10362,7 @@ class PaperWritingNode(LlmSkillNode):
                 and accepted != "无" and chapters[1].get("registered_method")
                 and not re.search(r"符号|公式|推导|原样|逐字|自定义", requirements)
                 and not (services.extras or {}).get("paper_user_requirements")):
-            method_candidate = method_section(record)
+            method_candidate = writing_method(record, experiment, accepted_data or {})
             if method_candidate and not missing_numbers(method_candidate[0]):
                 method = method_candidate
         if method:
@@ -10568,6 +10569,17 @@ class PaperWritingNode(LlmSkillNode):
                     for row in answer["evidence_requests"]:
                         if row["detail"].strip() and row not in seen:
                             seen.append(row)
+                    # Preview the same corrections prepare_chapter will apply.
+                    # A missing evidence request still takes precedence. Keep
+                    # the model response intact for repair and count edits only
+                    # when preparing the selected chapter.
+                    if not answer["evidence_requests"]:
+                        answer = {
+                            **answer,
+                            **{key: review_results(answer[key], results)[0] for key in (
+                                "interpretation", "verification", "limits", "digest",
+                            )},
+                        }
                     return short_result_problems(
                         answer, allowed, weight_swap=results.weight_swap,
                         forecast_mae_only=results.forecast_mae_only,
@@ -10575,7 +10587,7 @@ class PaperWritingNode(LlmSkillNode):
                             results.rank_comparison and results.rank_comparison.changed
                         ),
                         replay=replay, spans=results.forecast_spans,
-                        text_fields=results.text_fields,
+                        text_fields=results.text_fields, time_counts=results.time_counts,
                     )
 
                 answer, short_attempts, _ = complete_validated(
@@ -10720,16 +10732,20 @@ class PaperWritingNode(LlmSkillNode):
                 and not missing_numbers(observation)):
             # Only the result sentence is fixed. Let the author frame it in
             # the context of the complete text, including the actual limits.
+            goal = _user_goal(ctx)
             prose, abstract_attempts, _ = complete_validated(
                 services, self._registry.get(CALCULATION_FINALIZE_PROMPT),
                 {"title": title, "requirements": requirements,
                  "report": "\n\n".join(s["content"] for s in sections),
                  "result": observation, "validation": variables["validation_summary"],
                  "focus": interpretation + "\n摘要范围：" + abstract_scope(record)},
-                extra_validator=lambda answer: short_abstract_problems(answer, record=record),
+                extra_validator=lambda answer: short_abstract_problems(
+                    short_abstract_candidate(answer, goal), record=record,
+                ),
             )
             attempts_total += abstract_attempts
             if prose:
+                prose = short_abstract_candidate(prose, goal)
                 finalize = {
                     "abstract": (prose["purpose"].strip() + prose["method"].strip()
                                  + observation + prose["limits"].strip()),
@@ -10740,9 +10756,16 @@ class PaperWritingNode(LlmSkillNode):
             flagged: list[dict[str, Any]] = []
 
             def check_abstract_scope(answer: dict[str, Any]) -> list[str]:
-                problem = calculation_prose_problem(
-                    answer["abstract"], weight_swap=bool(results and results.weight_swap),
-                    forecast_mae_only=bool(results and results.forecast_mae_only),
+                if not results or not results.recalculation_only:
+                    return []
+                # Check the draft as it will enter the final audit. Never
+                # request a second model answer for a locally resolved claim.
+                preview, _ = review_results(answer["abstract"], results)
+                problem = forecast_span_issue(preview, results.forecast_spans) or (
+                    calculation_prose_problem(
+                        preview, weight_swap=results.weight_swap,
+                        forecast_mae_only=results.forecast_mae_only,
+                    )
                 )
                 if not problem:
                     return []
@@ -10770,6 +10793,9 @@ class PaperWritingNode(LlmSkillNode):
             }
 
         abstract = str(finalize.get("abstract") or "").strip()
+        if results and results.recalculation_only and not abstract_used:
+            abstract, issues = review_results(abstract, results)
+            result_adjustments += len(issues)
         # 摘要转述各章：各章摘要里的数值也算有出处（那些章节已各自过审计）
         abstract_allowed = allowed | number_tokens(*digests)
 
@@ -11971,6 +11997,18 @@ class PaperWritingNode(LlmSkillNode):
                         response = rule.get("daily_response") or {}
                         if response.get("field") == matched["spec"]["fields"][1]:
                             daily_count = response.get("declared_count", "")
+                        # The daily output starts at the first test date. Its
+                        # row count cannot substantiate the raw sample size.
+                        source = procedures.get("section_1") or {}
+                        if source.get("id") == "DATA_PREPARATION.calculation_input":
+                            raw = json.loads(source["text"])
+                            size = raw.get("rows")
+                            spec = matched["spec"]
+                            if (type(size) is int and size >= spec["size"] + spec["window"]
+                                    and size == rule.get("input_rows", size)
+                                    and raw.get("same_records") is True
+                                    and sorted(raw.get("columns") or []) == sorted(spec["fields"])):
+                                calculation["forecast_split"] = [size, spec["size"]]
                     pair = aggregate_pair(matched, sources)
                     if pair:
                         summary_scope = calculation_summary_scope(matched, scopes)

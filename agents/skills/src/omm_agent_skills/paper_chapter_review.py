@@ -117,6 +117,7 @@ _REPLAY_REPORT = re.compile(
     rf"(?:[、与及和]{_REPLAY_SCOPE}){{1,3}}[，,](?:全部|均)(?:通过|达标)"
     r"|(?:所有|全部|各)列[与及和]汇总指标(?:均|都)?与(?:原始记录|独立复算结果)(?:完全)?一致"
     r"(?:[，,]未发现结果表行数、标识、列值或指标不一致问题)?"
+    r"|(?:具体而言，)?结果表行数、列内容、指标值及索引完整性均未发现偏差"
     r"|本轮独立复算的[1-9]\d{0,5}项一致性检查均通过)[。；;]?"
 )
 
@@ -172,10 +173,13 @@ _QUEUE_MEAN = re.compile(
     r"(?:(?:以|按)(?:全部|所有)(?:到达记录|旅客|顾客)(?:数|人数)?(?:为分母|计算)"
     r"|分母(?:是|为)(?:全部|所有)(?:到达记录|旅客|顾客)(?:数|人数)?)"
     r"(?:[，,](?:也?包括(?:了)?零等待(?:者|的旅客|记录)|零等待(?:者|的旅客|记录)也计入(?:分母|人数)?))?。"
+    r"|(?:两种(?:情形|配置)均(?:基于|使用)相同的(?:旅客)?到达[和与]服务(?:记录|时间序列)[，,]且)?"
+    r"(?:所有|全部)记录均计入平均值计算[，,]包括等待时间为零的(?:旅客|记录)。"
 )
 # These symbols are defined by the pinned pair-selection method section. A
 # procedure can name its constraint, but cannot also introduce a measured ID,
 # an achieved gain or a total from the selected pair. Keep those on the CSV.
+_PAIR_OBJECTIVE = r"G_{ij}=g_i+g_j=\frac{q_i}{k_i(k_i+1)}+\frac{q_j}{k_j(k_j+1)}"
 _PAIR_METHOD = re.compile(
     r"(?:(?:该结果由)?(?:实验)?脚本(?:`experiment\.py`|experiment\.py)"
     r"(?:计算得出[，,])?(?:其)?(?:核心逻辑|计算步骤|计算过程)(?:为|如下)[：:])?"
@@ -187,10 +191,30 @@ _PAIR_METHOD = re.compile(
     r"(?:比较|计算|最大化)(?:总)?收益\$G_\{ij\}=g_i\+g_j\$"
     r"(?:[，,](?:并)?按(?:题设|规则|题设规则)择优)?。"
 )
+# A one-row delivery can show the selected identifiers, never how ties were
+# broken or how the other pairs were enumerated. Only route complete rules.
+_PAIR_PRIORITY = re.compile(
+    r"(?:本?算法|本?模型)?在(?:所有|全部)可行(?:组合|路段对)中[，,]"
+    r"(?:优先|先|首先)比较(?:总收益|收益之和)[，,](?:其次|再)比较总里程[，,]"
+    r"最后(?:以|按)(?:路段)?编号字典序排序(?:[，,]确保结果唯一性)?。"
+)
+_PAIR_ENUMERATION = re.compile(
+    r"(?:(?:本?模型|本文|本章)在总里程不超过(?P<limit>[0-9]+(?:\.[0-9]+)?)英里的约束下"
+    r"[，,](?:通过|采用)穷举法枚举(?:所有|全部)可行路段对"
+    r"|(?:(?:本文|本章)基于题设条件[，,])?(?:通过)?穷举(?:所有|全部)满足总里程不超过"
+    r"(?P<budget>[0-9]+(?:\.[0-9]+)?)英里的路段对[，,]计算各组合的单车道负荷下降量之和)"
+    r"[，,]并(?:依据|按)收益、里程和编号(?:依次比较[，,]选出最优组合|顺序择优)。"
+)
 _NORMALIZATION_METHOD = re.compile(
     r"(?:本?模型|本文|本研究)?(?:采用|使用)(?:全体|全样本)?极差标准化(?:方法)?"
     r"(?:对[\u4e00-\u9fff]{0,12}数据进行归一化处理)?"
     r"(?:[，,]确保各指标在统一尺度下比较)?[。；]?"
+)
+_NAMED_NORMALIZATION = re.compile(
+    r"(?:(?:本|该)?模型|本文|本研究)?(?:采用|使用)(?:全体|全样本)极差标准化(?:方法)?对\s*"
+    r"(?P<left>\x60?)(?P<x>[A-Za-z_]\w*)(?P=left)\s*[和与、]\s*"
+    r"(?P<right>\x60?)(?P<y>[A-Za-z_]\w*)(?P=right)\s*(?:两项)?指标进行处理"
+    r"[，,]标准化后两列均映射至单位区间。", re.ASCII,
 )
 _WEIGHT_CALCULATION = re.compile(
     r"(?:该|此|综合|该综合)得分(?:是|为)?(?:通过)?对[\u4e00-\u9fff、]{2,36}"
@@ -762,12 +786,54 @@ class ChapterTableReview(PaperTableReview):
                 return "EXPERIMENTING.calculation_rule"
         if (self.verified_method == "pair_gain" and self.calculation
                 and not re.search(r"[\d.]\s+[\d.]", sentence)):
-            pair = _PAIR_METHOD.fullmatch("".join(sentence.split()))
+            compact = "".join(sentence.split())
+            # A display can span three lines. Its inner line contains the
+            # two '+1' terms, but neither is a measured cell or an ID.
+            if self.calculation.get("pair_budget") and compact in (
+                _PAIR_OBJECTIVE, "$$" + _PAIR_OBJECTIVE + "$$", "$" + _PAIR_OBJECTIVE + "$",
+            ):
+                return "EXPERIMENTING.calculation_rule"
+            pair = _PAIR_METHOD.fullmatch(compact)
             if pair and pair["budget"] == self.calculation.get("pair_budget"):
+                return "EXPERIMENTING.calculation_rule"
+            budget = self.calculation.get("pair_budget")
+            if budget and _PAIR_PRIORITY.fullmatch(compact):
+                return "EXPERIMENTING.calculation_rule"
+            rule = _PAIR_ENUMERATION.fullmatch(compact)
+            if rule and (rule["limit"] or rule["budget"]) == budget:
                 return "EXPERIMENTING.calculation_rule"
         if self.verified_method == "rolling":
             definition = _MAE_DEFINITION.fullmatch("".join(sentence.split()))
             if definition and (not definition["unit"] or definition["unit"] == self.daily_count):
+                return "EXPERIMENTING.calculation_rule"
+            # The symbols are defined by the calculation chapter. A daily
+            # output row need not (and generally cannot) contain both MAEs.
+            window = (self.calculation or {}).get("forecast_window")
+            split = (self.calculation or {}).get("forecast_split")
+            if (isinstance(split, list) and len(split) == 2
+                    and all(type(n) is int and n > 0 for n in split)
+                    and split[0] > split[1] and re.fullmatch(
+                        rf"在包含\s*{split[0]}\s*条记录的原始数据中[，,]选取最后\s*{split[1]}\s*天作为测试集"
+                        r"[，,]其余数据用于训练[，,]确保预测过程中不使用未来信息。?", sentence,
+                    )):
+                return "DATA_PREPARATION.calculation_input"
+            days = (self.calculation or {}).get("checked_history_days")
+            if (self.check_totals and type(days) is int and days > 0
+                    and type(window) is int and window > 0 and re.fullmatch(
+                        rf"测试期前\s*{window}\s*天的历史记录完整[，,]未发现日期间隔异常或缺失数据"
+                        rf"[，,]确保了\s*{window}\s*日均值计算的有效性。?", sentence,
+                    )):
+                return "VALIDATING.robustness.checks"
+            if type(window) is int and window > 0 and re.fullmatch(
+                rf"(?:本|该)模型基于固定窗口滑动预测，仅适用于测试期前\s*{window}\s*天内无缺失数据的场景。",
+                sentence,
+            ):
+                return "EXPERIMENTING.calculation_rule"
+            if type(window) is int and window > 0 and re.fullmatch(
+                r"(?:其中\s*)?\$E\(b\)\$\s*表示以昨日实测值为预测的平均绝对误差[，,]\s*"
+                rf"\$E\(m\)\$\s*表示以过去\s*{window}\s*[日天]算术平均值为预测的平均绝对误差。?",
+                sentence,
+            ):
                 return "EXPERIMENTING.calculation_rule"
         if self.verified_method == "weighted_ranks":
             if measured_input_extrema(sentence, self.raw_extrema, self.raw_ranges):
@@ -776,6 +842,23 @@ class ChapterTableReview(PaperTableReview):
                 return "VALIDATING.robustness.checks"
             if _NORMALIZATION_METHOD.fullmatch(sentence):
                 return "EXPERIMENTING.calculation_rule"
+            # Combined scores in [0, 1] cannot attest to the transformation
+            # of either individual input. Check the exact pair against code.
+            named = _NAMED_NORMALIZATION.fullmatch(sentence)
+            if named:
+                fields = (self.calculation or {}).get("rank_inputs") or ()
+                if (isinstance(fields, (list, tuple)) and len(fields) == 2
+                        and named["x"] != named["y"]
+                        and named["x"] in fields and named["y"] in fields):
+                    return "EXPERIMENTING.calculation_rule"
+            weights = (self.calculation or {}).get("rank_weights") or ()
+            if (isinstance(weights, (list, tuple)) and len(weights) == 2
+                    and not re.search(r"[\d.]\s+[\d.]", sentence)):
+                a, b = weights
+                if "".join(sentence.split()) == (
+                    f"主方案权重为$a={a}$、$b={b}$，敏感性分析则交换为$a={b}$、$b={a}$。"
+                ):
+                    return "EXPERIMENTING.calculation_rule"
             scope = _SCORE_SCOPE.fullmatch(sentence) or _SCORE_SCOPE_REVERSED.fullmatch(sentence)
             if scope:
                 features = scope["inputs"] + scope["omitted"]

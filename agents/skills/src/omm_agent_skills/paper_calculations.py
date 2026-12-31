@@ -11,7 +11,7 @@ import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from .calculation_checks import RESULT_CHAR_LIMIT, compare_results, fifo, number
 from .calculation_claims import (
@@ -19,17 +19,23 @@ from .calculation_claims import (
     quality_claim_problem,
     rank_equivalence_problem,
     rank_text_fields,
+    source_comparison_problem,
+    time_count_problem,
 )
 from .calculation_programs import render_experiment
 from .calculation_protocol import daily_subject, equivalent_table_rows
 from .calculation_receipts import (
+    TimeCounts,
     checked_calculation,
     classification_counts,
+    daily_span,
     pending_verification,
     rank_agreement,
     reviewed_rerun,
+    time_measurements,
 )
 from .csv_selection import bound_csv_rows
+from .forecast_history import history_coverage
 from .frozen_numbers import table_label_text, unsourced_numbers
 from .stage_inputs import adopted_table, measured_cleaning_counts, planned_figure_name
 
@@ -105,15 +111,24 @@ def chapter_calculation(
     """No synthetic row IDs. The full reviewer retains the source of each aggregate."""
     report = validation["robustness"]
     agreement = rank_agreement(record)
+    clocks = time_measurements(record)
+    history = history_coverage(record, report)
     return {
         "artifact_id": record["artifact_id"],
         "EXPERIMENTING.metrics": record["metrics"],
         **({"selected_ids": record["selected_ids"]} if record.get("selected_ids") else {}),
-        **({"rank_cutoff": record["spec"]["top"]}
+        **({"rank_cutoff": record["spec"]["top"],
+            "rank_inputs": (record["spec"].get("fields") or [])[1:],
+            "rank_weights": record["spec"].get("weights") or []}
            if record.get("method") == "weighted_ranks" else {}),
         **({"pair_budget": record["spec"]["budget"]}
            if record.get("method") == "pair_gain" else {}),
+        **({"forecast_window": record["spec"]["window"]}
+           if record.get("method") == "rolling" else {}),
+        **({"checked_history_days": history.days} if history else {}),
         **({"rank_comparison": agreement.describe()} if agreement else {}),
+        **({"input_times": [count.describe(key) for key, count in clocks.items()]}
+           if clocks else {}),
         "calculation_scope": experiment["calculation_evidence"],
         "independent_checks": [
             {"id": c["id"], "passed": c["passed"], "detail": c.get("detail")}
@@ -122,6 +137,36 @@ def chapter_calculation(
         "validation_summary": report.get("summary_text"),
         "verdict": validation.get("verdict"),
     }
+
+
+def forecast_mae_pair(window: int, last: str, mean: str, *, aliases: bool = False) -> str:
+    """Two explicitly labelled MAEs in the order defined by the rolling script."""
+    if aliases:
+        # These symbols exist only in the verified, unedited method section.
+        return (
+            rf"(?:其中[，,])?基于昨日实测值的预测方法（记为\$b_t\$）的MAE为{last}"
+            rf"[，,]而?基于过去{window}[日天]均值的预测方法（记为\$m_t\$）的MAE为{mean}"
+        )
+    return (
+        rf"昨日值预测方法的MAE为{last}[，,]而?过去{window}[日天]均值预测方法的MAE为{mean}"
+    )
+
+
+_MEAN_ADVANTAGE = r"[，,]表明使用历史均值进行预测在该测试期内具有更低的平均"
+
+
+def clarify_mae(claim: str, window: int, pair: tuple[Decimal, Decimal]) -> str | None:
+    """Disambiguate a comparison only if both exact MAEs support its direction."""
+    if re.search(r"[\d.]\s+[\d.]", claim) or pair[1] >= pair[0]:
+        return None
+    value = r"([0-9]{1,20}(?:\.[0-9]{1,18})?)"
+    match = re.fullmatch(
+        r"(?:(?:实验)?结果(?:表明|显示)[，,])?" + forecast_mae_pair(window, value, value)
+        + _MEAN_ADVANTAGE + "误差", "".join(claim.split()),
+    )
+    if match and tuple(map(Decimal, match.groups())) == pair and claim.endswith("平均误差"):
+        return claim.removesuffix("平均误差") + "平均绝对误差"
+    return None
 
 
 def aggregate_pair(
@@ -165,11 +210,33 @@ def aggregate_pair(
             label = {1: "单", 2: "双"}.get(n)
             return rf"(?:{n}个|{label})服务台" if label else rf"{n}个服务台"
 
-        setting = r"(?:的|(?:情形|配置|情况)下[，,]?)?"
-        alternatives.append(
+        setting = r"(?:的|时|(?:情形|配置|情况)下(?:的|[，,])?)?"
+        pair = (
             rf"{servers(left)}{setting}平均等待时间为{x}{unit}{join}"
-            rf"{servers(right)}(?:{setting}平均等待时间)?为{y}{unit}"
+            rf"{servers(right)}(?:{setting}平均等待时间|时)?为{y}{unit}"
         )
+        # ChapterTableReview separately requires the intact, unique table
+        # in this section before routing any explicit reference to 表 1.
+        alternatives.append(
+            r"(?:(?:根据|如)?表1所示[，,]|表1展示了两种配置下的平均等待时间[：:])?" + pair
+        )
+        sample = r"在(?:当前|给定|本次)(?:数据集|样本|序列|模拟)(?:下|上|中)[，,]"
+        alternatives.append(sample + pair)
+        waits = _displayed_waits(record)
+        if waits and waits[left] > waits[right]:
+            alternatives.append(
+                r"在使用相同(?:旅客|顾客)序列的情况下[，,]"
+                rf"设置{servers(left)}时的?平均等待时间为{x}{unit}{join}"
+                rf"设置{servers(right)}时的?平均等待时间下降至{y}{unit}"
+            )
+        if waits and waits[max(waits)] < waits[min(waits)]:
+            if abs(left - right) == 1:
+                alternatives.append("本次模拟中，增加一个服务台后平均等待时间较短")
+            decrease = r"增加服务台数量(?:可|可以)?(?:有效)?缩短(?:了)?旅客的?平均等待时间"
+            alternatives += [
+                r"(?:该结果表明[，,])?" + sample + decrease,
+                sample + pair + r"[，,]说明在该(?:特定)?序列下[，,]" + decrease,
+            ]
         alternatives.append(
             r"(?:表1展示了两种情形下的结果[：:])?"
             rf"{servers(left)}平均等待时间为`{a}={x}`{unit}{join}"
@@ -177,7 +244,20 @@ def aggregate_pair(
         )
     elif record["method"] == "rolling":
         window = spec["window"]
+        pair = forecast_mae_pair(window, x, y)
+        if contrast := forecast_test_contrast(record):
+            alternatives.append(re.escape("".join(contrast.split())))
+            alternatives.append(pair + _MEAN_ADVANTAGE + "绝对误差")
+            alternatives.extend([
+                rf"两种方法的误差分别为\x60{a}={x}\x60{join}\x60{b}={y}\x60[，,]"
+                rf"表明使用过去{window}[日天]均值进行预测的误差略低于昨日值基线方法",
+                rf"基于昨日值的预测方法平均绝对误差为{x}{join}基于{window}[日天]均值的预测方法"
+                rf"平均绝对误差为{y}[，,]表明使用历史均值进行预测在该测试期内具有更小的误差",
+            ])
         alternatives.extend([
+            pair, forecast_mae_pair(window, x, y, aliases=True),
+            rf"表1所示为基于昨日值与过去{window}[日天]均值的一步预测方法"
+            r"在测试期的平均绝对误差（MAE）结果",
             rf"使用昨日值作为预测依据的模型平均绝对误差为{x}{join}"
             rf"使用过去{window}[日天]均值的模型平均绝对误差为{y}",
             rf"两种方法在测试期内的平均绝对误差分别为{names}",
@@ -283,58 +363,83 @@ def _waiting_population(
         return {}
 
 
-def procedure_sources(
-    record: Mapping[str, Any], experiment: Mapping[str, Any], evidence: Mapping[str, Any],
-    scopes: Sequence[Mapping[str, str]], preparation: Mapping[str, Any],
-    decisions: Mapping[str, str], reader: Callable[[str], str] | None, *, goal: str = "",
-) -> dict[str, dict[str, str]]:
-    """Locate definitions that need the actual program or inputs, not just output cells.
+class _AdoptedProgram(NamedTuple):
+    source_id: str
+    path: str
+    legacy_pairs: bool
 
-    Require the complete source of the adopted experiment and an exact match
-    to the registered implementation. Never classify an edited chapter, an
-    extra sentence, a caption or a chapter title by keyword.
-    """
+
+def _adopted_program(
+    record: Mapping[str, Any], experiment: Mapping[str, Any], evidence: Mapping[str, Any],
+) -> _AdoptedProgram | None:
+    """Identify the adopted implementation by its complete source and manifest digest."""
     report = experiment.get("sandbox_report")
     replay = experiment.get("replay_inputs")
     if (not isinstance(report, Mapping) or report.get("status") != "passed"
             or not isinstance(replay, Mapping) or not report.get("final_code_artifact")
             or experiment.get("script_path") != "experiment.py"):
-        return {}
+        return None
     script = report["final_code_artifact"]
     manifest = evidence.get("manifest")
     sources = evidence.get("sources")
     if (not isinstance(script, str) or not script.strip()
             or not isinstance(manifest, (list, tuple)) or not isinstance(sources, (list, tuple))
             or not all(isinstance(row, Mapping) for row in (*manifest, *sources))):
-        return {}
+        return None
     entries = [row for row in manifest if row.get("artifact_id") == script]
     if len(entries) != 1:
-        return {}
+        return None
     entry = entries[0]
     if (entry.get("stage") != "EXPERIMENTING" or entry.get("name") != "experiment.py"
             or entry.get("included") is not True or entry.get("hash_verified") is not True
             or entry.get("truncated") is not False or entry.get("execution_status") != "passed"):
-        return {}
+        return None
     cleaned = replay.get("cleaned")
     pins = cleaned or replay.get("attachments")
     if (not isinstance(pins, list) or len(pins) != 1 or not isinstance(pins[0], Mapping)
             or not pins[0].get("artifact_id")):
-        return {}
+        return None
     pin = pins[0]
     path = pin.get("path") if cleaned else "data/" + str(pin.get("name") or "")
     digest = pin.get("sha256")
     if not isinstance(path, str) or not isinstance(digest, str):
-        return {}
+        return None
     code = render_experiment(record["method"], record["spec"], path, digest, record["places"])
     source_id = f"artifact:{script}"
     bodies = [s.get("text") for s in sources if s.get("id") == source_id]
-    if code and record["method"] == "rolling" and bodies != [code]:
+    legacy_pairs = False
+    if code and bodies != [code] and record["method"] in ("rolling", "pair_gain"):
+        legacy_pairs = record["method"] == "pair_gain"
         code = render_experiment(
-            record["method"], record["spec"], path, digest, record["places"], legacy_dates=True,
+            record["method"], record["spec"], path, digest, record["places"],
+            legacy_dates=not legacy_pairs, legacy_pairs=legacy_pairs,
         )
     if (not code or bodies != [code]
             or hashlib.sha256(code.encode("utf8")).hexdigest() != entry.get("sha256")):
+        return None
+    return _AdoptedProgram(source_id, path, legacy_pairs)
+
+
+def writing_method(
+    record: Mapping[str, Any], experiment: Mapping[str, Any], evidence: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    """Do not describe an optimization that the saved experiment did not run."""
+    if record["method"] != "pair_gain":
+        return method_section(record)
+    program = _adopted_program(record, experiment, evidence)
+    return method_section(record, legacy_pairs=program.legacy_pairs) if program else None
+
+
+def procedure_sources(
+    record: Mapping[str, Any], experiment: Mapping[str, Any], evidence: Mapping[str, Any],
+    scopes: Sequence[Mapping[str, str]], preparation: Mapping[str, Any],
+    decisions: Mapping[str, str], reader: Callable[[str], str] | None, *, goal: str = "",
+) -> dict[str, dict[str, str]]:
+    """Match complete, unedited definitions to the actual program and input."""
+    program = _adopted_program(record, experiment, evidence)
+    if not program:
         return {}
+    source_id, path, legacy_pairs = program
     result = {}
     texts: dict[str, str] = {}
     for scope in scopes:
@@ -342,7 +447,7 @@ def procedure_sources(
                 or not isinstance(scope.get("text"), str) or scope["id"] in texts):
             return {}
         texts[scope["id"]] = scope["text"]
-    method = method_section(record)
+    method = method_section(record, legacy_pairs=legacy_pairs)
     if method and texts.get("section_2") == method[0]:
         rule = {
             "script_source": source_id, "rule": record["method"],
@@ -350,10 +455,15 @@ def procedure_sources(
         }
         if record["method"] == "rolling":
             response = record["spec"]["fields"][1]
+            if span := daily_span(record):
+                rule["input_rows"] = span.input_rows
+                rule["test_interval"] = span.interval()
             if subject := daily_subject(goal, response):
                 rule["daily_response"] = {"field": response, "declared_count": subject}
         if record["method"] == "fifo":
             rule.update(_waiting_population(record, experiment, reader))
+        if record["method"] == "pair_gain":
+            rule["screen_before_pairing"] = not legacy_pairs
         result["section_2"] = {
             "id": "EXPERIMENTING.calculation_rule",
             "role": "第2章算法与符号应对照本轮执行脚本。计算步骤不能仅由结果表倒推。",
@@ -363,7 +473,7 @@ def procedure_sources(
         intro = input_section(record, preparation, experiment, decisions, reader=reader)
         if intro and texts["section_1"] == intro[0]:
             table = preparation["cleaning"]["table_receipt"]
-            upload = replay["attachments"][0]["name"]
+            upload = experiment["replay_inputs"]["attachments"][0]["name"]
             result["section_1"] = {
                 "id": "DATA_PREPARATION.calculation_input",
                 "role": "第1章输入范围由已采用的文件、表头和逐条核对记录提供。"
@@ -397,7 +507,7 @@ def short_report_preview(
                    or review.get("findings") or review.get("reportable_checks")
                    for stage in (experiment, report))):
         return ""
-    method = method_section(record)
+    method = writing_method(record, experiment, evidence)
     table = summary_table(record)
     if not method or not table or any(
         unsourced_numbers(text, allowed) for text in (intro[0], method[0], table)
@@ -468,6 +578,7 @@ def short_report_scope(record: Mapping[str, Any]) -> str:
         "\n本轮计算覆盖范围（逐项对照题面，若有遗漏以原任务为准）\n"
         f"计算对象：{scope[0]}。\n"
         "交付表字段：" + "、".join(record["columns"]) + "。\n"
+        "原表用于复算。计算生成的列须与独立复算结果比较，不能说与原始数据相同。\n"
         "另行核对的汇总指标：" + "、".join(record["metrics"]) + "。\n"
         "待核对的复核说明：" + replay_statement(record["method"]) + "\n"
         f"这份结果本身无法判断：{scope[1]}。若原任务未要求且正文未断言这些结果，"
@@ -488,12 +599,21 @@ def short_outline_problems(answer: Mapping[str, Any]) -> list[str]:
     return []
 
 
-_DAYS = r"([0-9]{1,6}|[一二两三四五六七八九十])(?:天|日)"
+COUNT_TOKEN = r"[0-9]{1,6}|[一二两三四五六七八九十]"
+_DAYS = rf"({COUNT_TOKEN})(?:天|日)"
 _PERIOD = re.compile(
     r"(?:以|选取|将|取)?(?:原表|序列)?(?:的)?最后" + _DAYS + r"(?:作为|为|作)测试(?:集|期)"
     r"|测试(?:集|期)(?:为|是|选取)(?:序列)?(?:的)?最后" + _DAYS
 )
-_WINDOW = re.compile(r"(?:过去|此前|前)" + _DAYS + r"(?:的)?(?:移动|滚动|算术)?(?:平均值|均值)")
+_WINDOW_MEAN = r"(?:实际值|实测值)?的?(?:移动|滚动|算术)?(?:平均值|均值)"
+_WINDOW = re.compile(r"(?:过去|此前|前)" + _DAYS + _WINDOW_MEAN)
+
+
+def parse_count_token(token: str) -> int:
+    """Read Arabic digits or a Chinese numeral already matched by COUNT_TOKEN."""
+    if token.isascii():
+        return int(token)
+    return "一二三四五六七八九十".index(token.replace("两", "二")) + 1
 
 
 def forecast_span_issue(text: str, spans: tuple[int, int] | None) -> str:
@@ -512,10 +632,7 @@ def forecast_span_issue(text: str, spans: tuple[int, int] | None) -> str:
         ):
             for match in pattern.finditer(clause):
                 token = next(t for t in match.groups() if t)
-                value = int(token) if token.isascii() else "一二三四五六七八九十".index(
-                    token.replace("两", "二")
-                ) + 1
-                if value != expected:
+                if parse_count_token(token) != expected:
                     return (f"按逐日复算记录，{role}为 {expected}。"
                             "请区分测试期与每次预测的历史窗口。")
         if re.search(r"(?:针对|对|预测)测试期前" + _DAYS + r"(?:的)?(?:逐日|一步)?预测", clause):
@@ -530,6 +647,7 @@ def short_result_problems(
     answer: Mapping[str, Any], allowed: set[str], *, weight_swap: bool = False,
     forecast_mae_only: bool = False, ranks_changed: bool = False, replay: str = "",
     spans: tuple[int, int] | None = None, text_fields: tuple[str, str, str] | None = None,
+    time_counts: Mapping[str, TimeCounts] | None = None,
 ) -> list[str]:
     """The fixed table and observed tally are never regenerated by the writer."""
     if any(not row["detail"].strip() for row in answer["evidence_requests"]):
@@ -555,6 +673,10 @@ def short_result_problems(
             issue = mismatch
         elif roles := numeric_role_issue(part, text_fields):
             issue = roles
+        elif replay and (origin := source_comparison_problem(part)):
+            issue = origin
+        elif time_counts and (timing := time_count_problem(part, time_counts)):
+            issue = timing
         elif concern := quality_claim_problem(part):
             issue = concern
         elif ranks_changed and (conflict := rank_equivalence_problem(part)):
@@ -647,7 +769,11 @@ def unsupported_model_stability(text: str) -> bool:
         ):
             continue
         if re.search(
-            r"(?:模型|方法)(?:在(?:当前|本次|本批)(?:样本|数据)中)?表现(?:稳定|稳健|鲁棒)$"
+            r"(?:体现|证明|说明|表明)了?该?(?:评价方法|模型|评价体系)的?(?:稳定|稳健)性$"
+            rf"|前(?:{COUNT_TOKEN})名的?(?:选取|排名|成员)不受权重(?:变化|调整)影响$"
+            r"|模型实现稳定(?:、结果可靠)?$"
+            r"|(?:模型|方法)(?:在(?:(?:当前|本次|本批)(?:样本|数据)中|(?:本次)?测试期内))?"
+            r"表现(?:稳定|稳健|鲁棒)$"
             r"|(?:预测|方法|模型|基线|误差|结果|排名|评价体系)(?:的)?(?:表现|性能|能力)?"
             r"(?:对权重(?:变化|变动|调整)|在(?:不同|其他|各种)权重(?:设置|组合|配置)?下)?"
             r"(?:(?:具有|具备|表现出|体现出|显示出)(?:了)?(?:(?:更|较|很)?[高强好]|一定)"
@@ -786,6 +912,30 @@ def _service_pair(record: Mapping[str, Any]) -> tuple[int, int] | None:
     return counts[0], counts[1]
 
 
+def short_abstract_candidate(answer: dict[str, Any], goal: str) -> dict[str, Any]:
+    """Remove a repeated source label only where the task identifies the same contest.
+
+    Never exempt a year from the number check. A date, observation period,
+    different contest or user quotation must remain visible to validation.
+    """
+    label = re.match(
+        r"\s*(?P<year>(?:19|20)[0-9]{2})[ \t]*(?:[_-]|年)[ \t]*(?P<letter>[A-Z])"
+        r"[ \t]*(?:题|赛题)", goal,
+    )
+    purpose = answer["purpose"]
+    if not label or re.search(r'["“”「」‘’\x60]|假设|如果|并非|是否|未使用|不使用', purpose):
+        return answer
+    prefix = re.compile(
+        rf"(?P<lead>^(?:本研究|本文)?(?:基于|采用|使用)|[，,。](?:基于|采用|使用))"
+        rf"[ \t]*{label['year']}[ \t]*(?:[_-]|年)[ \t]*{label['letter']}[ \t]*题?[ \t]*"
+        r"(?=赛题(?:提供的|数据))"
+    )
+    revised, count = prefix.subn(r"\g<lead>", purpose)
+    if count != 1:
+        return answer
+    return {**answer, "purpose": revised}
+
+
 def short_abstract_problems(
     answer: Mapping[str, Any], *, record: Mapping[str, Any] | None = None,
 ) -> list[str]:
@@ -825,12 +975,12 @@ def short_abstract_problems(
             span = rf"最后[ \t]*{size}[ \t]*天"
             check[0] = re.sub(
                 rf"针对{span}的(?:逐日)?一步预测(?:问题|任务)"
-                rf"|(?:^|(?<=[，,。]))[ \t]*(?:(?:以|将|选取){span}(?:作为|为)测试期"
+                rf"|(?:^|(?<=[，,。]))[ \t]*(?:(?:以|将|选取|使用){span}(?:作为|为)测试期"
                 rf"|测试期(?:为|是)(?:序列)?(?:的)?{span})(?=[，,。])",
                 "", check[0], count=1,
             )
             check[1] = re.sub(
-                rf"过去[ \t]*{window}[ \t]*(?:天|日)(?:的)?(?:算术)?(?:平均值|均值)",
+                rf"过去[ \t]*{window}[ \t]*(?:天|日)" + _WINDOW_MEAN,
                 "", check[1], count=1,
             )
     if len(set(parts)) != 3:
@@ -985,32 +1135,54 @@ _FORECAST_LEAD = "按表 1 所示精度，"
 _WAIT_LEAD = "按表 1 的显示精度，在本次模拟中，"
 
 
-def _wait_comparison(record: Mapping[str, Any]) -> str:
-    """Compare displayed queue means for this arrival sequence only."""
+def _displayed_waits(record: Mapping[str, Any]) -> dict[int, Decimal]:
+    """The prose and the review must agree on ties at the published precision."""
     pair = _service_pair(record)
     places = record.get("places")
     if (not pair or not record.get("artifact_id") or type(places) is not int
             or not 0 <= places <= 12 or len(record["spec"]["metrics"]) != 2):
+        return {}
+    return {
+        count: Decimal(f"{record['metrics'][key]:.{places}f}")
+        for count, key in zip(pair, record["spec"]["metrics"], strict=True)
+    }
+
+
+def _wait_comparison(record: Mapping[str, Any]) -> str:
+    """Compare displayed queue means for this arrival sequence only."""
+    waits = _displayed_waits(record)
+    if not waits:
         return ""
-    left, right = (
-        Decimal(f"{record['metrics'][key]:.{places}f}") for key in record["spec"]["metrics"]
-    )
-    if left == right:
+    if len(set(waits.values())) == 1:
         return _WAIT_LEAD + "两种配置的平均等待时间相同。"
-    lower = pair[0] if left < right else pair[1]
+    lower = min(waits, key=waits.__getitem__)
     return _WAIT_LEAD + f"设置 {lower} 个服务台时平均等待时间较短。"
 
 
-def _forecast_comparison(record: Mapping[str, Any]) -> str:
+def _displayed_errors(record: Mapping[str, Any]) -> tuple[Decimal, Decimal] | None:
     """Compare exactly what the reader can see, never hidden decimal places."""
     places = record.get("places")
     if (record["method"] != "rolling" or not record.get("artifact_id")
             or type(places) is not int or not 0 <= places <= 12
             or len(record["spec"]["metrics"]) != 2):
+        return None
+    first, second = record["spec"]["metrics"]
+    return (Decimal(f"{record['metrics'][first]:.{places}f}"),
+            Decimal(f"{record['metrics'][second]:.{places}f}"))
+
+
+def forecast_test_contrast(record: Mapping[str, Any]) -> str:
+    """Only describe a strict advantage visible at the adopted precision."""
+    errors = _displayed_errors(record)
+    if not errors or errors[1] >= errors[0]:
         return ""
-    yesterday, history = (
-        Decimal(f"{record['metrics'][key]:.{places}f}") for key in record["spec"]["metrics"]
-    )
+    return f"在本次测试期内，过去 {record['spec']['window']} 天均值预测的平均绝对误差低于昨日值预测"
+
+
+def _forecast_comparison(record: Mapping[str, Any]) -> str:
+    if not (errors := _displayed_errors(record)):
+        return ""
+    yesterday, history = errors
     if yesterday == history:
         return _FORECAST_LEAD + "两种方法在本测试期的平均绝对误差相同。"
     lower = "昨日值预测" if yesterday < history else "历史窗口均值预测"
@@ -1156,7 +1328,8 @@ def interpretation_note(record: Mapping[str, Any]) -> str:
         if spec.get("daily_traffic"):
             focus += (
                 "解释给定流量下的单车道负荷变化。局限可讨论交通重新分配，"
-                "不要把负荷下降当成车流总量改变。"
+                "不要把负荷下降当成车流总量改变。静态收益最大值不能当作实际扩容收益的上界。"
+                "说明模型按题设模拟新增车道，车道数的数值检查无法证明现场具备扩建条件。"
             )
     elif method == "majority":
         focus = (
@@ -1439,14 +1612,17 @@ def place_summary(content: str, table: str) -> str:
         return original
     content = _remove_summary_echo(merged, table)
     comparison = table.partition("\n\n")[2]
-    if (comparison.startswith((_RANK_LEAD, _FORECAST_LEAD, _WAIT_LEAD))
-            and content.count(comparison) == 1
+    # A copied matrix can include its trailing prose as a separate
+    # paragraph. The matrix and its caption were reconciled above.
+    echo = comparison.rpartition("\n\n")[2] if comparison.startswith(_MATRIX_LEAD) else comparison
+    if (comparison.startswith((_RANK_LEAD, _FORECAST_LEAD, _WAIT_LEAD, _MATRIX_LEAD))
+            and echo and content.count(echo) == 1
             and not re.search(r'[“”「」"<>]|~~~|\x60{3}', content)):
         # Suppress only a verbatim, standalone repetition. A disagreement
         # or a quotation has to survive for independent review.
         paragraphs = content.split("\n\n")
-        if comparison in paragraphs and len(paragraphs) > 1:
-            content = "\n\n".join(p for p in paragraphs if p != comparison)
+        if echo in paragraphs and len(paragraphs) > 1:
+            content = "\n\n".join(p for p in paragraphs if p != echo)
     # Cardinalities and absolute errors use vertical bars inside TeX. A
     # Markdown separator or another table still wins, even with broken math.
     if (not table or not content.strip() or "```" in content or "~~~" in content
@@ -1630,7 +1806,9 @@ def input_section(
     )
 
 
-def method_section(record: Mapping[str, Any]) -> tuple[str, str] | None:
+def method_section(
+    record: Mapping[str, Any], *, legacy_pairs: bool = False,
+) -> tuple[str, str] | None:
     """Typeset the executed rule for the default short outline, with no claims of validity."""
     spec = record["spec"]
     fields, names = spec["fields"], spec["metrics"]
@@ -1703,12 +1881,17 @@ def method_section(record: Mapping[str, Any]) -> tuple[str, str] | None:
         quantity = "日车流量" if road else "分子"
         divisor = "现有车道数" if road else "分母"
         change = "增加一条车道后的单车道负荷下降量" if road else "分母增加一单位后的比值下降量"
+        enumeration = (
+            f"按 `{key}` 升序枚举不同{item}的无序对" if legacy_pairs else
+            f"里程非负，单项超出预算时无法与其他{item}组成可行对。"
+            f"按 `{key}` 升序枚举候选{item}的无序对"
+        )
         text = (
             f"对每个候选{item} $i$，以 `{flow}` 表示{quantity} $q_i$，"
             f"`{capacity}` 表示{divisor} $k_i$，`{cost}` 表示长度 $l_i$。"
             f"按题设在{quantity}不变的条件下计算{change}\n\n"
             r"$$g_i=\frac{q_i}{k_i}-\frac{q_i}{k_i+1}=\frac{q_i}{k_i(k_i+1)}.$$"
-            f"\n\n按 `{key}` 升序枚举不同{item}的无序对，每一对只考察一次。"
+            f"\n\n{enumeration}，每一对只考察一次。"
             f"先排除总里程超过 {spec['budget']} 英里的组合，"
             "在剩余组合中最大化两项收益之和 $G_{ij}=g_i+g_j$。"
             "收益相同取总里程较短者，"
