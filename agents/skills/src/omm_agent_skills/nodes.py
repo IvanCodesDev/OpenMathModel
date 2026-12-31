@@ -111,7 +111,7 @@ from .criterion_sources import historical_criterion_material
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import Any, TypeGuard
 
 from omm_agent_core import (
     WORK_SEQUENCE,
@@ -141,6 +141,7 @@ from omm_agent_harness import (
     SandboxLimits,
     SandboxTask,
     SpawnSpec,
+    ToolCall,
     Usage,
     run_inner_loop,
     run_sandbox_task,
@@ -1248,7 +1249,7 @@ def _bounded_tool_executor(
     max_rounds: int | float,
     *,
     text_listing: bool = False,
-):
+) -> Callable[[Sequence[ToolCall]], list[ToolResult]]:
     """ToolExecutor：允许清单 + 轮数限额；每次调用经 services.tools 留 TOOL_CALLED。
 
     超出限额不抛异常——回一条 failed 观察让模型转入终答；内环的 tool_fail_m
@@ -1257,7 +1258,7 @@ def _bounded_tool_executor(
     allowed_set = set(allowed)
     rounds = {"used": 0}
 
-    def execute(calls):
+    def execute(calls: Sequence[ToolCall]) -> list[ToolResult]:
         rounds["used"] += 1
         results: list[ToolResult] = []
         for call in calls:
@@ -1279,6 +1280,9 @@ def _bounded_tool_executor(
                         ),
                     )
                 )
+                continue
+            if services.tools is None:
+                results.append(ToolResult(status="failed", error="检索工具暂不可用"))
                 continue
             result = services.tools.invoke(ctx.run_id, ctx.step_id, call.name, dict(call.arguments))
             if text_listing and call.name == WS_LIST_TOOL and result.ok:
@@ -1719,8 +1723,8 @@ def normalize_assumptions(raw: Any, plan_ids: Sequence[str]) -> list[dict[str, A
         return []
     known = [str(plan_id) for plan_id in plan_ids]
     buckets: dict[str, list[dict[str, Any]]] = {GLOBAL_ASSUMPTION_SCOPE: []}
-    for plan_id in known:
-        buckets.setdefault(plan_id, [])
+    for known_id in known:
+        buckets.setdefault(known_id, [])
     for item in raw:
         if not isinstance(item, Mapping):
             continue
@@ -2397,10 +2401,12 @@ class ModelPlanningNode(LlmSkillNode):
         模板渲染全文（与沙盒任务卡同构，用户备注由端口拼进 system），user =
         工具协议 + 检索策略。attempts = 会话里的模型调用次数（含工具轮）。
         """
+        if not supports_chat(services.llm):
+            return None, 0, "方案提议所需的模型端口不可用"
         last_answer: list[str] = []
         base_chat = text_protocol_chat(services.llm, label=PROPOSER_PROMPT_ID)
 
-        def tracked_chat(messages):
+        def tracked_chat(messages: Sequence[Message]) -> Reply:
             reply = base_chat(messages)
             if not reply.tool_calls:
                 last_answer[:] = [reply.content or ""]
@@ -3340,14 +3346,14 @@ def _sandbox_tool_executor(
     repairing_checks: bool = False,
     observed_counts: Sequence[int] = (),
     preflight: PythonPreflight | None = None,
-):
+) -> Callable[[Sequence[ToolCall]], list[ToolResult]]:
     """ToolExecutor：合成 ToolCall → services.tools.invoke（审计/计费在途中）。"""
     allowed_set = set(allowed)
     layout_repairs = _FigureLayoutRepairs()
     # Review reruns must keep the same read-only inputs as the selected script.
     capture.verification = verification
 
-    def execute(calls):
+    def execute(calls: Sequence[ToolCall]) -> list[ToolResult]:
         results: list[ToolResult] = []
         for call in calls:
             if call.name not in allowed_set:
@@ -3444,7 +3450,11 @@ def _sandbox_tool_executor(
                         arguments["_memoize_trial"] = True
                     if language == "matlab" and params.get("matlab_warm") is True:
                         arguments["_warm_matlab"] = True
-            result = services.tools.invoke(ctx.run_id, ctx.step_id, call.name, arguments)
+            tools = services.tools
+            if tools is None:
+                results.append(ToolResult(status="failed", error="沙盒执行工具暂不可用"))
+                continue
+            result = tools.invoke(ctx.run_id, ctx.step_id, call.name, arguments)
             if preflight is not None:
                 preflight.observe(call.name, arguments, result)
             if is_run:
@@ -3476,7 +3486,7 @@ def _sandbox_tool_executor(
                     needs_profile = bool(months and large_table)
                     coverage = ""
                     if keys or (months and not large_table):
-                        page = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {
+                        page = tools.invoke(ctx.run_id, ctx.step_id, "ws_read", {
                             "path": "results.csv", "limit": _WORKSPACE_READ_PAGE_CHARS,
                         })
                         if page.ok:
@@ -3518,9 +3528,9 @@ def _sandbox_tool_executor(
                     elif (
                         verification and verification.get("results")
                         and (places := rate_decimal_places(_user_goal(ctx)))
-                        and (issue := rate_comparison_problem(capture.metrics["checks"], places))
+                        and (rate_issue := rate_comparison_problem(capture.metrics["checks"], places))
                     ):
-                        result = replace(result, status="failed", error=issue)
+                        result = replace(result, status="failed", error=rate_issue)
                     if result.ok and repairing_checks and criteria is not None:
                         valid, problem = criteria.check(capture)
                         if not valid:
@@ -3551,6 +3561,8 @@ def _sandbox_tool_executor(
 
 
 def _workspace_files(ctx: NodeContext, services: NodeServices) -> list[str]:
+    if services.tools is None:
+        return []
     listing = services.tools.invoke(ctx.run_id, ctx.step_id, WS_LIST_TOOL, {})
     if not listing.ok:
         return []
@@ -3567,10 +3579,13 @@ _WORKSPACE_READ_MAX_PAGES = 20
 def _workspace_reader(
     ctx: NodeContext, services: NodeServices, *, require_complete: bool = False,
     calculation_output: bool = False,
-):
+) -> Callable[[str], str]:
     """节点侧整读：ws_read 一次至多一页，按 ``next_offset`` 翻页拼回全文。"""
 
     def read_text(path: str) -> str:
+        tools = services.tools
+        if tools is None:
+            raise OSError("工作区读取工具不可用")
         pieces: list[str] = []
         arguments: dict[str, Any] = {"path": path, "limit": _WORKSPACE_READ_PAGE_CHARS}
         pages = _WORKSPACE_READ_MAX_PAGES
@@ -3579,15 +3594,18 @@ def _workspace_reader(
             pages = RESULT_CHAR_LIMIT // _WORKSPACE_READ_PAGE_CHARS
         total = None
         for _ in range(pages):
-            result = services.tools.invoke(ctx.run_id, ctx.step_id, "ws_read", arguments)
+            result = tools.invoke(ctx.run_id, ctx.step_id, "ws_read", arguments)
             if not result.ok:
                 raise FileNotFoundError(result.error or f"无法读取 {path}")
             part = result.output.get("text")
-            pieces.append(str(part or ""))
             next_offset = result.output.get("next_offset")
-            if require_complete or (expanded and (len(pieces) > 1 or "truncated" in result.output)):
+            # Legacy single-page invokers return only text. Once a tool
+            # advertises paging metadata it must be consistent throughout.
+            paginated = any(k in result.output for k in ("truncated", "next_offset", "total_chars", "offset"))
+            if require_complete or (expanded and (pieces or paginated)):
                 offset = arguments.get("offset", 0)
                 truncated = result.output.get("truncated")
+                reported = result.output.get("offset", offset)
                 if "total_chars" in result.output:
                     announced = result.output["total_chars"]
                     if (type(announced) is not int
@@ -3596,7 +3614,7 @@ def _workspace_reader(
                         raise OSError(f"{path} 超出整表核对范围或读取期间发生变化")
                     total = announced
                 if (not isinstance(part, str) or len(part) > arguments["limit"]
-                        or result.output.get("offset", offset) != offset
+                        or type(reported) is not int or reported != offset
                         or result.output.get("path", path) != path
                         or type(truncated) is not bool
                         or (total is not None and (offset + len(part) > total
@@ -3605,6 +3623,10 @@ def _workspace_reader(
                         or (truncated and (not part or type(next_offset) is not int
                                            or next_offset != offset + len(part)))):
                     raise OSError(f"无法完整读取 {path} 的分页内容")
+            elif expanded and (not isinstance(part, str) or len(part) > arguments["limit"]
+                               or result.output.get("path", path) != path):
+                raise OSError(f"无法完整读取 {path} 的交付表")
+            pieces.append(str(part or ""))
             if (
                 not result.output.get("truncated")
                 or not isinstance(next_offset, int)
@@ -3714,6 +3736,8 @@ def _finalize_cleanup(
 
 
 def _env_fingerprint(ctx: NodeContext, services: NodeServices) -> dict[str, Any]:
+    if services.tools is None:
+        return {}
     result = services.tools.invoke(ctx.run_id, ctx.step_id, "env_probe", {})
     return dict(result.output) if result.ok else {}
 
@@ -3767,7 +3791,7 @@ def _reuse_note(services: NodeServices, label: str) -> Callable[[int], None]:
     return note
 
 
-def _report_shape_problems(report: dict[str, Any]) -> list[str]:
+def _report_shape_problems(report: object) -> list[str]:
     """sandbox-run-report.v1 的形状点检（E520 校验器；契约包不在依赖边内）。"""
     if not isinstance(report, dict):
         return ["报告必须是 JSON 对象"]
@@ -5207,6 +5231,9 @@ def _spawn_reviewer(
         budgets = RunBudget(**{key: math.inf if value is None else value for key, value in saved.items()})
     if budgets.max_llm_calls < 1:
         return None, 0, "剩余预算不足以派发审稿子代理"
+    reviewer = services.llm
+    if not supports_chat(reviewer):
+        return None, 0, "独立审稿所需的模型会话端口不可用"
     if specialist:
         if budgets.max_total_tokens <= 0 or budgets.max_wall_clock_s <= 0:
             return None, 0, "专项复核预算不足"
@@ -5396,7 +5423,7 @@ def _spawn_reviewer(
                 ),
             ),
             chat=text_protocol_chat(
-                services.llm,
+                reviewer,
                 label=prompt_id,
                 review_scripts=(
                     {key: variables[key] for key in ("experiment_code", "checks_code")
@@ -6074,7 +6101,8 @@ def validation_reviewer_note(ctx: NodeContext) -> str:
     if previous is None:
         return note or "无"
     outputs, feedback = previous
-    robustness = outputs.get("robustness") if isinstance(outputs.get("robustness"), Mapping) else {}
+    stored = outputs.get("robustness")
+    robustness = stored if isinstance(stored, Mapping) else {}
     facts: list[str] = []
     if note:
         facts.append(note)
@@ -7296,7 +7324,7 @@ def _risk_points(
     return "\n".join(lines) or "- 无特别风险点：三类检查各做一项"
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -12460,7 +12488,9 @@ class PaperWritingNode(LlmSkillNode):
                       unresolved=unresolved if report.get("status") != "within_range" else [])
         return report, pdf, attempts
 
-    def _settle_semantic_review(self, ctx, services, draft, audit, figures, artifacts, page_report, page_pdf):
+    def _settle_semantic_review(
+        self, ctx, services, draft, audit, figures, artifacts, page_report, page_pdf,
+    ):
         def audit_draft(value):
             return audit_chain(value["sections"], value["abstract"], **audit)
 
@@ -12500,7 +12530,8 @@ class PaperWritingNode(LlmSkillNode):
             ]
             retry_claims = None
             candidate, edits = propose_semantic_edits(
-                draft, open_claims, allowed, allowed if abstract_allowed is None else abstract_allowed
+                draft, open_claims, allowed,
+                allowed if abstract_allowed is None else abstract_allowed,
             )
             if not edits:
                 break
@@ -12637,6 +12668,8 @@ class PaperWritingNode(LlmSkillNode):
         清单（实验 / 检验沙盒真正采集到的图）；已验证引用库 = 材料里那张文献表（方案阶段
         解析到的知识库条目）——编号与条目正文都核；表为空时写手引用的文献一律无从核实、如实记发现。
         """
+        if services.artifacts is None:
+            return NodeResult.failed("artifact 存储端口未装配，无法发布论文草稿")
         sections = [
             section for section in outputs.get("sections") or [] if isinstance(section, Mapping)
         ]

@@ -26,7 +26,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache, partial
-from typing import Any, Callable, Optional
+from typing import Any, BinaryIO, Callable, Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -42,6 +42,7 @@ from omm_agent_core import (
     NodeResult,
     NodeServices,
     SchedulingDivergence,
+    StepNode,
     TaskRunEngine,
     TaskRunSnapshot,
     TaskState,
@@ -119,7 +120,7 @@ from .device_experiment import SPEC, CompletenessReport, ViewsReport
 from .errors import ApiError
 from .events import append_event, lock_run
 from .ids import new_id
-from .llm import EngineLlmPort, config_usable, is_third_party_host, parse_llm_config
+from .llm import ChatOutcome, EngineLlmPort, config_usable, is_third_party_host, parse_llm_config
 from .models import User
 from .orm import (
     AgentEventRow,
@@ -547,8 +548,9 @@ def _planning_languages(session: Session, run: TaskRunRow) -> tuple[str, ...]:
     if not eligible:
         raise ValueError("设备隔离首跑需要部署允许 Python 或 R")
     device = session.get(ExecutorDeviceRow, target["device_id"])
-    owner = session.get(ProjectRow, run.project_id).owner
-    if device and device.owner == owner and device.token_hash and device.first_run_probe:
+    project = session.get(ProjectRow, run.project_id)
+    if (project and device and device.owner == project.owner
+            and device.token_hash and device.first_run_probe):
         capabilities = FirstRunCapabilities.model_validate(device.first_run_probe)
         if capabilities.harness_first_runs:
             supported = capabilities.available_languages()
@@ -923,9 +925,9 @@ def _build_budget_governor(session: Session, run: TaskRunRow) -> BudgetGovernor:
             llm_calls += 1
             tokens = int(data.get("prompt_tokens") or 0) + int(data.get("completion_tokens") or 0)
             total_tokens += tokens
-            node_id = _PROMPT_NODE_IDS.get(str(data.get("prompt_id") or ""))
-            if node_id is not None:
-                node_tokens[node_id] = node_tokens.get(node_id, 0) + tokens
+            prompt_node = _PROMPT_NODE_IDS.get(str(data.get("prompt_id") or ""))
+            if prompt_node is not None:
+                node_tokens[prompt_node] = node_tokens.get(prompt_node, 0) + tokens
         elif data.get("tool") in _SANDBOX_RUN_TOOLS:
             sandbox_runs += 1
     if "device_first_run" in (run.params or {}):
@@ -1111,7 +1113,7 @@ class _BudgetGuardedNode:
       绝不把用户往「查余额充值」上引。
     """
 
-    def __init__(self, inner: Any) -> None:
+    def __init__(self, inner: StepNode) -> None:
         self._inner = inner
 
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
@@ -1134,7 +1136,7 @@ class _BudgetedInvoker:
         self._inner = inner
         self._governor = governor
 
-    def invoke(self, run_id: str, step_id: str, tool_name: str, arguments: dict) -> Any:
+    def invoke(self, run_id: str, step_id: str, tool_name: str, arguments: dict[str, Any]) -> Any:
         if tool_name in _SANDBOX_RUN_TOOLS:
             self._governor.charge_sandbox_run()
         return self._inner.invoke(run_id, step_id, tool_name, arguments)
@@ -1143,7 +1145,7 @@ class _BudgetedInvoker:
         return getattr(self._inner, name)
 
 
-def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional[dict]]:
+def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], dict[str, Any] | None]:
     """论文分章管线的断点数据：从 run.log 事件重建「最新骨架 + 其后已完成章节」。
 
     检查点就是事件日志本身（paper_outline 事件带 inputs_hash 与完整骨架，
@@ -1156,7 +1158,7 @@ def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional
     断点续写，重做就成了原样重发。崩溃 / 失败重试没有发布标记，照旧续写。
     """
 
-    def read() -> Optional[dict]:
+    def read() -> dict[str, Any] | None:
         # Skip model deltas and tool receipts. Stop at the latest outline or
         # publication in one read, including when the outline is malformed.
         query = (
@@ -1171,8 +1173,8 @@ def _paper_resume_reader(session: Session, run_id: str) -> Callable[[], Optional
             .order_by(AgentEventRow.sequence.desc())
             .execution_options(yield_per=16)
         )
-        outline_payload: Optional[dict] = None
-        sections: list[dict] = []
+        outline_payload: dict[str, Any] | None = None
+        sections: list[dict[str, Any]] = []
         with session.execute(query) as rows:
             for data in rows.scalars():
                 kind = data["kind"]
@@ -1272,7 +1274,7 @@ class _RealModeUnavailableNode:
 
 def _llm_wiring(
     session: Session, run: TaskRunRow, checkpoint: bool = False
-) -> tuple[Optional[EngineLlmPort], dict, dict[str, Any]]:
+) -> tuple[EngineLlmPort | None, dict[TaskState, StepNode], dict[str, Any]]:
     """档位开关包装：sim 强制整链模拟；real 禁止静默回落；mixed=自动装配。"""
     mode = _nodes_mode()
     if mode == "sim":
@@ -1288,7 +1290,7 @@ def _llm_wiring(
 
 def _llm_wiring_impl(
     session: Session, run: TaskRunRow, checkpoint: bool = False
-) -> tuple[Optional[EngineLlmPort], dict, dict[str, Any]]:
+) -> tuple[EngineLlmPort | None, dict[TaskState, StepNode], dict[str, Any]]:
     """按运行归属解析自定义 API 配置：可用则换上真实 LLM 节点。
 
     第三个返回值是 NodeServices.extras：节点内进度事件的落库回调（progress，
@@ -1334,7 +1336,7 @@ def _llm_wiring_impl(
     # 这把锁进出，模型 HTTP 调用本身不上锁仍然并行。
     control_lock = threading.RLock()
 
-    def _process_event(payload: dict) -> None:
+    def _process_event(payload: dict[str, Any]) -> None:
         with control_lock:
             append_event(session, run.id, AgentEventType.run_log.value, payload)
             if checkpoint:
@@ -1352,18 +1354,21 @@ def _llm_wiring_impl(
             .order_by(RunNoteRow.created_at.asc(), RunNoteRow.id.asc())
         ).scalars()
     )
-    port = EngineLlmPort(
-        config,
-        registry,
-        on_event=_process_event,
-        on_usage=lambda outcome: record_usage(
+    def account_usage(outcome: ChatOutcome) -> None:
+        record_usage(
             session,
             user_id=user.id,
             source="agent",
             outcome=outcome,
             third_party=is_third_party_host(outcome.endpoint.host),
             run_id=run.id,
-        ),
+        )
+
+    port = EngineLlmPort(
+        config,
+        registry,
+        on_event=_process_event,
+        on_usage=account_usage,
         budget=governor,
         node_for_prompt=_PROMPT_NODE_IDS,
         user_notes=user_notes,
@@ -1373,7 +1378,7 @@ def _llm_wiring_impl(
     writer = PaperWritingNode(
         registry, require_confirmation=False, available_packages=_sandbox_packages()
     )
-    overrides = {
+    overrides: dict[TaskState, StepNode] = {
         state: _BudgetGuardedNode(node)
         for state, node in {
             TaskState.PROBLEM_ANALYSIS: _GoalProblemAnalysisNode(registry),
@@ -1406,7 +1411,7 @@ def _llm_wiring_impl(
     web = PublicWeb(runtime_settings().web_research_enabled,
                     runtime_settings().brave_search_api_key.get_secret_value())
 
-    def research(goal: str, selected: bool | None = None):
+    def research(goal: str, selected: bool | None = None) -> dict[str, Any] | None:
         params = run.params or {}
         materials = [entry for key in ("reference_metadata", "attachment_metadata")
                      for entry in (params.get(key) or []) if isinstance(entry, dict)]
@@ -1561,7 +1566,7 @@ def _record_stage_output(
     """
     required_key = REQUIRED_OUTPUT_KEYS.get(step.node)
     if required_key is None or required_key not in outputs:
-        return
+        return None
     latest_version = 0
     for row in session.execute(
         select(StageOutputRow).where(
@@ -2190,12 +2195,12 @@ def _project(
         # 失败原因带真实阶段名（旧文案硬编码「实验步骤失败」——论文写作阶段
         # 断连也报成实验失败，用户按错误的方向排查）。failed_state 由引擎在
         # RUN_FAILED 载荷里给出（engine.advance 的失败路径）。
-        stage = STAGE_LABELS.get(str(payload.get("failed_state") or ""))
+        failed_stage = STAGE_LABELS.get(str(payload.get("failed_state") or ""))
         _project_status(
             session,
             run,
             TaskRunStatus.FAILED.value,
-            f"「{stage}」阶段失败" if stage else "任务失败",
+            f"「{failed_stage}」阶段失败" if failed_stage else "任务失败",
             {"message": error, "failure_class": run.failure_class},
         )
         return
@@ -2285,7 +2290,9 @@ def _load_core_events(session: Session, run_id: str) -> list[CoreEvent]:
     ]
 
 
-def _prepare_device_baseline(session: Session, run: TaskRunRow, plan: dict) -> NodeResult | None:
+def _prepare_device_baseline(
+    session: Session, run: TaskRunRow, plan: dict[str, Any],
+) -> NodeResult | None:
     # A stage transition commits before dispatch. Recheck run and device under lock.
     lock_run(session, run.id)
     session.refresh(run)
@@ -2329,11 +2336,16 @@ def _prepare_device_baseline(session: Session, run: TaskRunRow, plan: dict) -> N
             f"训练 {report.train_rows} 行，{sample}评估 {report.evaluated_rows} 行，"
             f"一元回归 RMSE={report.rmse:.8g}，用训练均值预测同批样本的 RMSE={report.mean_baseline_rmse:.8g}。"
         )
+    output_files = {}
+    if evidence.metrics is not None:
+        if evidence.attempt is None:
+            return NodeResult.failed("设备实验缺少对应的执行记录，无法核对输出文件")
+        output_files = {"output_files": evidence.attempt.output_files}
     return NodeResult.succeeded(outputs={
         **report.model_dump(), "device_id": device.id, "job_id": job.id,
         "artifact_id": job.artifact_id, "sha256": job.output_sha256, "summary": summary,
         "execution_receipt": job.execution_receipt,
-        **({"output_files": evidence.attempt.output_files} if evidence.metrics is not None else {}),
+        **output_files,
     })
 
 
@@ -2341,14 +2353,15 @@ def _build_engine(
     session: Session, run: TaskRunRow, checkpoint: bool = False
 ) -> tuple[TaskRunEngine, NodeServices, _ProjectingSink]:
     llm_port, node_overrides, extras = _llm_wiring(session, run, checkpoint=checkpoint)
-    if checkpoint and "device_baseline" in (run.params or {}):
+    params = run.params or {}
+    if checkpoint and "device_baseline" in params:
         extras["prepare_device_baseline"] = lambda plan: _prepare_device_baseline(session, run, plan)
-    if checkpoint and "device_first_run" in (run.params or {}):
+    if checkpoint and "device_first_run" in params:
         settings = runtime_settings()
         device = DeviceExperiment(
             session.get_bind().engine,
             run.id,
-            run.params["device_first_run"]["device_id"],
+            params["device_first_run"]["device_id"],
             timeout_limit=_sandbox_timeout(settings),
             cpu_limit=settings.sandbox_cpu_seconds,
             memory_limit=settings.sandbox_memory_mib,
@@ -2427,7 +2440,7 @@ def _stage_attachment_tables(
             select(ArtifactRow).where(ArtifactRow.id == artifact_id, ArtifactRow.project_id == run.project_id)
         ).scalar_one_or_none()
         digest = local_content_digest(row.uri, row.sha256) if row and row.status == "READY" else None
-        if not digest or (row.size_bytes or 0) > TABLE_BYTES_LIMIT:
+        if row is None or not digest or (row.size_bytes or 0) > TABLE_BYTES_LIMIT:
             issues.append(f"{name}：原件不可用或超过 10 MB")
             continue
         try:
@@ -2476,7 +2489,9 @@ def _discard_stale_cleaned_files(workspace: TaskWorkspace, selected: set[str]) -
         raise ValueError("无法排除未采用的清洗数据")
 
 
-def _cleaned_file_restorer(session: Session, snapshot: TaskRunSnapshot, blobs: ArtifactBlobStore):
+def _cleaned_file_restorer(
+    session: Session, snapshot: TaskRunSnapshot, blobs: ArtifactBlobStore,
+) -> Callable[[TaskWorkspace, list[dict[str, str]]], None]:
     """Restore approved inputs from the registry, never from a previous attempt's directory."""
     from omm_agent_tools.workspace import WorkspaceViolation
     from .experiment_replay import ExperimentInputs, verified_bytes, verified_cleaned_rows
@@ -2486,7 +2501,9 @@ def _cleaned_file_restorer(session: Session, snapshot: TaskRunSnapshot, blobs: A
     use_raw = snapshot.review_decisions.get("DATA_PREPARATION") == "use_raw"
 
     def restore(workspace: TaskWorkspace, files: list[dict[str, str]]) -> None:
-        pins = ExperimentInputs(attachments=[], dependencies=[], cleaned=files).cleaned
+        pins = ExperimentInputs.model_validate({
+            "attachments": [], "dependencies": [], "cleaned": files,
+        }).cleaned
         if not pins:
             _discard_stale_cleaned_files(workspace, set())
             return
@@ -2658,7 +2675,7 @@ def open_engine(
         services.tools = _BudgetedInvoker(invoker, governor) if governor else invoker
         # 收尾运行通过后删掉失败运行留下的文件（节点经 extras 调用，只删本运行工作区内的文件）
         services.extras["discard_workspace_files"] = shared.discard
-        def open_run_artifact(ref):
+        def open_run_artifact(ref: ArtifactRef) -> BinaryIO | None:
             return get_blobstore().open(ref.sha256)
 
         services.extras["open_lane_repair_source"] = open_run_artifact
@@ -2709,9 +2726,10 @@ def create_run_events(session: Session, run: TaskRunRow, goal: str, auto_start: 
     PostgreSQL 会以外键违规拒绝先插入的事件行（SQLite 默认不查外键，掩盖此序）。
     """
     session.flush()
-    inputs = {"goal": goal, "params": run.params or {}, "auto_start": auto_start}
-    if "device_first_run" in inputs["params"]:
-        target = inputs["params"]["device_first_run"]
+    params = run.params or {}
+    inputs: dict[str, Any] = {"goal": goal, "params": params, "auto_start": auto_start}
+    if "device_first_run" in params:
+        target = params["device_first_run"]
         if (
             not isinstance(target, dict)
             or target.keys() - {"device_id", "requires_cuda"}
@@ -2725,8 +2743,8 @@ def create_run_events(session: Session, run: TaskRunRow, goal: str, auto_start: 
             )
         paired_device(session, run, target["device_id"])
     engine, _, _ = _build_engine(session, run)
-    if "device_baseline" in inputs["params"]:
-        inputs["device_baseline"] = pin_baseline(session, run, inputs["params"]["device_baseline"])
+    if "device_baseline" in params:
+        inputs["device_baseline"] = pin_baseline(session, run, params["device_baseline"])
     try:
         engine.create_run(
             project_id=run.project_id,

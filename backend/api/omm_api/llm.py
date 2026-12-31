@@ -544,7 +544,7 @@ def auto_route(
         and not has_signal
         and turns_since_judge < REJUDGE_EVERY_TURNS
     ):
-        difficulty: Optional[int] = int(last_difficulty)
+        difficulty = int(last_difficulty)
         reason = "短追问继承上次判定"
     elif (
         last_difficulty is None
@@ -556,14 +556,16 @@ def auto_route(
         difficulty, reason = 2, "短消息按简单处理"
     else:
         judge = min(candidates, key=endpoint_strength)
-        difficulty, reason, judge_model = judge_difficulty(
+        estimate, reason, judge_model = judge_difficulty(
             judge, question, context=context, on_usage=on_usage
         )
         judged = True
-        if difficulty is None:
+        if estimate is None:
             difficulty = heuristic_difficulty(question)
             reason = "按问题长度与关键词估计"
             judge_model = ""
+        else:
+            difficulty = estimate
 
     chosen = pick_by_difficulty(candidates, difficulty)
     sticky = False
