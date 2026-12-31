@@ -2071,6 +2071,18 @@ class EngineLlmPort:
         """
         # 按任务类型定向（ADR-0015）：有定向就以定向接口为主，其余接口照常备用。
         chain = self._config.chain_for(self._task_kind_for_prompt.get(prompt_id))
+        # Concurrent single-turn proposers share a prompt ID. Carry the
+        # existing request digest on each fragment so a restart can separate
+        # their streams without storing another copy of the proposals.
+        emit = self._emit
+        if (prompt_id == "model_planning.proposer" and len(messages) == 1
+                and not text_tool_protocol and self._lane_id is None):
+            digest = hashlib.sha256(messages[0]["content"].encode("utf-8")).hexdigest()
+
+            def emit_proposal(payload: dict[str, Any]) -> None:
+                self._emit({**payload, "prompt_hash": digest})
+
+            emit = emit_proposal
         last_error: Exception | None = None
         for attempt in range(1, ENGINE_CALL_MAX_ATTEMPTS + 1):
             # 预算预检（失控保护）：超限在花钱之前拦下（重试轮也要过这道门，
@@ -2081,7 +2093,7 @@ class EngineLlmPort:
                     self._budget.check_llm_call(node_id)
             # 调用开始即发过程事件：模型一次调用动辄一两分钟，没有这条事件的话
             # 工作台在整个阶段里收不到任何东西，结束时才一次性收到全部过程行。
-            self._emit({
+            emit({
                 "kind": "llm_call_started",
                 "prompt_id": prompt_id,
                 "repair": repair,
@@ -2093,7 +2105,7 @@ class EngineLlmPort:
                     # 流式：思考与正文增量按秒级批量进事件流，工作台实时可见；
                     # 读超时按块计，长产出不再被总时长误杀。每次尝试用全新的
                     # 增量缓冲，截断预算随尝试重置。
-                    deltas = _DeltaEventBuffer(self._emit, prompt_id)
+                    deltas = _DeltaEventBuffer(emit, prompt_id)
                     outcome = stream_complete_with_fallback(
                         self._config, messages, chain=chain, on_delta=deltas.push,
                         text_tool_protocol=text_tool_protocol,
@@ -2107,7 +2119,7 @@ class EngineLlmPort:
                 # 失败也要给事件流一个收尾：没有这条事件，工作台的走秒思考行会
                 # 永远悬挂（页面重进时还会堆出一排同秒走时的僵尸行）。
                 message = error.message if isinstance(error, ApiError) else str(error)
-                self._emit({
+                emit({
                     "kind": "llm_call_failed",
                     "prompt_id": prompt_id,
                     "error": message[:300],

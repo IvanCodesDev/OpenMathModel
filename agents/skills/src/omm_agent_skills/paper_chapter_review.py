@@ -861,6 +861,7 @@ class ChapterTableReview(PaperTableReview):
         self._auto_pages: dict[str, int] = {}
         self._supported: dict[str, dict[str, Any]] = {}
         self.reused_claims = 0
+        self.resumed_replies = 0
         # These are addresses into this chapter, not preselected claims. A
         # sentence must still be selected, queried and judged by the reviewer.
         self.sentences: dict[str, str] = {}

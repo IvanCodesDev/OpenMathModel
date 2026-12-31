@@ -650,7 +650,7 @@ class LlmSkillNode:
                 "prompt input invalid: " + "; ".join(input_problems)
             )
 
-        parsed, attempts, error = self._complete_validated(template, variables, services)
+        parsed, attempts, error = self._complete_validated(template, variables, services, ctx)
         if parsed is None:
             return NodeResult.failed(
                 f"model output failed validation after {attempts} attempts: {error}",
@@ -663,6 +663,7 @@ class LlmSkillNode:
         template: PromptTemplate,
         variables: dict[str, Any],
         services: NodeServices,
+        ctx: NodeContext,
     ) -> tuple[dict[str, Any] | None, int, str | None]:
         return complete_validated(services, template, variables)
 
@@ -2004,7 +2005,8 @@ class ModelPlanningNode(LlmSkillNode):
 
         extras = services.extras or {}
         initial_plan = (
-            ctx.attempt == 1 and not ctx.iteration_feedback and not extras.get("memo_user_notes")
+            (ctx.attempt == 1 or ctx.restarting_after_interruption)
+            and not ctx.iteration_feedback and not extras.get("memo_user_notes")
             and not extras.get("device_experiment_files")
             and not (ctx.prior_outputs.get("PROBLEM_ANALYSIS") or {}).get("lane_id")
             and "experiment_study" not in (ctx.inputs.get("params") or {})
@@ -2037,8 +2039,16 @@ class ModelPlanningNode(LlmSkillNode):
             )):
                 textual_identifier = True
                 variables = {**variables, "data_profile": variables["data_profile"] + "\n" + note}
-        proposals, failures, llm_calls = self._propose(
-            ctx, services, supervisor, variables, briefs=briefs,
+        tool_use = knowledge_retrieval_enabled(ctx.inputs) and self._proposer_tool_use(services)
+        basis = None
+        if (initial_plan and not tool_use and self._views == PROPOSER_VIEWS
+                and callable(extras.get("planning_reply"))):
+            staged = _staged_draft_basis(services)
+            if staged and preparation.get("staged_attachments") == staged["attachments"]:
+                basis = {**staged, "preparation": preparation,
+                         "analysis": ctx.prior_outputs.get("PROBLEM_ANALYSIS")}
+        proposals, failures, llm_calls, restored = self._propose(
+            ctx, services, supervisor, variables, briefs=briefs, tool_use=tool_use, basis=basis,
         )
         if not proposals:
             return NodeResult.failed(
@@ -2055,7 +2065,12 @@ class ModelPlanningNode(LlmSkillNode):
             )}
         reduced: dict[str, Any] | None = None
         if len(proposals) >= PROPOSER_QUORUM:
-            reduced, attempts, error = self._reduce(services, variables, proposals, failures)
+            reduced, attempts, error = self._reduce(
+                services, variables, proposals, failures, ctx=ctx,
+                basis=basis if not failures and llm_calls + restored == len(proposals) else None,
+            )
+            if reduced is not None and attempts == 0:
+                restored += 1
             llm_calls += attempts
             if reduced is None:
                 warnings.append(f"方案归约未成功（{error}），按视角顺序直接列为候选")
@@ -2063,6 +2078,11 @@ class ModelPlanningNode(LlmSkillNode):
             warnings.append(
                 f"仅「{proposals[0]['view_name']}」一路视角成功，未做归约：只有一套候选方案"
             )
+        if restored:
+            _emit_progress(services, {
+                "kind": "agent_note", "step_id": ctx.step_id,
+                "text": "已核对并恢复中断前的方案草稿。将重新检查方案、假设和符号。",
+            })
         if reduced is None:
             reduced = self._direct_plans(proposals)
         problems = _plan_set_problems(reduced)
@@ -2202,13 +2222,17 @@ class ModelPlanningNode(LlmSkillNode):
             "references": references,
             **({"method_evidence": method_evidence} if method_evidence else {}),
         }
+        metrics = {"llm_attempts": llm_calls}
+        if restored:
+            metrics["resumed_planning_replies"] = restored
         if not self._require_confirmation:
             return NodeResult.succeeded(
-                outputs=outputs, metrics={"llm_attempts": llm_calls}, artifacts=tuple(reference_artifacts)
+                outputs=outputs, metrics=metrics, artifacts=tuple(reference_artifacts)
             )
         reason, meta = self._g1_review(reduced, proposals, failures)
         return NodeResult.needs_review(
-            reason=reason, outputs=outputs, review_meta=meta, artifacts=tuple(reference_artifacts)
+            reason=reason, outputs=outputs, review_meta=meta, artifacts=tuple(reference_artifacts),
+            metrics=metrics if restored else None,
         )
 
     # -- reference library (refs/ 第一步 + 文件化) -------------------------------------
@@ -2300,7 +2324,9 @@ class ModelPlanningNode(LlmSkillNode):
         variables: Mapping[str, str],
         *,
         briefs: Mapping[str, str],
-    ) -> tuple[list[dict[str, Any]], list[str], int]:
+        tool_use: bool,
+        basis: Mapping[str, Any] | None,
+    ) -> tuple[list[dict[str, Any]], list[str], int, int]:
         """三路视角并行提议（每路一个子代理），按视角顺序返回成功的提案。"""
         governor = (services.extras or {}).get("budget_governor")
         budgets: RunBudget = (
@@ -2312,7 +2338,6 @@ class ModelPlanningNode(LlmSkillNode):
         # 提议人自主检索（§10.3 切片二）三件齐才开：知识库端口在、模型端口支持
         # 会话、ToolBus 在（两边装配都注册了 knowledge_search / knowledge_read）；
         # 缺一件回到单次调用路径，行为与载荷逐字节不变（evals / 旧装配 / 无知识库）。
-        tool_use = knowledge_retrieval_enabled(ctx.inputs) and self._proposer_tool_use(services)
         toolset: tuple[str, ...] = PROPOSER_TOOL_NAMES if tool_use else ()
 
         def spawn_one(
@@ -2331,8 +2356,8 @@ class ModelPlanningNode(LlmSkillNode):
                             ctx, services, template, view, view_variables
                         )
                     else:
-                        parsed, attempts, error = complete_validated(
-                            services, template, view_variables
+                        parsed, attempts, error = _complete_checkpointed(
+                            services, template, view_variables, ctx=ctx, basis=basis, role=view.id,
                         )
                 except AgentError as exc:
                     # 预算硬停（E31x/E32x）是运行级事实，不是这一路的软失败：
@@ -2382,9 +2407,12 @@ class ModelPlanningNode(LlmSkillNode):
         proposals: list[dict[str, Any]] = []
         failures: list[str] = []
         llm_calls = 0
+        restored = 0
         for view, envelope, attempts, error, _agent_error in outcomes:
             llm_calls += attempts
             if envelope is not None and envelope.ok and envelope.output is not None:
+                if basis and attempts == 0:
+                    restored += 1
                 proposals.append({
                     "view": view.id,
                     "view_name": view.name,
@@ -2401,7 +2429,7 @@ class ModelPlanningNode(LlmSkillNode):
             if error:
                 detail += f"，{error}"
             failures.append(f"视角「{view.name}」未成功（{detail}）")
-        return proposals, failures, llm_calls
+        return proposals, failures, llm_calls, restored
 
     def _proposer_tool_use(self, services: NodeServices) -> bool:
         return (
@@ -2490,13 +2518,16 @@ class ModelPlanningNode(LlmSkillNode):
         variables: Mapping[str, str],
         proposals: Sequence[Mapping[str, Any]],
         failures: Sequence[str],
+        *,
+        ctx: NodeContext,
+        basis: Mapping[str, Any] | None,
     ) -> tuple[dict[str, Any] | None, int, str | None]:
         """一次归约调用：去重、定角色（主候选 / 基线 / 条件回退）、给推荐理由。"""
         template = self._registry.get(REDUCE_PROMPT_ID)
         payload: list[dict[str, Any]] = [dict(proposal) for proposal in proposals]
         for failure in failures:
             payload.append({"status": "failed", "note": failure})
-        return complete_validated(
+        return _complete_checkpointed(
             services,
             template,
             {
@@ -2505,6 +2536,7 @@ class ModelPlanningNode(LlmSkillNode):
                 "data_profile": variables["data_profile"],
                 "implementation_languages": variables["implementation_languages"],
             },
+            ctx=ctx, basis=basis, role="reduce",
         )
 
     def _formalize(
@@ -4160,6 +4192,26 @@ class DataPreparationNode(LlmSkillNode):
             "attachments_summary": summary,
         }
 
+    def _complete_validated(
+        self, template: PromptTemplate, variables: dict[str, Any], services: NodeServices,
+        ctx: NodeContext,
+    ) -> tuple[dict[str, Any] | None, int, str | None]:
+        # The engine has restaged and verified the source bytes, and run()
+        # has profiled them again. Never trust a matching preview alone.
+        basis = _staged_draft_basis(services)
+        if not basis:
+            return super()._complete_validated(template, variables, services, ctx)
+        result = _complete_checkpointed(
+            services, template, variables, ctx=ctx,
+            basis={**basis, "automatic": self._automatic_resolution},
+        )
+        if result[0] is not None and not result[1]:
+            _emit_progress(services, {
+                "kind": "agent_note", "step_id": ctx.step_id,
+                "text": "已核对原表并恢复中断前的数据准备方案。将重新执行清洗和独立审稿。",
+            })
+        return result
+
     def run(self, ctx: NodeContext, services: NodeServices) -> NodeResult:
         staging = (services.extras or {}).get("table_staging") or {}
         issues = staging.get("issues") or []
@@ -4206,6 +4258,8 @@ class DataPreparationNode(LlmSkillNode):
         if base.status != NodeResult.SUCCEEDED:
             return base
 
+        if base.metrics.get("llm_attempts") == 0 and ctx.restarting_after_interruption:
+            base = replace(base, metrics={**base.metrics, "resumed_preparation": True})
         outputs = dict(base.outputs)
         if measured_summary:
             # The next stage and the paper both cite this field. Keep measured size
@@ -7970,6 +8024,134 @@ def _task_review_guidance(ctx: NodeContext) -> str:
     return note
 
 
+def _assessment_hash(value: Any) -> str:
+    try:
+        encoded = json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    except (ValueError, TypeError, RecursionError):
+        return ""
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _staged_draft_basis(services: NodeServices) -> dict[str, Any]:
+    """Bind a draft to the current, complete input manifest, including sheet paths."""
+    extras = services.extras or {}
+    staging = extras.get("table_staging") or {}
+    sources = (extras.get("experiment_inputs") or {}).get("attachments")
+    if (not staging.get("paths") or staging.get("issues") or not isinstance(sources, list)
+            or not sources or not all(
+                isinstance(row, Mapping)
+                and all(isinstance(row.get(key), str) and row[key]
+                        for key in ("artifact_id", "name", "sha256"))
+                and re.fullmatch("[0-9a-f]{64}", row["sha256"])
+                for row in sources
+            )):
+        return {}
+    ids = [row["artifact_id"] for row in sources]
+    if ids != staging.get("staged_ids") or len(set(ids)) != len(ids):
+        return {}
+    return {"staging": staging, "attachments": sources}
+
+
+def _complete_checkpointed(
+    services: NodeServices, template: PromptTemplate, variables: dict[str, Any],
+    *, ctx: NodeContext | None, basis: Any, role: str = "",
+    extra_validator: Callable[[dict[str, Any]], list[str]] | None = None,
+    on_attempt: Callable[[], None] | None = None,
+) -> tuple[dict[str, Any] | None, int, str | None]:
+    """Re-validate one streamed draft on executor loss, never an entire stage.
+
+    The caller supplies the relevant evidence that is not in the prompt.
+    A restored table query still goes through the live table reader. All
+    independent checks and the final manuscript review must still run.
+    """
+    def fresh() -> tuple[dict[str, Any] | None, int, str | None]:
+        return complete_validated(
+            services, template, variables, extra_validator=extra_validator, on_attempt=on_attempt,
+        )
+
+    if ctx is None or not basis:
+        return fresh()
+    extras = services.extras or {}
+    if ctx.state == TaskState.DATA_PREPARATION and template.id == "data_preparation.default":
+        kind = "preparation_draft"
+    elif (ctx.state == TaskState.MODEL_PLANNING and role
+          and template.id in (PROPOSER_PROMPT_ID, REDUCE_PROMPT_ID)):
+        kind = "planning_reply"
+    elif ctx.state == TaskState.VALIDATING and template.id == "validating.default":
+        kind = "validation_draft"
+    elif ctx.state == TaskState.PAPER_WRITING and template.id in (
+        PAPER_FINALIZE_PROMPT, CALCULATION_FINALIZE_PROMPT, CHAPTER_REVIEW_PROMPT,
+    ):
+        kind = "paper_reply"
+    else:
+        return fresh()
+    read = extras.get(kind)
+    if (not callable(read) or ctx.iteration_feedback or extras.get("memo_user_notes")
+            or ctx.previous_lane_error or ctx.initial_check_criteria
+            or ctx.inputs.get("lane_id") or extras.get("device_experiment_journal")
+            or (kind == "paper_reply" and extras.get("paper_user_requirements"))
+            or (ctx.attempt != 1 and not ctx.restarting_after_interruption)
+            or "__repair_error" in variables or "__previous_output" in variables):
+        return fresh()
+
+    prompt_hash = hashlib.sha256(template.render(variables).encode()).hexdigest()
+    identity = _assessment_hash({
+        "version": 1, "project": ctx.project_id, "run": ctx.run_id,
+        "prompt_id": template.id, "prompt": prompt_hash, "template_version": template.version,
+        "schema": template.output_schema, "basis": basis, "inputs": ctx.inputs,
+        "decisions": ctx.review_decisions, "criteria": ctx.criterion_sources,
+        **({"role": role} if kind == "planning_reply" else {}),
+    })
+    if not identity:
+        return fresh()
+    if ctx.restarting_after_interruption:
+        try:
+            draft = (read(ctx, identity, prompt_hash, role) if kind == "planning_reply"
+                     else read(ctx, identity, prompt_hash))
+            if isinstance(draft, Mapping) and isinstance(draft.get("text"), str):
+                value = extract_json(draft["text"])
+                if (isinstance(value, dict) and draft.get("output_hash")
+                        and draft["output_hash"] == _assessment_hash(value)
+                        and not validate(value, template.output_schema)
+                        and (extra_validator is None or not extra_validator(value))):
+                    # Count a verified restoration separately from provider calls.
+                    # The input digest identifies the source without copying its text.
+                    _emit_progress(services, {
+                        "kind": "reply_restored", "step_id": ctx.step_id,
+                        "attempt": ctx.attempt, "prompt_id": template.id,
+                        "inputs_hash": identity, "source_kind": kind,
+                        **({"role": role} if kind == "planning_reply" else {}),
+                    })
+                    return value, 0, None
+        except AgentError:
+            raise
+        except Exception:
+            # Missing event data is a cache miss, never a successful check.
+            pass
+
+    # Some validators normalize quotes or strip an exact echo of supplied
+    # evidence. Bind the original JSON before applying the same rules twice.
+    digest = ""
+
+    def check(value: dict[str, Any]) -> list[str]:
+        nonlocal digest
+        digest = _assessment_hash(value)
+        return extra_validator(value) if extra_validator else []
+
+    result = complete_validated(
+        services, template, variables, extra_validator=check, on_attempt=on_attempt,
+    )
+    if result[0] is not None and result[1] == 1 and digest:
+        _emit_progress(services, {
+            "kind": kind, "step_id": ctx.step_id, "attempt": ctx.attempt,
+            "inputs_hash": identity, "output_hash": digest,
+            **({"prompt_id": template.id} if kind == "paper_reply" else {}),
+            **({"prompt_id": template.id, "prompt_hash": prompt_hash, "role": role}
+               if kind == "planning_reply" else {}),
+        })
+    return result
+
+
 class ValidationNode(LlmSkillNode):
     """验证 = LLM 判读（单轮）→ 稳健性检查沙盒复跑（子代理）→ G3 条件闸门。
 
@@ -8041,6 +8223,23 @@ class ValidationNode(LlmSkillNode):
             return "无（当前方案没有待检验或重点验证的假设，仍须核对实际计算和证据）"
         return assumption_material(focus)
 
+    def _complete_validated(
+        self, template: PromptTemplate, variables: dict[str, Any], services: NodeServices,
+        ctx: NodeContext,
+    ) -> tuple[dict[str, Any] | None, int, str | None]:
+        """Recover only the provisional interpretation. All measurements run again."""
+        experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
+        result = _complete_checkpointed(
+            services, template, variables, ctx=ctx,
+            basis={"automatic": self._automatic_resolution, "experiment": experiment},
+        )
+        if result[0] is not None and not result[1]:
+            _emit_progress(services, {
+                "kind": "agent_note", "step_id": ctx.step_id,
+                "text": "已恢复中断前的初评。将重新执行检验和独立审稿。",
+            })
+        return result
+
     @staticmethod
     def _focus_assumptions(ctx: NodeContext) -> list[dict[str, Any]]:
         """选定方案下须专门检验的假设（重点验证在前）；没有假设表 → 空表。"""
@@ -8058,6 +8257,8 @@ class ValidationNode(LlmSkillNode):
         if base.status != NodeResult.SUCCEEDED:
             return base
 
+        if base.metrics.get("llm_attempts") == 0 and ctx.restarting_after_interruption:
+            base = replace(base, metrics={**base.metrics, "resumed_assessment": True})
         judgement = dict(base.outputs)
         if _require_outputs(ctx, TaskState.MODEL_PLANNING).get("assumptions"):
             disambiguate_assumptions(judgement, self._focus_assumptions(ctx))
@@ -10724,6 +10925,13 @@ class PaperWritingNode(LlmSkillNode):
             finalize_vars["validation_summary"] += interpretation_note(record)
         finalize = None
         abstract_attempts = 0
+        resumed_abstract = False
+        # An identical digest alone cannot vouch for a changed chapter.
+        # Resume only after restoring the complete, contiguous manuscript.
+        abstract_basis = None
+        if (callable((services.extras or {}).get("paper_reply"))
+                and (ctx.attempt == 1 or (resume and len(resume["completed"]) == total))):
+            abstract_basis = _assessment_hash([inputs_hash, title, sections, digests, record])
         if (use_brief and record and intro_candidate and method and summary and len(sections) == 3
                 and [s["content"] for s in sections[:2]] == [intro_candidate[0], method[0]]
                 and sections[2]["content"].count(summary) == 1
@@ -10734,18 +10942,20 @@ class PaperWritingNode(LlmSkillNode):
             # Only the result sentence is fixed. Let the author frame it in
             # the context of the complete text, including the actual limits.
             goal = _user_goal(ctx)
-            prose, abstract_attempts, _ = complete_validated(
+            prose, abstract_attempts, _ = _complete_checkpointed(
                 services, self._registry.get(CALCULATION_FINALIZE_PROMPT),
                 {"title": title, "requirements": requirements,
                  "report": "\n\n".join(s["content"] for s in sections),
                  "result": observation, "validation": variables["validation_summary"],
                  "focus": interpretation + "\n摘要范围：" + abstract_scope(record)},
+                ctx=ctx, basis=abstract_basis,
                 extra_validator=lambda answer: short_abstract_problems(
                     short_abstract_candidate(answer, goal), record=record,
                 ),
             )
             attempts_total += abstract_attempts
             if prose:
+                resumed_abstract = abstract_attempts == 0
                 prose = short_abstract_candidate(prose, goal)
                 finalize = {
                     "abstract": (prose["purpose"].strip() + prose["method"].strip()
@@ -10755,6 +10965,12 @@ class PaperWritingNode(LlmSkillNode):
         abstract_used = finalize is not None
         if finalize is None:
             flagged: list[dict[str, Any]] = []
+
+            def new_abstract_attempt() -> None:
+                nonlocal attempts_total
+                attempts_total += 1
+
+            before_abstract = attempts_total
 
             def check_abstract_scope(answer: dict[str, Any]) -> list[str]:
                 if not results or not results.recalculation_only:
@@ -10773,16 +10989,18 @@ class PaperWritingNode(LlmSkillNode):
                 # A fallback editor can produce a valid draft with a factual
                 # problem. Retain that text for the final audit if the bounded
                 # repair also fails. Do not hide it behind a digest-only copy.
-                flagged.append(answer)
+                # Only a fresh model response can be a fallback draft. A
+                # stale checkpoint that fails today's rules is discarded.
+                if attempts_total > before_abstract:
+                    flagged.append(answer)
                 return ["请修正摘要中超出本轮计算依据的断言。" + problem]
 
-            finalize, attempts, error = complete_validated(
+            finalize, attempts, error = _complete_checkpointed(
                 services, self._registry.get(PAPER_FINALIZE_PROMPT), finalize_vars,
-                extra_validator=(
-                    check_abstract_scope if results and results.recalculation_only else None
-                ),
+                ctx=ctx, basis=abstract_basis, extra_validator=check_abstract_scope,
+                on_attempt=new_abstract_attempt,
             )
-            attempts_total += attempts
+            resumed_abstract = finalize is not None and not attempts
             if finalize is None and flagged:
                 finalize = flagged[0]
                 warnings.append("摘要修订未通过，保留初稿并交终审核对其证据范围。")
@@ -10850,7 +11068,13 @@ class PaperWritingNode(LlmSkillNode):
         if short_attempts:
             metrics_payload["short_result_attempts"] = short_attempts
             metrics_payload["short_result_used"] = short_used
-        if abstract_attempts:
+        if resumed_abstract:
+            metrics_payload["resumed_abstract"] = True
+            _emit_progress(services, {
+                "kind": "agent_note", "step_id": ctx.step_id,
+                "text": "已按恢复的正文核对摘要。继续执行终稿审计和整稿复核。",
+            })
+        if abstract_attempts or abstract_used:
             metrics_payload["short_abstract_attempts"] = abstract_attempts
             metrics_payload["short_abstract_used"] = abstract_used
         if source_section:
@@ -11966,7 +12190,7 @@ class PaperWritingNode(LlmSkillNode):
     def _review_chapter_tables(
         self, services, scopes, evidence, tables, sources, on_attempt, *,
         cache=None, descriptive=False, cleaning_counts=None, cleaning_groups=None,
-        experiment=None, validation=None, procedures=None,
+        experiment=None, validation=None, procedures=None, checkpoint_ctx=None,
     ):
         """Keep each first reading blind to the other chapters and to historical findings."""
         catalog = chapter_catalog(tables.tables, sources, experiment=experiment)
@@ -12049,6 +12273,8 @@ class PaperWritingNode(LlmSkillNode):
         template = self._registry.get(CHAPTER_REVIEW_PROMPT)
         cancelled = _run_cancelled(services)
         reusable_sources = tables.reusable_sources
+        if not reusable_sources or (evidence or {}).get("status") != "verified":
+            checkpoint_ctx = None
         basis = hashlib.sha256(json.dumps(
             [evidence, catalog, sources, descriptive, cleaning_groups, calculation,
              cleaning_counts, file_observations, check_totals, verified_method, raw_ranges,
@@ -12079,17 +12305,26 @@ class PaperWritingNode(LlmSkillNode):
             if cache is not None and reusable_sources and not part.group_quotes:
                 namespace = ("supported", context, part.scope["id"], part.scope["scope"])
                 supported = cache.setdefault(namespace, {})
+            turn = 0
             try:
                 while True:
                     if cancelled and cancelled():
                         issue = "任务取消，未完成本章核对"
                         break
                     first_scan = not part.receipts
-                    answer, _, issue = complete_validated(services, template, part.variables(),
-                                                          extra_validator=part.validate, on_attempt=on_attempt)
+                    turn += 1
+                    answer, calls, issue = _complete_checkpointed(
+                        services, template, part.variables(), ctx=checkpoint_ctx,
+                        basis=(key, turn) if not part._read_problems else None,
+                        extra_validator=part.validate, on_attempt=on_attempt,
+                    )
                     if answer is None:
                         issue = issue or "没有收到可核验的分章判定"
                         break
+                    if not calls:
+                        part.resumed_replies += 1
+                    # Even on resume, accept() performs the actual reads.
+                    # Changed windows invalidate the next prompt and reply.
                     if part.accept(answer):
                         break
                     if (first_scan and supported and not (cancelled and cancelled())
@@ -12315,6 +12550,7 @@ class PaperWritingNode(LlmSkillNode):
             chapters = self._review_chapter_tables(
                 services, body, evidence, tables, sources, record_attempt, cache=chapter_cache,
                 procedures=procedures,
+                checkpoint_ctx=ctx if previous_review is None and not current_findings and not edits else None,
                 experiment=ctx.prior_outputs.get(TaskState.EXPERIMENTING.value),
                 validation=ctx.prior_outputs.get(TaskState.VALIDATING.value),
                 descriptive=_descriptive_only(_user_goal(ctx)), cleaning_counts=cleaning_counts,
@@ -12356,6 +12592,9 @@ class PaperWritingNode(LlmSkillNode):
             "semantic_table_windows": sum(part.window_requests for part in reads),
             "semantic_table_reader_calls": sum(part.reader_calls for part in reads),
             "semantic_review_chapters_reused": sum(bool(record.get("reused")) for _, record in chapters),
+            "semantic_review_replies_resumed": sum(
+                part.resumed_replies for part, record in chapters if not record.get("reused")
+            ),
             "semantic_review_claims_reused": sum(
                 part.reused_claims for part, record in chapters if not record.get("reused")
             ),
@@ -12643,7 +12882,7 @@ class PaperWritingNode(LlmSkillNode):
         # Charge rejected candidates as well, without counting cached chapter reads twice.
         work_keys = ("semantic_review_calls", "semantic_table_windows", "semantic_table_reader_calls",
                      "semantic_table_reopened_windows", "semantic_table_prefetched_windows",
-                     "semantic_review_claims_reused")
+                     "semantic_review_claims_reused", "semantic_review_replies_resumed")
         work = {key: review.metrics.get(key, 0) for key in work_keys}
         history, accepted_edits = [], []
         corrected_anchors = set()

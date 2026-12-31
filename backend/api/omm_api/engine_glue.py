@@ -150,6 +150,12 @@ from .workbook_input import (
 )
 from .paper_pagination import PaperPaginator
 from .lane_checkpoints import LaneCheckpoints
+from .interrupted_replies import (
+    paper_reply_reader,
+    planning_reply_reader,
+    preparation_draft_reader,
+    validation_draft_reader,
+)
 from .stage_evidence import StageEvidenceReader
 from .workflow import NODE_COMPLETED, STAGE_LABELS, STAGES
 
@@ -1430,6 +1436,10 @@ def _llm_wiring_impl(
         "progress": _process_event,
         # 论文断点续写：重试时从事件日志重建已完成章节，跳过总编与已写章节
         "paper_resume": _paper_resume_reader(session, run.id),
+        "paper_reply": paper_reply_reader(session, run.id),
+        "preparation_draft": preparation_draft_reader(session, run.id),
+        "planning_reply": planning_reply_reader(session, run.id, control_lock),
+        "validation_draft": validation_draft_reader(session, run.id),
         # 沙箱计费与运行报告共用同一治理器（open_engine 里包装工具端口）
         "budget_governor": governor,
         # 清洗沙盒执行（H3 前置刀）：数据准备节点经监督者派发沙盒执行体；
