@@ -5,8 +5,9 @@ import csv
 import inspect
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from decimal import Decimal
 from fractions import Fraction
@@ -53,7 +54,7 @@ def _affirms_unmeasured_assumption(scope: str, key: str) -> bool:
     claim = re.compile(
         rf"(?:可(?:以)?确认|可证实|足以证明|已经证明|已确认){subject}成立"
         rf"|{subject}(?:已(?:经)?通过验证|已(?:经)?得到验证|确实成立"
-        rf"|在(?:实际|本次|当前)(?:计算|实验|样本|数据)中(?:仍|也|确实)?成立)"
+        rf"|在(?:(?:实际|本次|当前)(?:计算|实验|样本|数据|任务)|本任务)中(?:仍|也|确实)?成立)"
     )
     for clause in re.split(r"[。；，,;\n]", scope):
         if claim.search(clause) and not re.search(
@@ -482,6 +483,16 @@ def training_covers_test(text: str, feature: str) -> bool:
     return _covers(text, feature, "训练集", "测试集")
 
 
+def group_partition(text: str, group: str) -> bool:
+    """Only disjoint group identifiers, never row uniqueness or independence."""
+    subject = rf"{re.escape(group)}(?:分组|组别|编号|取值)?"
+    return any(re.fullmatch(
+        rf"(?:{left}[和与]{right}(?:中|的)?{subject}"
+        rf"|{left}(?:中|的)?{subject}[和与]{right})(?:互不重叠|不重叠|无交集|没有重叠)"
+        rf"|{left}(?:中|的)?{subject}不与{right}重叠", text,
+    ) for left, right in (("训练集", "测试集"), ("测试集", "训练集")))
+
+
 def _holdout_gap(spec: Mapping[str, Any], text: str) -> bool:
     """A correct whole-group holdout cannot establish completeness of collection."""
     group = re.escape(spec["fields"][0])
@@ -503,6 +514,22 @@ def identifier_subject(goal: str, column: str) -> str:
     return labels[0] if len(labels) == 1 else ""
 
 
+def time_domain_observation(spec: Mapping[str, Any], text: str) -> str:
+    """Resolve a single declared time field. The unit is not a precision constraint."""
+    unit = spec.get("time_unit")
+    suffix = rf"(?:[，,]单位(?:为|是|[：:]){re.escape(unit)})?" if unit else ""
+    for role, column in zip(("arrival", "service"), spec["fields"][1:], strict=True):
+        match = re.fullmatch(
+            rf"{re.escape(column)}(?:字段|列|的值)?(?:均|都)?(?:为|是)"
+            rf"(非负|正)(整数|实数|数){suffix}", text,
+        )
+        if match:
+            sign = "nonnegative" if match[1] == "非负" else "positive"
+            domain = "integer" if match[2] == "整数" else "number"
+            return f"{role}_{sign}_{domain}"
+    return ""
+
+
 def daily_subject(goal: str, column: str) -> str:
     """A count's meaning must come from the declared response, not from its values."""
     labels = re.findall(
@@ -510,6 +537,15 @@ def daily_subject(goal: str, column: str) -> str:
         r"([\u4e00-\u9fff]{1,10}数(?:量)?)(?=[，。；,\s]|$)", goal,
     )
     return labels[0] if len(labels) == 1 else ""
+
+
+def daily_partition_statement(spec: Mapping[str, Any], rows: int) -> str:
+    """Derive both counts from the bound table, never from the model's text."""
+    size = spec["size"]
+    if type(rows) is not int or rows < size + spec["window"]:
+        return ""
+    return (f"前{rows - size}天为历史，最后{size}天为测试，"
+            f"{spec['fields'][1]}逐日为有效数值。")
 
 
 def _review_rows(
@@ -537,6 +573,14 @@ def _review_rows(
     return sample if len(sample) <= 640 else ""
 
 
+def delivery_statement(rows: int, columns: Sequence[str]) -> str:
+    """Shared by the recorded experiment and consumers of its verification receipt."""
+    return (
+        f"交付表 results.csv 已核对 {rows} 行，核对列为 {', '.join(columns)}。"
+        "各列和汇总指标均已从原始记录独立复算。"
+    )
+
+
 @dataclass(frozen=True)
 class Calculation:
     method: Calculator
@@ -553,6 +597,10 @@ class Calculation:
     review_input: str = dataclass_field(default="", repr=False, compare=False)
     id_subject: str = ""
     response_subject: str = ""
+    input_rows: int = 0
+    time_counts: dict[str, dict[str, int]] = dataclass_field(default_factory=dict)
+    split_counts: dict[str, Any] = dataclass_field(default_factory=dict)
+    passenger_arrivals: bool = False
 
     def review_files(
         self, result: str, digest: str, reader: Callable[[str], str], *, paired: bool = True,
@@ -678,10 +726,7 @@ class Calculation:
                 f"只有 {grouped} 按 {self.spec['fields'][1]} 取相应的训练集多数类别。"
                 + prediction + "矩阵记录为 " + json.dumps(rows, ensure_ascii=False)
             )
-        return (
-            f"交付表 results.csv 已核对 {len(rows)} 行，核对列为 {', '.join(rows[0])}。"
-            f"各列和汇总指标均已从原始记录独立复算。{extra}{self.input_measurement}"
-        )
+        return delivery_statement(len(rows), list(rows[0])) + extra + self.input_measurement
 
     def instruction(self) -> str:
         names = ", ".join(self.spec["metrics"])
@@ -731,6 +776,22 @@ class Calculation:
                               else "输出表及指标与原表复算一致")
 
     def _observation(self, text: str) -> str:
+        if self.method == calc.fifo and self.passenger_arrivals:
+            claim = "".join(text.split()).removesuffix("。")
+            if re.fullmatch(r"同刻到达(?:的)?旅客(?:的)?分配规则无歧义", claim):
+                return "queue_order"
+            for kind, size in zip(
+                ("dispatch_first", "dispatch_second"), self.spec["servers"], strict=True,
+            ):
+                labels = [str(size), f"{size}个"]
+                if size in (1, 2):
+                    labels.append("单" if size == 1 else "双")
+                if any(claim == label + "服务台模拟中旅客分配规则明确且可执行" for label in labels):
+                    return kind
+        if self.method == calc.rolling and text and text == daily_partition_statement(
+            self.spec, self.input_rows,
+        ):
+            return "daily_partition"
         return self.input_observation(
             self.method, self.spec, self.filepath, text, id_subject=self.id_subject,
             response_subject=self.response_subject,
@@ -780,6 +841,26 @@ class Calculation:
             # identifiers. A textual ranking key has no such restriction.
             return "integer_ids"
         if method == calc.fifo:
+            # A source qualifier can follow the two fields. Strip it only
+            # when it names this original table, never a different file,
+            # subset or aggregate. Keep the entire predicate for matching.
+            source = rf"(?:原表|{filename})" if filename else "原表"
+            column = rf"(?:{re.escape(fields[1])}|{re.escape(fields[2])})(?:列|字段)?"
+            scoped = re.fullmatch(
+                rf"({column}(?:[和与、]{column})?)在{source}(?:中|内)"
+                r"((?:均|都|是|为|非负|不小于|大于等于).*)", text,
+            )
+            if scoped:
+                text = scoped[1] + scoped[2]
+            if kind := time_domain_observation(spec, text):
+                return kind
+            # The bound algorithm explicitly allows ties. "May repeat"
+            # does not claim that the original contains a particular tie.
+            if re.fullmatch(
+                rf"(?:{re.escape(fields[1])}|旅客到达时间)可能有重复[，,]但"
+                rf"{re.escape(fields[0])}(?:列|字段)?唯一", text,
+            ):
+                return "unique"
             # The row scan tests both durations against zero. It cannot
             # establish strict positivity, independence or integer precision.
             for left, right in ((fields[1], fields[2]), (fields[2], fields[1])):
@@ -803,6 +884,10 @@ class Calculation:
                 # Pair enumeration uses the integer key for both ordering
                 # and identity. It has no consecutive-number requirement.
                 return "integer_ids"
+            if spec.get("daily_traffic") and re.fullmatch(
+                rf"{observed}{fields[0]}(?:列|字段)?唯一标识(?:每个|各个|各)路段", text,
+            ):
+                return "integer_ids"
             numeric = r"(?:均|都)?(?:可|能够?)(?:正确)?解析为数值(?:类型)?"
             if re.fullmatch(
                 rf"{observed}(?:所有|全部)字段(?:{numeric}(?:且无缺失值?)?"
@@ -817,6 +902,12 @@ class Calculation:
             )
             if columns and set(re.split(r"[、，,和与]", columns["names"])) == set(fields[1:]):
                 return "numeric_measures"
+            positive = re.fullmatch(
+                rf"{observed}{subject}(?P<names>{_SCALAR}(?:[、，,和与]{_SCALAR}){{2}})"
+                r"(?:字段|列|三列|三个字段)?(?:均|都)(?:为|是)正数", text,
+            )
+            if positive and set(re.split(r"[、，,和与]", positive["names"])) == set(fields[1:]):
+                return "positive_fields"
             if spec.get("daily_traffic") and re.fullmatch(
                 rf"{observed}{subject}里程、(?:日)?车流量(?:、|和|与)车道数(?:均|都)(?:为|是)正数",
                 text,
@@ -831,6 +922,17 @@ class Calculation:
             ):
                 return "positive_capacity"
             budget = re.escape(spec["budget"])
+            if spec.get("daily_traffic"):
+                if re.fullmatch(
+                    rf"{observed}{subject}(?:车道数)?{fields[2]}(?:列|字段)?(?:均|都)?"
+                    r"(?:至少为|不小于|≥|>=)1", text,
+                ):
+                    return "capacity_floor"
+                if re.fullmatch(
+                    rf"{observed}(?:所有|全部)满足{fields[2]}(?:≥|>=)1且"
+                    rf"{fields[3]}(?:≤|<=){budget}(?:英里)?的路段(?:构成|作为)候选集", text,
+                ):
+                    return "candidate_pool"
             if re.fullmatch(
                 rf"{observed}存在(?:至少)?一(?:对|组)不同编号的?(?:路段|对象)"
                 rf"[，,]?(?:其)?总里程(?:不超过|≤|<=){budget}英里", text,
@@ -841,12 +943,19 @@ class Calculation:
             ):
                 return "feasible"
         if method == calc.weighted_ranks:
+            # These scans inspect both input columns independently. Their
+            # order in a premise does not change which score gets each weight.
+            left, right = map(re.escape, fields[1:])
             pair = (
-                rf"{observed}{fields[1]}(?:与|和|、){fields[2]}(?:两列|列|字段)?"
+                rf"{observed}(?:{left}[与和、]{right}|{right}[与和、]{left})(?:两列|列|字段)?"
                 r"(?:在(?:全体数据|原表|全样本)中)?"
             )
-            purpose = (r"[，,]?以(?:(?:保证|确保)(?:(?:全体|全样本)?极差)?标准化可(?:执行|行)"
-                       r"|支持极差标准化)")
+            # This suffix qualifies the denominator of min-max scaling only.
+            # It cannot establish the validity of the scores or their ranking.
+            purpose = (
+                r"[，,]?以(?:(?:保证|确保)(?:(?:全体|全样本)?极差)?标准化"
+                r"(?:可执行|可行|有效)|支持极差标准化)"
+            )
             if re.fullmatch(
                 pair + r"(?:均|都)为有效数值[，,]可(?:进行|执行)极差标准化(?:处理)?", text,
             ):
@@ -856,7 +965,10 @@ class Calculation:
                 r"|(?:均|都)?可解析为数值(?:类型)?)", text,
             ):
                 return "numeric_columns"
-            if re.fullmatch(pair + r"(?:均|都)?(?:为|是)非负整数", text):
+            if re.fullmatch(
+                pair + r"(?:均|都)?(?:(?:为|是)非负整数|非负且为整数)"
+                r"(?:且(?:无空白(?:单元格)?|非空))?", text,
+            ):
                 return "nonnegative_counts"
             if re.fullmatch(
                 pair + r"(?:的)?极差(?:均|都)?(?:非零|不为零|大于0)" + rf"(?:{purpose})?",
@@ -871,7 +983,15 @@ class Calculation:
                 return "scalable" if zero["purpose"] else "zero_columns"
         if method == calc.rolling:
             window = spec["window"]
-            purpose = rf"(?:[，,]?以(?:保证|支持|确保){window}日均值可?计算)?"
+            if text == f"测试期逐日均值预测与此前{window}天实测均值按交付精度一致":
+                return "mean_predictions"
+            if text == "测试期逐日昨日值预测与前一天实测值按交付精度一致":
+                return "lag_predictions"
+            purpose = (
+                rf"(?:[，,]?以(?:(?:保证|支持|确保){window}日均值(?:可?计算|计算有效)"
+                rf"|计算{window}日均值))?"
+            )
+            history = rf"(?:无缺失数据|数据完整|(?:每日|每天|逐日)均有{fields[1]}(?:字段)?记录)"
             count = re.fullmatch(
                 rf"{observed}{fields[1]}(?:列|字段)?(?:的值)?(?:均)?(?:为|是)非负整数"
                 r"(?:[，,]表示(?:当日|每日|当天)([\u4e00-\u9fff]{1,12}))?", text,
@@ -883,6 +1003,11 @@ class Calculation:
                 rf"{fields[1]}(?:列)?(?:逐日|每天)?(?:均)?(?:为有效数值|为数值且无缺失)", text,
             ):
                 return "daily_values"
+            if re.fullmatch(
+                rf"测试(?:集|期)(?:内|中)?日期(?:逐日)?连续且无重复[，,且]"
+                rf"{fields[1]}(?:列|字段)?(?:逐日|每天)?(?:均)?为有效数值", text,
+            ):
+                return "test_values"
             if re.fullmatch(
                 r"测试期(?:内)?(?:数据|日期)连续且无缺失(?:值)?"
                 r"(?:[，,]?(?:以)?(?:确保|保证)昨日值可获取)?", text,
@@ -898,7 +1023,7 @@ class Calculation:
                 rf"(?:[，,]?以计算{window}日均值)?", text,
             ) or re.fullmatch(
                 rf"(?:测试期(?:起始日)?|首个测试日)(?:之)?前"
-                rf"{window}天(?:内)?无缺失数据{purpose}", text,
+                rf"{window}天(?:内)?{history}{purpose}", text,
             ):
                 return "training_window"
             if re.fullmatch(
@@ -908,7 +1033,7 @@ class Calculation:
             ):
                 return "daily"
             if re.fullmatch(
-                rf"(?:各|每个)?测试日(?:之)?前{window}天(?:内)?(?:无缺失数据|数据完整){purpose}",
+                rf"(?:各|每个)?测试日(?:之)?前{window}天(?:内)?{history}{purpose}",
                 text,
             ):
                 return "prediction_history"
@@ -922,7 +1047,7 @@ class Calculation:
             if spec.get("match_roles"):
                 fields = rf"(?:{fields}|发球方(?:与|和|、)(?:该分)?胜方)"
             if spec.get("binary_feature"):
-                codes = r"(?:取值|为|取|只能取)(?:为)?1或2"
+                codes = r"(?:取值|为|取|只能取)(?:为)?1或2(?:的整数)?"
                 values = rf"{fields}(?:列|字段)?(?:均|都)?"
                 if re.fullmatch(rf"{re.escape(group)}非空[，,且]{values}{codes}", text):
                     return "binary_input"
@@ -934,11 +1059,12 @@ class Calculation:
                 )
                 if split:
                     return "binary_test" if split[1] == "测试集" else "binary_train"
-            if re.fullmatch(
-                rf"(?:训练集[和与]测试集|测试集[和与]训练集)(?:中|的)?{re.escape(group)}"
-                r"(?:分组|组别|编号|取值)?(?:互不重叠|不重叠|无交集|没有重叠)", text,
-            ):
+            if group_partition(text, group):
                 return "partition"
+            if spec.get("match_roles") and re.fullmatch(
+                rf"每场比赛的{re.escape(group)}(?:编号)?在(?:数据集|原表)中连续出现", text,
+            ):
+                return "group_blocks"
             for label, kind in (("训练集", "training"), ("测试集", "testing")):
                 if split_fields_complete(
                     text, feature, target, match_roles=bool(spec.get("match_roles")), subset=label,
@@ -989,7 +1115,16 @@ class Calculation:
                 # function names from the local registry, never from model text.
                 kinds = sorted(set(observed.values()) | set(support))
                 scans = {k: calc.OBSERVATIONS[k] for k in kinds}
-                for scan_fn in dict.fromkeys(scans.values()):
+                dependencies: dict[Callable[..., Any], tuple[Callable[..., Any], ...]] = {
+                    calc.observe_daily_partition: (
+                        calc.observe_daily_values, calc.comparison_differences,
+                    ),
+                    calc.observe_predictions: (calc.comparison_differences,),
+                    calc.observe_unique: (calc.comparison_differences,),
+                    calc.observe_queue_order: (calc.comparison_differences,),
+                }
+                helpers = [h for fn in scans.values() for h in dependencies.get(fn, ())]
+                for scan_fn in dict.fromkeys([*helpers, *scans.values()]):
                     functions += "\n\n" + inspect.getsource(scan_fn)
                 registry = ", ".join(f"{k!r}: {fn.__name__}" for k, fn in scans.items())
                 functions += "\n\nOBSERVATIONS = {" + registry + "}"
@@ -1022,6 +1157,13 @@ def _single_output(goal: str) -> bool:
                     r"还需|额外|另外|还要|另行|同时(?:给出|要求|分析)|置信区间|显著性|"
                     r"绘制|画图|可视化|消融|拟合|交叉验证|自定义|按照附件|按附件|不使用", goal,
                 ))
+
+
+SITE_CONSTRAINT = re.compile(
+    r"可增|扩建|可扩|拓宽|可施工|现实|现场|实地|施工|工程|可行性|实施|"
+    r"造价|成本|审批|路权|预留|用地|地形|实际(?:能|可|允许|条件|增加)|feasibility|construct",
+    re.I,
+)
 
 
 def planning_scope(goal: str, datasets: Any) -> str:
@@ -1077,6 +1219,8 @@ def planning_scope(goal: str, datasets: Any) -> str:
             f"{columns[1]} 逐日为有效数值’及"
             f"‘首个测试日前 {spec['window']} 天每天均有记录’。"
             "用测试日之前的实测值作一步预测，按题面比较误差。误差只能说明测试期表现。"
+            "计算方法写在步骤里。待核对的数值命题可写为"
+            f"‘测试期逐日均值预测与此前{spec['window']}天实测均值按交付精度一致’。"
             "若仅比较指定方法在给定数据上的误差，计算均值无需假设数据没有异常值。"
             "未定义离群判据时，将极端观测对均值的影响写入 risks，不宣称均值稳定。"
         )
@@ -1085,16 +1229,25 @@ def planning_scope(goal: str, datasets: Any) -> str:
             f"核对‘{columns[0]} 编号为整数且唯一’、‘{columns[2]} 均为正整数’和"
             f"‘存在一对不同编号的对象，总里程不超过 {spec['budget']} 英里’。"
             "‘所有字段均为数值且无缺失’只说明可解析，不能由此排除特殊编码。"
-            "以给定公式和固定输入穷举所有不同组合，核对可行性和并列规则。"
+            "单项里程超过上限时不可能入选。对保留的候选穷举所有不同组合，"
+            "逐对核对总里程和并列规则。"
             "本批数据的最优值不说明实际实施后的动态响应。"
         )
+        if spec.get("daily_traffic") and not SITE_CONSTRAINT.search(goal):
+            scope += (
+                f"将‘{columns[2]} 均为正整数’作为单独的可检验条件。"
+                "按题设增加车道是计算情景。现场能否扩建须另列风险，不能由正整数推断。"
+            )
     else:
         scope = (
             f"核对‘{columns[0]} 非空且唯一’。到达时刻与服务耗时应满足"
             f"‘{columns[1]} 和 {columns[2]} 均非负’。"
             "同刻可以有多条到达记录，排序规则不要求原表时间严格递增。"
             "各情形共用原始记录，按指定顺序和选台规则独立模拟。"
-            "模拟约定与现实中的队列行为应分开说明。"
+            "已给出同刻时的排序与选台规则，规则明确不代表存在同刻样本。"
+            "初始空闲和选台顺序是题设，执行是否正确将按每位旅客的选台和等待时间复算。"
+            "按给定序列逐人复算，不要求时间为整数。未规定异常阈值或现场对照时，"
+            "将异常值影响和对现实队列的拟合能力写入局限，不能宣称已测。"
         )
     return (
         "\n题面已指定完整计算规则。请区分以下三类信息：\n"
@@ -1226,8 +1379,46 @@ def _bounded_output(rows: list[dict[str, Any]], places: int) -> bool:
     return True
 
 
+def _resumed_evidence(
+    bound: Calculation, rows: list[dict[str, str]], scans: list[str], recorded: object,
+) -> Calculation:
+    """Reconstruct known historical formats from the raw input on resume only.
+
+    Never copy or trim any part of the supplied evidence. Even the older
+    wording must match the complete independently regenerated note.
+    """
+    if not isinstance(recorded, str) or not recorded or recorded == bound.evidence_note():
+        return bound
+    previous = list(scans)
+    variants = []
+    if bound.method == calc.rolling:
+        previous[1] = previous[1].removesuffix(
+            "仅判断原表首末日期间的连续性，不推断观测期外有无漏采。"
+        )
+        variants.append(previous)
+    elif bound.method == calc.pair_gain:
+        # Earlier reports checked string identity. Their successor added
+        # feasible-pair counts before switching to integer-key diagnostics.
+        name_row, = calc.check_observations(rows, bound.spec, {"id": "unique"})
+        previous[1] = _scan_note(name_row)
+        variants.append(previous)
+        short, marker, _ = previous[-1].partition("按原表里程排序并独立计数，")
+        if marker:
+            variants.append([*previous[:-1], short])
+    for lines in variants:
+        candidate = replace(bound, input_measurement="\n" + "\n".join(lines))
+        if candidate.evidence_note() == recorded:
+            return candidate
+    return bound
+
+
+def _scan_note(item: Mapping[str, Any]) -> str:
+    return f"原表扫描实测{item['name']}为 {item['value']}。{item['detail']}"
+
+
 def bind_calculation(
     goal: str, files: Sequence[str], uploads: Any, reader: Callable[[str], str],
+    *, recorded_evidence: object = None,
 ) -> Calculation | None:
     source = calculation_input(goal, files, uploads, reader)
     if not source:
@@ -1241,7 +1432,7 @@ def bind_calculation(
             spec = {**spec, "extended_precision": True}
         # The initial validation judgement runs before the independent sandbox.
         # Give it the observed counts, without predicting the later verdict.
-        measurement = "\n" + calc.measured_scope(rows, spec, reference)
+        measurement = [calc.measured_scope(rows, spec, reference)]
         scans: dict[Calculator, tuple[str, ...]] = {
             calc.majority: ("training", "seen", "binary") if spec.get("binary_feature")
                            else ("training", "seen"),
@@ -1252,27 +1443,57 @@ def bind_calculation(
         }
         requested = {kind: kind for kind in scans[method]}
         for item in calc.check_observations(rows, spec, requested):
-            measurement += f"\n原表扫描实测{item['name']}为 {item['value']}。{item['detail']}"
+            measurement.append(_scan_note(item))
         votes = None
         boundary: list[int] = []
+        time_counts = {}
+        split_counts: dict[str, Any] = {}
+        if method == calc.fifo:
+            # fifo has already rejected negative times. Count exact zeros
+            # separately from fractional values, even below reporting precision.
+            for column in spec["fields"][1:]:
+                values = [calc.number(row[column]) for row in rows]
+                time_counts[column] = {
+                    "zero": sum(v == 0 for v in values),
+                    "fractional": sum(v.denominator != 1 for v in values),
+                }
         if method == calc.majority:
             # Do not infer the constant prediction from a rounded accuracy.
             # In particular, the two test classes may have the same size.
-            group, _, target = spec["fields"]
-            held = set(sorted({row[group] for row in rows})[-spec["groups"]:])
+            group, feature, target = spec["fields"]
+            groups = sorted({row[group] for row in rows})
+            held = set(groups[-spec["groups"]:])
             labels = [row[target] for row in rows if row[group] not in held]
             votes = (labels.count("1"), labels.count("2"))
+            if spec.get("binary_feature"):
+                # Order by feature first, actual label second. Test labels are
+                # kept separate from the two training decisions at all times.
+                frequencies = Counter(
+                    (row[group] in held, row[feature], row[target]) for row in rows
+                )
+                split_counts["training_groups"] = len(groups) - len(held)
+                for scope, testing in (("training", False), ("testing", True)):
+                    split_counts[scope] = [
+                        frequencies[testing, x, y] for x in ("1", "2") for y in ("1", "2")
+                    ]
             if source.review_locations:
                 boundary = [len(labels) - 1, len(labels)]
-        return Calculation(
-            method, spec, source.path, source.digest, reference, source.places, measurement, votes,
+        bound = Calculation(
+            method, spec, source.path, source.digest, reference, source.places,
+            "\n" + "\n".join(measurement), votes,
             source.review_locations,
             _review_rows(source.path, list(rows[0]), rows, boundary),
             id_subject=identifier_subject(goal, spec["fields"][0]),
             response_subject=(
                 daily_subject(goal, spec["fields"][1]) if method == calc.rolling else ""
             ),
+            input_rows=len(rows), time_counts=time_counts, split_counts=split_counts,
+            passenger_arrivals=bool(method == calc.fifo and re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(spec['fields'][1])}\s*"
+                r"(?:为|是)[^。；，,]{0,12}旅客(?:的)?到达", goal,
+            )),
         )
+        return _resumed_evidence(bound, rows, measurement, recorded_evidence)
     except (*_INVALID, OSError):
         return None
 

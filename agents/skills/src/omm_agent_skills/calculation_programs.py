@@ -127,6 +127,8 @@ def classify(rows: list[dict[str, str]], config: dict[str, Any]) -> Experiment:
     return table, {a: Decimal(baseline) / n, b: Decimal(correct) / n, size: n}
 
 
+# Nonnegative lengths ensure an over-budget segment has no feasible partner.
+# Validate every row even after finding a feasible pair.
 def choose(rows: list[dict[str, str]], config: dict[str, Any]) -> Experiment:
     identifier, volume, capacity, distance = config["fields"]
     max_length = Decimal(config["budget"])
@@ -136,6 +138,8 @@ def choose(rows: list[dict[str, str]], config: dict[str, Any]) -> Experiment:
         flow, length = Decimal(row[volume]), Decimal(row[distance])
         if count <= 0 or min(flow, length) < 0:
             raise ValueError("容量必须为正，里程和流量不得为负")
+        if length > max_length:
+            continue
         options.append((int(row[identifier]), length, flow, count * (count + 1)))
     options.sort()
     winner = None
@@ -162,7 +166,7 @@ def choose(rows: list[dict[str, str]], config: dict[str, Any]) -> Experiment:
 
 def render_experiment(
     kind: str, spec: Mapping[str, Any], path: str, digest: str, places: int,
-    *, legacy_dates: bool = False,
+    *, legacy_dates: bool = False, legacy_pairs: bool = False,
 ) -> str:
     methods = {"fifo": simulate, "rolling": predict, "weighted_ranks": rank,
                "majority": classify, "pair_gain": choose}
@@ -171,6 +175,13 @@ def render_experiment(
         return ""
     try:
         functions = inspect.getsource(method)
+        if method is choose and legacy_pairs:
+            # Reconstruct only the known pre-screening version for provenance.
+            # Never strip or normalize the archived artifact being checked.
+            screening = "        if length > max_length:\n            continue\n"
+            if functions.count(screening) != 1:
+                return ""
+            functions = functions.replace(screening, "")
         if method is predict:
             if legacy_dates:
                 # Read-only provenance checks for archived Python 3.11+ experiments.

@@ -170,6 +170,16 @@ def majority(rows: list[dict[str, str]], spec: dict[str, Any]) -> Reference:
     return metrics, result, "actual"
 
 
+def rolling_interval(
+    first: date, last: date, size: int, start: date, stop: date, cutoff: date,
+) -> str:
+    return (
+        f"测试期从 {first} 到 {last}，共 {size} 天。"
+        f"首个预测窗口从 {start} 到 {stop}，"
+        f"末次预测只使用截至 {cutoff} 的实测历史。"
+    )
+
+
 def measured_scope(
     rows: list[dict[str, str]], spec: dict[str, Any], reference: Reference,
 ) -> str:
@@ -205,10 +215,9 @@ def measured_scope(
     if "window" in spec:
         days = sorted(calendar_day(r[fields[0]]) for r in rows)
         start = len(rows) - spec["size"]
-        return (
-            f"测试期从 {days[start]} 到 {days[-1]}，共 {spec['size']} 天。"
-            f"首个预测窗口从 {days[start - spec['window']]} 到 {days[start - 1]}，"
-            f"末次预测只使用截至 {days[-2]} 的实测历史。"
+        return rolling_interval(
+            days[start], days[-1], spec["size"], days[start - spec["window"]],
+            days[start - 1], days[-2],
         )
     if "servers" in spec:
         return "".join(
@@ -326,12 +335,15 @@ def observe_daily_values(
         raise ValueError("缺少测试日期或窗口定义")
     # A contiguous test slice alone does not prove that its first
     # prediction had access to the preceding observation.
-    required = spec["window"] if kind in ("training_window", "prediction_history") else 1
+    required = {"daily_values": 0, "test_values": 0, "test_lags": 1,
+                "training_window": spec["window"], "prediction_history": spec["window"]}[kind]
     gap = max(0, required - start)
     if kind == "daily_values":
         subset = ordered
-        gap = 0
         label = "原表"
+    elif kind == "test_values":
+        subset = ordered[start:]
+        label = f"测试期最后 {spec['size']} 天"
     elif kind == "test_lags":
         subset = ordered[max(0, start - 1):]
         label = f"测试期 {spec['size']} 天及首日前一天"
@@ -381,12 +393,42 @@ def observe_nonnegative(
     return count, name, detail
 
 
+def observe_time_domain(
+    rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
+    _comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    """Check one event field at original precision, before any time rounding."""
+    role, sign, domain = kind.split("_")
+    column = spec["fields"][{"arrival": 1, "service": 2}[role]]
+    values = [number(row[column]) for row in rows]
+    positive = sign == "positive"
+    integral = domain == "integer"
+    violations = sum(
+        value < 0 or (positive and value == 0) or (integral and value.denominator != 1)
+        for value in values
+    )
+    label = ("正" if positive else "非负") + ("整数" if integral else "数")
+    name = f"{column} 不符合{label}条件的记录数"
+    detail = (
+        f"原表 {len(rows)} 行，{column} 负值 {sum(v < 0 for v in values)} 个、"
+        f"零值 {sum(v == 0 for v in values)} 个、"
+        f"非整数 {sum(v.denominator != 1 for v in values)} 个。"
+        "按原值检查，同一行至多计一次。"
+    )
+    return violations, name, detail
+
+
 def observe_positive_capacity(
-    rows: list[dict[str, str]], spec: dict[str, Any], _kind: str,
+    rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
     _comparisons: list[dict[str, Any]] | None,
 ) -> tuple[int, str, str]:
     column = spec["fields"][2]
     capacities = [number(r[column]) for r in rows]
+    if kind == "capacity_floor":
+        return (
+            sum(v < 1 for v in capacities), f"{column} 小于 1 的记录数",
+            f"逐一核对原表 {len(rows)} 行，最小值为 {min(capacities)}。此项只核对下界。",
+        )
     count = sum(v <= 0 or v.denominator != 1 for v in capacities)
     name = f"{column} 不是正整数的记录数"
     detail = f"检查原表 {len(rows)} 行的分母，实测最小值为 {min(capacities)}。"
@@ -439,6 +481,36 @@ def observe_integer_ids(
         f"按非负整数编号检查原表 {len(rows)} 行，得到 {len(ids)} 个不同编号。"
         "编号最多 15 位且无前导零，重复从第二次起计。" + scope,
     )
+
+
+def observe_candidate_pool(
+    rows: list[dict[str, str]], spec: dict[str, Any], _kind: str,
+    _comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    """Check the proposed single-item screen against pairs of unfiltered rows."""
+    key, _, capacity, cost = spec["fields"]
+    limit = number(spec["budget"])
+    if not 2 <= len(rows) <= 500 or len({int(r[key]) for r in rows}) != len(rows):
+        raise ValueError("候选记录数或编号不符合要求")
+    lengths = [number(r[cost]) for r in rows]
+    lanes = [number(r[capacity]) for r in rows]
+    if min(lengths) < 0 or any(n <= 0 or n.denominator != 1 for n in lanes):
+        raise ValueError("单段筛选需要非负里程与正整数车道数")
+    pool = {i for i, (n, m) in enumerate(zip(lanes, lengths, strict=True)) if n >= 1 and m <= limit}
+    feasible = lost = 0
+    for i, j in combinations(range(len(rows)), 2):
+        if lengths[i] + lengths[j] <= limit:
+            feasible += 1
+            lost += int(i not in pool or j not in pool)
+    if not feasible:
+        raise ValueError("原表中没有可行组合")
+    detail = (
+        f"原表 {len(rows)} 段，按 {capacity}≥1 且 {cost}≤{spec['budget']} 英里"
+        f"得到 {len(pool)} 个单段候选，排除 {len(rows) - len(pool)} 段。"
+        f"未预筛时逐对检查，有 {feasible} 对符合总里程上限，其中 {lost} 对未被候选集覆盖。"
+        "单段满足条件不代表任意组合可行。"
+    )
+    return lost, "按单段条件预筛会遗漏的可行组合数", detail
 
 
 def observe_feasible(
@@ -499,6 +571,28 @@ def observe_partition(
     return len(shared | misplaced), f"整组划分中重叠或错分的 {group} 组数", detail
 
 
+def observe_group_blocks(
+    rows: list[dict[str, str]], spec: dict[str, Any], _kind: str,
+    _comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    """Check original adjacency without sorting or conflating it with a split."""
+    group = spec["fields"][0]
+    blocks: Counter[str] = Counter()
+    previous = None
+    for row in rows:
+        key = row[group]
+        if not key.strip():
+            raise ValueError("原始组号为空，无法判断组内记录是否相邻")
+        if key != previous:
+            blocks[key] += 1
+            previous = key
+    return (
+        sum(n > 1 for n in blocks.values()), f"原表中分段出现的 {group} 组数",
+        f"按原始行序扫描 {len(rows)} 行，{len(blocks)} 个不同组号对应 {sum(blocks.values())} 段。"
+        "相邻性仅描述文件排列，不代表训练集与测试集是否重叠。",
+    )
+
+
 def observe_split_fields(
     rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
     _comparisons: list[dict[str, Any]] | None,
@@ -523,6 +617,15 @@ def observe_split_fields(
               f"{feature} 和 {target}，空白计缺失。按 {group} 汇总，"
               f"含缺失的组数为 {affected}，两字段均有值的组数为 {len(ids) - affected}。"
               "仅限已提供的行，无法判断是否漏采。")
+    # Only enrich the independent receipt. The earlier measurement also
+    # forms part of the historical experiment's evidence digest.
+    if _comparisons is not None and spec.get("binary_feature") and all(
+        r[k] in ("1", "2") for r in selected for k in (feature, target)
+    ):
+        tally = Counter((row[feature], row[target]) for row in selected)
+        detail += f"按 {feature} 分组，{target} 取 1、2 的计数依次为" + "，".join(
+            f"{feature}={v} 时 {tally[v, '1']}、{tally[v, '2']}" for v in ("1", "2")
+        ) + "。计数不用于判定异常。"
     return count, name, detail
 
 
@@ -557,6 +660,98 @@ def observe_seen(
     return count, name, detail
 
 
+def comparison_differences(
+    comparisons: list[dict[str, Any]] | None, required: set[str],
+) -> int:
+    """Use the actual independent comparisons, never a reported score or run status."""
+    compared = [c for c in comparisons or [] if c["id"] in required]
+    if (len(compared) != len(required) or {c["id"] for c in compared} != required
+            or any(type(c["value"]) is not int or c["value"] < 0
+                   or c["passed"] is not (c["value"] == 0)
+                   or c["operator"] != "==" or type(c["threshold"]) is not int
+                   or c["threshold"] != 0 for c in compared)):
+        raise ValueError("缺少按原始记录独立复算的完整核对记录")
+    return sum(c["value"] for c in compared)
+
+
+def observe_queue_order(
+    rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
+    comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    """Verify unique ordering keys and real assignments, without inventing a tie."""
+    key, arrival, _ = spec["fields"]
+    times = [number(row[arrival]) for row in rows]
+    if not rows or any(not re.fullmatch(r"0|[1-9][0-9]{0,14}", row[key]) for row in rows):
+        raise ValueError("到达顺序缺少可比较的整数编号")
+    order = [(time, int(row[key])) for time, row in zip(times, rows, strict=True)]
+    duplicate = len(order) - len(set(order))
+    repeated = len(times) - len(set(times))
+    required = {"recalc_rows", "recalc_keys"}
+    settings = list(zip(spec["servers"], spec["metrics"], strict=True))
+    if kind != "queue_order":
+        # Each assumption names a concrete server count. Do not attribute
+        # a second scenario's discrepancies to the first or vice versa.
+        settings = [settings[{"dispatch_first": 0, "dispatch_second": 1}[kind]]]
+    for n, metric in settings:
+        required.update((f"recalc_column_server_{n}", "recalc_column_" + metric))
+    differences = comparison_differences(comparisons, required)
+    # The registered FIFO rule compares (arrival, integer identifier), then
+    # (free time, station number). Station numbers are unique by construction.
+    configurations = "、".join(str(n) for n, _ in settings)
+    detail = (
+        f"按原始精度比较 ({arrival}, {key})，{len(rows)} 行中排序键重复 {duplicate} 行。"
+        f"同刻到达的后续记录有 {repeated} 行。同刻按整数编号升序，"
+        "可用时刻并列时按不同台号升序。"
+        f"按 {configurations} 个服务台核对行数、编号、选台与逐人等待，复算差异共 {differences} 项。"
+        "仅核对规则在本表的执行，不证明现实排队行为。"
+    )
+    if not repeated:
+        detail += "原表没有同时到达的样本，未实测该情形。"
+    return duplicate + differences, "到达排序键冲突和选台、等待记录差异项合计", detail
+
+
+def observe_daily_partition(
+    rows: list[dict[str, str]], spec: dict[str, Any], _kind: str,
+    comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    start = len(rows) - spec["size"]
+    if start < spec["window"]:
+        raise ValueError("划分前可用历史不足")
+    count, _, detail = observe_daily_values(rows, spec, "daily_values", None)
+    different = comparison_differences(
+        comparisons, {"recalc_rows", "recalc_keys", "recalc_column_actual"},
+    )
+    detail += (
+        f"前 {start} 天作历史，最后 {spec['size']} 天作测试。"
+        f"交付表行数、测试日期键及实测列与复算结果共 {different} 项差异。"
+    )
+    return count + different, "原表逐日记录与测试期划分的差异项合计", detail
+
+
+def observe_predictions(
+    rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
+    comparisons: list[dict[str, Any]] | None,
+) -> tuple[int, str, str]:
+    size, window = spec["size"], spec["window"]
+    if size < 1 or window < 1 or len(rows) < size + window:
+        raise ValueError("测试日期或预测历史不足")
+    column, label = {
+        "mean_predictions": ("predicted_mean", f"此前 {window} 天的实测均值"),
+        "lag_predictions": ("predicted_last", "前一天的实测值"),
+    }[kind]
+    # rolling() rejects missing or duplicate dates. compare_results() matches
+    # the original keys even if the rows in the delivery have been reordered.
+    count = comparison_differences(
+        comparisons, {"recalc_rows", "recalc_keys", "recalc_column_" + column},
+    )
+    name = f"{column} 结果行数、日期键和逐日预测的差异项合计"
+    detail = (
+        f"按原表最后 {size} 天逐日核对 {column} 与{label}，按交付精度计差。"
+        "仅核对结果，不能据此证明程序未读取未来数据。"
+    )
+    return count, name, detail
+
+
 def observe_unique(
     rows: list[dict[str, str]], spec: dict[str, Any], kind: str,
     comparisons: list[dict[str, Any]] | None,
@@ -571,14 +766,9 @@ def observe_unique(
     if kind == "unique_scores":
         required = {"recalc_rows", "recalc_keys", "recalc_column_score_main",
                     "recalc_column_score_sensitivity", "recalc_metric_top_score"}
-        compared = [c for c in comparisons or [] if c["id"] in required]
-        if (not spec.get("weights") or len(compared) != len(required)
-                or {c["id"] for c in compared} != required
-                or any(type(c["value"]) is not int or c["value"] < 0
-                       or c["passed"] is not (c["value"] == 0)
-                       or c["operator"] != "==" or c["threshold"] != 0 for c in compared)):
+        if not spec.get("weights"):
             raise ValueError("缺少按原始记录复算的得分或编号核对记录")
-        different = sum(c["value"] for c in compared)
+        different = comparison_differences(comparisons, required)
         name = f"{column} 标识与两套得分复核的差异项合计"
         detail += (
             f"原表标识空白或重复 {count} 项。逐一按编号核对两套得分，"
@@ -741,12 +931,27 @@ OBSERVATIONS: dict[str, _Observer] = {
     "history": observe_history,
     "available_history": observe_available_history,
     "daily_values": observe_daily_values,
+    "daily_partition": observe_daily_partition,
+    "test_values": observe_daily_values,
     "daily_counts": observe_numeric_columns,
     "test_lags": observe_daily_values,
     "training_window": observe_daily_values,
     "prediction_history": observe_daily_values,
+    "mean_predictions": observe_predictions,
+    "lag_predictions": observe_predictions,
     "nonnegative": observe_nonnegative,
+    **{
+        f"{role}_{sign}_{domain}": observe_time_domain
+        for role in ("arrival", "service")
+        for sign in ("nonnegative", "positive")
+        for domain in ("integer", "number")
+    },
     "positive_capacity": observe_positive_capacity,
+    "capacity_floor": observe_positive_capacity,
+    "candidate_pool": observe_candidate_pool,
+    "queue_order": observe_queue_order,
+    "dispatch_first": observe_queue_order,
+    "dispatch_second": observe_queue_order,
     "positive_fields": observe_pair_fields,
     "numeric_fields": observe_pair_fields,
     "numeric_measures": observe_pair_fields,
@@ -755,6 +960,7 @@ OBSERVATIONS: dict[str, _Observer] = {
     "training": observe_split_fields,
     "testing": observe_split_fields,
     "partition": observe_partition,
+    "group_blocks": observe_group_blocks,
     "seen": observe_seen,
     "seen_in_test": observe_seen,
     "unique": observe_unique,

@@ -58,7 +58,7 @@ from .calculation_protocol import (
     planning_scope,
     review_problems,
 )
-from .calculation_receipts import calculation_binding, calculation_record
+from .calculation_receipts import calculation_binding, calculation_record, reconstructed_record
 from .paper_calculations import (
     INTRODUCTION_NOTATION, abstract_observation, abstract_scope, after_summary_note, aggregate_pair,
     calculation_prose_problem, calculation_summary_scope, chapter_calculation, input_section,
@@ -3996,6 +3996,7 @@ def _population_comparison(
 
 def _bound_calculation(
     ctx: NodeContext, services: NodeServices, files: Sequence[str],
+    *, recorded_evidence: object = None,
 ) -> Calculation | None:
     extras = services.extras or {}
     if (not services.tools or "experiment_study" in (ctx.inputs.get("params") or {})
@@ -4005,7 +4006,10 @@ def _bound_calculation(
     data = ctx.prior_outputs.get(TaskState.DATA_PREPARATION.value) or {}
     inputs = extras.get("experiment_inputs") or {}
     uploads = data.get("staged_attachments") or inputs.get("attachments")
-    return bind_calculation(_user_goal(ctx), files, uploads, _workspace_reader(ctx, services))
+    return bind_calculation(
+        _user_goal(ctx), files, uploads, _workspace_reader(ctx, services),
+        recorded_evidence=recorded_evidence,
+    )
 
 
 def _calculation_verifier(
@@ -4029,7 +4033,9 @@ def _calculation_verifier(
     result = (experiment.get("adopted_output_paths") or {}).get(ident)
     if not result or not isinstance(digest, str) or not isinstance(ident, str):
         return None
-    calculation = _bound_calculation(ctx, services, files)
+    calculation = _bound_calculation(
+        ctx, services, files, recorded_evidence=experiment.get("calculation_evidence"),
+    )
     if not calculation:
         return None
     statements = {item["id"]: str(item.get("text") or "") for item in focus}
@@ -4038,10 +4044,7 @@ def _calculation_verifier(
     if not source:
         return None
     recorded = experiment.get("calculation_record")
-    record = calculation_record(
-        calculation, metrics,
-        include_rank_counts=not isinstance(recorded, Mapping) or "rank_counts" in recorded,
-    )
+    record = reconstructed_record(calculation, metrics, recorded)
     binding = calculation_binding(record, ident, digest, calculation.evidence_note())
     if samples is not None and record == experiment.get("calculation_record"):
         sample = calculation.review_files(

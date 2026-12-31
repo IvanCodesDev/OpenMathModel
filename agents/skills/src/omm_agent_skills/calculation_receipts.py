@@ -7,13 +7,134 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from fractions import Fraction
 from typing import Any
 
 from omm_agent_core.validation import review_evidence_status
 
 from . import calculation_checks as calc
-from .calculation_protocol import Calculation, bind_calculation
+from .calculation_protocol import Calculation, bind_calculation, delivery_statement
+
+
+@dataclass(frozen=True)
+class TimeCounts:
+    """Descriptive counts for one nonnegative time column, before simulation."""
+
+    rows: int
+    zero: int
+    fractional: int
+
+    def describe(self, column: str) -> str:
+        return (
+            f"原表 {column} 共 {self.rows} 行，其中负值 0 行、零值 {self.zero} 行、"
+            f"正值 {self.rows - self.zero} 行。正值中含非零小数部分的有 {self.fractional} 行。"
+        )
+
+
+def time_measurements(record: Mapping[str, Any]) -> dict[str, TimeCounts]:
+    """Do not use a partial profile, or infer actual times from simulated waits."""
+    spec, rows = record.get("spec"), record.get("rows")
+    counts = record.get("time_counts")
+    if (record.get("method") != "fifo" or type(rows) is not int or not 1 <= rows <= 25_000
+            or not isinstance(spec, Mapping) or not isinstance(counts, Mapping)):
+        return {}
+    fields = spec.get("fields")
+    if (not isinstance(fields, list) or len(fields) != 3
+            or any(not isinstance(k, str) or not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,40}", k)
+                   for k in fields) or len(set(fields)) != 3 or set(counts) != set(fields[1:])):
+        return {}
+    result = {}
+    for column in fields[1:]:
+        pair = counts[column]
+        if (not isinstance(pair, Mapping) or set(pair) != {"zero", "fractional"}
+                or any(type(n) is not int or not 0 <= n <= rows for n in pair.values())
+                or pair["zero"] + pair["fractional"] > rows):
+            return {}
+        result[column] = TimeCounts(rows, pair["zero"], pair["fractional"])
+    return result
+
+
+@dataclass(frozen=True)
+class DailySpan:
+    """Inclusive test bounds. Each prediction uses strictly earlier observations."""
+
+    first: date
+    last: date
+    input_rows: int
+    window: int
+
+    @property
+    def size(self) -> int:
+        return (self.last - self.first).days + 1
+
+    @property
+    def history_start(self) -> date:
+        return self.first - timedelta(days=self.window)
+
+    def interval(self) -> str:
+        day = timedelta(days=1)
+        return calc.rolling_interval(
+            self.first, self.last, self.size, self.history_start, self.first - day, self.last - day,
+        )
+
+    def matches_scan(self, record: Mapping[str, Any], evidence: object) -> bool:
+        """Cross-check the structured bounds against the three raw-input scans."""
+        if not isinstance(evidence, str):
+            return False
+        fields = record["spec"].get("fields")
+        if (not isinstance(fields, list) or len(fields) != 2 or fields[0] == fields[1]
+                or not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z][\w]{0,40}", s, re.ASCII)
+                           for s in fields)):
+            return False
+        day, value = fields
+        lines = evidence.splitlines()
+        columns = [day, "actual", "predicted_last", "predicted_mean"]
+        if (len(lines) != 5 or record.get("columns") != columns
+                or lines[0] != delivery_statement(self.size, columns)
+                or lines[1] != self.interval()):
+            return False
+        return (
+            lines[2] == (
+                "原表扫描实测日期间隔不等于一天的相邻对数为 0。"
+                f"已按日期排序，核查 {self.input_rows} 行中相邻日期的间隔，含重复日期。"
+                "仅判断原表首末日期间的连续性，不推断观测期外有无漏采。"
+            )
+            and lines[3] == (
+                "原表扫描实测首个测试日之前所需窗口的缺少日期数为 0。"
+                f"首个测试日为 {self.first}，在它之前的 {self.window} 天中，"
+                f"有 {self.window} 个不同日期实际出现。只核对预测时已有的历史。"
+            )
+            and lines[4] == (
+                "原表扫描实测原表的记录缺口、异常日期间隔与无效数值合计为 0。"
+                f"按 {day} 排序，检查原表共 {self.input_rows} 行。"
+                "历史行数不足 0 行，日期间隔不为一天 0 处，"
+                f"{value} 缺失或非数值 0 行。未评价数值是否离群。"
+            )
+        )
+
+
+def daily_span(record: Mapping[str, Any]) -> DailySpan | None:
+    """Check range, cardinality and the availability of a full first window."""
+    raw = record.get("daily_span")
+    spec = record.get("spec")
+    if (record.get("method") != "rolling" or not isinstance(spec, Mapping)
+            or not isinstance(raw, Mapping) or set(raw) != {"first", "last", "input_rows"}
+            or type(record.get("rows")) is not int or type(spec.get("size")) is not int
+            or type(spec.get("window")) is not int or type(raw["input_rows"]) is not int
+            or not 0 < record["rows"] == spec["size"] < raw["input_rows"] <= 25_000
+            or not 0 < spec["window"] <= raw["input_rows"] - spec["size"]
+            or not all(isinstance(raw[k], str) for k in ("first", "last"))):
+        return None
+    try:
+        first, last = (calc.calendar_day(raw[k]) for k in ("first", "last"))
+    except ValueError:
+        return None
+    if (first.isoformat() != raw["first"] or last.isoformat() != raw["last"]
+            or (last - first).days + 1 != record["rows"]
+            or last.toordinal() < raw["input_rows"]):
+        return None
+    return DailySpan(first, last, raw["input_rows"], spec["window"])
 
 
 @dataclass(frozen=True)
@@ -72,11 +193,55 @@ def rank_agreement(record: Mapping[str, Any]) -> RankAgreement | None:
 
 
 @dataclass(frozen=True)
+class VotePartition:
+    """Rows of each table are feature values. Columns are observed outcomes."""
+
+    training: tuple[tuple[int, int], tuple[int, int]]
+    testing: tuple[tuple[int, int], tuple[int, int]]
+    groups: tuple[int, int]
+
+    @property
+    def predictions(self) -> tuple[int | None, ...]:
+        return tuple(None if a + b == 0 else (1 if a >= b else 2) for a, b in self.training)
+
+
+def _vote_partition(
+    detail: object, spec: Mapping[str, Any], votes: list[int], cells: list[int],
+) -> VotePartition | None:
+    """Rebuild every cell from training decisions and a separate held-out histogram."""
+    if (spec.get("binary_feature") is not True or not isinstance(detail, Mapping)
+            or set(detail) != {"training_groups", "training", "testing"}):
+        return None
+    x, y = detail["training"], detail["testing"]
+    train, test = detail["training_groups"], spec.get("groups")
+    if (not isinstance(x, list) or not isinstance(y, list) or len(x) != 4 or len(y) != 4
+            or any(type(n) is not int or not 0 <= n <= 25_000 for n in (*x, *y))
+            or type(train) is not int or type(test) is not int
+            or not 1 <= train <= sum(x) or not 1 <= test <= sum(y)
+            or [x[0] + x[2], x[1] + x[3]] != votes):
+        return None
+    result = VotePartition(
+        ((x[0], x[1]), (x[2], x[3])), ((y[0], y[1]), (y[2], y[3])), (train, test),
+    )
+    matrix = [0, 0, 0, 0]
+    for decision, (a, b) in zip(result.predictions, result.testing, strict=True):
+        if decision is None:
+            if a or b:
+                return None
+            continue
+        matrix[decision - 1] += a
+        matrix[decision + 1] += b
+    return result if matrix == cells else None
+
+
+@dataclass(frozen=True)
 class ClassificationCounts:
     """Test predictions and truth labels, pinned to the same calculation as the metrics."""
 
     baseline: int
     matrix: tuple[int, int, int, int]
+    training: tuple[int, int]
+    partition: VotePartition | None = None
 
     @property
     def actual(self) -> tuple[int, int]:
@@ -86,6 +251,23 @@ class ClassificationCounts:
     @property
     def correct(self) -> tuple[int, int]:
         return self.actual[self.baseline - 1], self.matrix[0] + self.matrix[3]
+
+    def describe(self, feature: str, target: str) -> str:
+        a, b = self.training
+        facts = [f"给定原表共 {a + b + sum(self.matrix)} 行。训练集 {a + b} 行，"
+                 f"{target}=1、2 分别为 {a}、{b} 行，全局基线预测 {self.baseline}。"]
+        if part := self.partition:
+            facts.append(f"训练集 {part.groups[0]} 组，测试集 {part.groups[1]} 组。")
+            for i, (pair, pred, held) in enumerate(zip(
+                part.training, part.predictions, part.testing, strict=True,
+            ), 1):
+                if pred is not None:
+                    facts.append(f"{feature}={i} 时，训练集两类票数为 {pair[0]}、{pair[1]}，"
+                                 f"预测 {pred}，测试集两类实测数为 {held[0]}、{held[1]}。")
+        facts.append(f"基线和按 {feature} 计票分别命中 {self.correct[0]}、{self.correct[1]} 行，"
+                     f"分母均为 {sum(self.matrix)}。计票只用训练行。"
+                     "频数描述限于提供的记录，不能确认原表之外是否漏采或观测是否异常。")
+        return "".join(facts)
 
 
 def classification_counts(record: Mapping[str, Any]) -> ClassificationCounts | None:
@@ -111,7 +293,14 @@ def classification_counts(record: Mapping[str, Any]) -> ClassificationCounts | N
             or metrics["n_test"] != sum(cells)):
         return None
     a, b, c, d = cells
-    counts = ClassificationCounts(1 if votes[0] >= votes[1] else 2, (a, b, c, d))
+    part = None
+    if "split_counts" in record:
+        part = _vote_partition(record["split_counts"], spec, votes, cells)
+        if not part:
+            return None
+    counts = ClassificationCounts(
+        1 if votes[0] >= votes[1] else 2, (a, b, c, d), (votes[0], votes[1]), part,
+    )
     for name, hits in zip(keys[:2], counts.correct, strict=True):
         value = metrics[name]
         if (type(value) not in (int, float) or not 0 <= value <= 1
@@ -123,6 +312,8 @@ def classification_counts(record: Mapping[str, Any]) -> ClassificationCounts | N
 
 def calculation_record(
     calculation: Calculation, metrics: Mapping[str, Any], *, include_rank_counts: bool = True,
+    include_time_counts: bool = True, include_split_counts: bool = True,
+    include_daily_span: bool = True,
 ) -> dict[str, Any]:
     """The experiment node can issue this only for the executed registered script."""
     _, rows, _ = calculation.reference
@@ -131,6 +322,7 @@ def calculation_record(
     selected = []
     counts = {}
     ranking = {}
+    span = {}
     key = calculation.spec["fields"][0]
     if calculation.method.__name__ == "weighted_ranks":
         selected = [r[key] for r in rows if r["rank_main"] == 1]
@@ -144,6 +336,14 @@ def calculation_record(
             }
     elif calculation.method.__name__ == "pair_gain":
         selected = [rows[0][key + suffix] for suffix in ("1", "2")]
+    elif calculation.method == calc.rolling and include_daily_span:
+        # The registered calculator has already sorted and checked each
+        # calendar day. Preserve observed endpoints, including leap days.
+        span = {
+            "first": calc.calendar_day(rows[0][key]).isoformat(),
+            "last": calc.calendar_day(rows[-1][key]).isoformat(),
+            "input_rows": calculation.input_rows,
+        }
     elif calculation.method.__name__ == "majority" and calculation.training_votes:
         counts = {"training": list(calculation.training_votes),
                   "matrix": [r[k] for r in rows for k in ("pred_1", "pred_2")]}
@@ -157,8 +357,30 @@ def calculation_record(
         "rows": len(rows),
         **({"selected_ids": selected} if selected else {}),
         **({"class_counts": counts} if counts else {}),
+        **({"split_counts": {
+            "training_groups": calculation.split_counts["training_groups"],
+            "training": list(calculation.split_counts["training"]),
+            "testing": list(calculation.split_counts["testing"]),
+        }} if include_split_counts and calculation.split_counts else {}),
         **({"rank_counts": ranking} if ranking else {}),
+        **({"daily_span": span} if span else {}),
+        **({"time_counts": {k: dict(v) for k, v in calculation.time_counts.items()}}
+           if include_time_counts and calculation.time_counts else {}),
     }
+
+
+def reconstructed_record(
+    calculation: Calculation, metrics: Mapping[str, Any], previous: object,
+) -> dict[str, Any]:
+    """Recreate the historical field set, deriving all values from the input."""
+    def enabled(key: str) -> bool:
+        return not isinstance(previous, Mapping) or key in previous
+
+    return calculation_record(
+        calculation, metrics, include_rank_counts=enabled("rank_counts"),
+        include_time_counts=enabled("time_counts"), include_split_counts=enabled("split_counts"),
+        include_daily_span=enabled("daily_span"),
+    )
 
 
 def reviewed_rerun(stage: Mapping[str, Any]) -> bool:
@@ -209,6 +431,10 @@ def _valid_record(record: dict[str, Any]) -> bool:
     key = fields[0]
     selected = record.get("selected_ids")
     if method not in ("weighted_ranks", "pair_gain") and "selected_ids" in record:
+        return False
+    if "time_counts" in record and not time_measurements(record):
+        return False
+    if "daily_span" in record and not daily_span(record):
         return False
     if method == "rolling":
         if (type(spec.get("size")) is not int or rows != spec["size"]
@@ -305,7 +531,8 @@ def checked_calculation(
     paths = experiment.get("adopted_output_paths")
     if (not isinstance(record, dict) or not _valid_record(record)
             or not isinstance(output, Mapping) or len(output) != 1
-            or not isinstance(evidence, str) or not evidence.strip()
+            or not isinstance(evidence, str)
+            or not evidence.startswith(delivery_statement(record["rows"], record["columns"]))
             or not isinstance(inputs, Mapping) or not isinstance(paths, Mapping)
             or experiment.get("implementation_method") != "registered_calculation"
             or report.get("verification_method") != "raw_table_recalculation"
@@ -315,6 +542,10 @@ def checked_calculation(
             or report.get("execution_issue") or report.get("criterion_issue")
             or not reviewed_rerun(experiment) or not reviewed_rerun(report)):
         return None
+    if "daily_span" in record:
+        span = daily_span(record)
+        if not span or not span.matches_scan(record, evidence):
+            return None
     ident, digest = next(iter(output.items()))
     pins = inputs.get("attachments")
     if (not isinstance(ident, str) or not ident or not isinstance(digest, str)
@@ -357,7 +588,8 @@ def checked_calculation(
     expected.update("recalc_column_" + k for k in columns)
     if (len(ids) != len(rows) or not expected <= ids
             or not _check_links(report, expected, record["method"])
-            or ("class_counts" in record and not classification_counts(record))
+            or (("class_counts" in record or "split_counts" in record)
+                and not classification_counts(record))
             or ("rank_counts" in record and not rank_agreement(record))):
         return None
     return {**record, "artifact_id": ident, "sha256": digest}
@@ -402,14 +634,14 @@ def replay_registered_checks(
     uploads = experiment["replay_inputs"]["attachments"]
     filename = "data/" + str(uploads[0].get("name") or "")
     text = original.decode("utf-8-sig")
-    bound = bind_calculation(goal, [filename], uploads, lambda _: text)
+    evidence = experiment.get("calculation_evidence")
+    bound = bind_calculation(
+        goal, [filename], uploads, lambda _: text, recorded_evidence=evidence,
+    )
     metrics = experiment["metrics"]
-    # A legacy receipt did not bind positional counts. Reproduce the original
-    # fields only, never backfill the numbers into a previous manuscript.
-    if (not bound or set(bound.spec["metrics"]) != set(metrics)
-            or calculation_record(
-                bound, metrics, include_rank_counts="rank_counts" in record,
-            ) != experiment["calculation_record"]):
+    if (not bound or bound.evidence_note() != evidence
+            or set(bound.spec["metrics"]) != set(metrics)
+            or reconstructed_record(bound, metrics, record) != experiment["calculation_record"]):
         raise ValueError("The recorded calculation does not match the task and source")
 
     if (not isinstance(focus, (list, tuple))
