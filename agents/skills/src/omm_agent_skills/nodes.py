@@ -110,7 +110,7 @@ from .criteria import (
     CriterionLedger, check_criteria, copied_observations, independent_check_problem,
     field_scan_outcome, literal_check_problem, python_criteria, verdict_mismatch,
 )
-from .criterion_sources import historical_criterion_material
+from .criterion_sources import compact_criterion_scripts, historical_criterion_material
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -263,6 +263,7 @@ from .review_reads import (
     SCRIPT_CARD_CHARS, cleaning_review_ready, compact_check_echo, script_copy_note,
     verifier_card_limit, visible_script_sources,
 )
+from .review_sources import registered_review_inputs
 from .review_panel import (
     deletion_above_threshold,
     merge_verdicts,
@@ -3213,6 +3214,7 @@ class _SandboxCapture:
         self.verified_preparation = False
         self.calculation_note = ""
         self.review_file_sample = ""
+        self.review_registration: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None
         # None before staging, an empty string when writing this wave failed.
         self.review_script_path: str | None = None
         self.verification: dict[str, list[str]] | None = None
@@ -5328,6 +5330,7 @@ def _spawn_reviewer(
         system_prompt = compact_check_echo(
             system_prompt, variables, capture.stdout, capture.metrics,
         )
+        system_prompt = compact_criterion_scripts(system_prompt, variables)
     lossless = (
         not specialist and prompt_id == CLEANING_REVIEW_PROMPT_ID
         and capture.verified_preparation
@@ -5357,6 +5360,8 @@ def _spawn_reviewer(
             + ("" if capture.calculation_note in system_prompt else capture.calculation_note)
         )
 
+    original_experiment = ctx.prior_outputs.get(TaskState.EXPERIMENTING.value) or {}
+    review_inputs = None
     if specialist:
         label += ":" + specialist
         goal = ROLES[specialist]
@@ -5386,9 +5391,15 @@ def _spawn_reviewer(
             script_copy_note(files, variables, system_prompt, read_step)
             if "ws_read" in toolset and tool_rounds > 0 else ""
         )
+        if capture.review_registration and toolset == REVIEWER_TOOL_NAMES:
+            review_inputs = registered_review_inputs(
+                *capture.review_registration, variables, rerun,
+                experiment=original_experiment if paired else None,
+            )
         brief = calculation_review_brief(
             toolset, spec.focus + calculation_guidance, copies,
             paired=paired, max_tool_rounds=tool_rounds,
+            trace_inputs=review_inputs is not None,
         )
     else:
         brief = reviewer_tool_brief(toolset, spec.focus, max_tool_rounds=tool_rounds)
@@ -5406,6 +5417,9 @@ def _spawn_reviewer(
         contradictions[:] = review_problems(
             value, capture.metrics, verification=spec.progress_kind == "robustness_review",
         )
+        if (review_inputs and value["verdict"] == "accept"
+                and (issue := review_inputs.reading_error(value["summary"]))):
+            contradictions.append(issue)
         if spec.progress_kind == "robustness_review":
             if disputed_checks and value.get("verdict") == "accept":
                 cited = set(re.findall(r"\bobserved_\d+\b", value["summary"], re.ASCII))
@@ -6818,6 +6832,10 @@ class ExperimentExecutionNode(LlmSkillNode):
                     calculation.review_note() + matching_input_note(replay_inputs)
                     + calculation.input_measurement
                 )
+                if program and capture.code == program:
+                    capture.review_registration = (
+                        calculation_record(calculation, capture.metrics), replay_inputs,
+                    )
             return report, capture, final_answer
 
         memo = None
@@ -8572,6 +8590,12 @@ class ValidationNode(LlmSkillNode):
                 )
                 if initial_source and capture.code.strip() == initial_source.strip():
                     capture.review_file_sample = "".join(review_samples)
+                    # Only the current, regenerated verifier can identify config.raw.
+                    # Repairs and archived snippets still get ordinary inspection.
+                    if review_samples and capture.code == initial_source:
+                        capture.review_registration = (
+                            experiment["calculation_record"], experiment.get("replay_inputs") or {},
+                        )
                     capture.calculation_note = (
                         "复核脚本从原表独立重算。先检查上传和结果文件摘要，再逐项核对。"
                         "配置中的指标是待核对的实验报告值，预期值必须由原始数据计算。"

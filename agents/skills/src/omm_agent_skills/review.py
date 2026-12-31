@@ -174,34 +174,61 @@ def cleaning_review_brief(focus: str, max_tool_rounds: int | float) -> str:
 
 def calculation_review_brief(
     tools: Sequence[str], focus: str, copies: str, *, paired: bool, max_tool_rounds: int | float,
+    trace_inputs: bool = False,
 ) -> str:
     """Ask for an independent decision on a complete, already populated review card.
 
     Present optional reads before the actual assignment. A generic tool example
     at the end of this message tended to start an unrelated directory crawl.
     """
+    trace_inputs = trace_inputs and tuple(tools) == REVIEWER_TOOL_NAMES
     optional = ""
     if tools and max_tool_rounds > 0:
-        optional = (
-            "仅供补证时参考。只有具体疑点无法从材料中判断时才补充读取，"
-            "先说明缺少的证据和位置。已列出的文件无需重新遍历。\n"
-            + tool_protocol_note(tools, final_hint="按下方要求提交审稿结论")
-        )
+        if trace_inputs:
+            optional = (
+                "工具调用协议仅用于补证。若有缺口，先简述要查的证据，再单独输出 JSON。"
+                "tool 可选 ws_read 或 ws_list，arguments 为参数对象。读取需 path，可指定 offset、limit，"
+                "列目录可指定 prefix。"
+            )
+        else:
+            optional = (
+                "仅供补证时参考。只有具体疑点无法从材料中判断时才补充读取，"
+                "先说明缺少的证据和位置。已列出的文件无需重新遍历。\n"
+                + tool_protocol_note(tools, final_hint="按下方要求提交审稿结论")
+            )
         if math.isfinite(max_tool_rounds):
             optional += f"补证至多 {max_tool_rounds} 次。"
         optional += "\n\n"
     code = "两份完整脚本、逐项检查" if paired else "完整实验脚本、实测指标"
     keys = "verdict、summary、findings" + ("、reportable_checks" if paired else "")
+    trace = "沿代码核对输入路径、计算逻辑、输出和判据。"
+    evidence = ""
+    if trace_inputs:
+        trace = (
+            "核对实验代码的 config.path 与 Path 读取，写清实际读取路径。"
+            "上传原表与清洗表即使字节相同，也不能混写读取路径。"
+        )
+        if paired:
+            trace += (
+                "另沿复核代码的 config.raw 和 config.output 定位两个输入。"
+                "逐项代入一个差异数不为零的反例，看 passed 是否真的会变为 false。"
+            )
+        else:
+            trace += "沿循环与条件逐步查一条边界记录，检查是否用了当前真实值、留出集或不合条件的记录。"
+        evidence = (
+            "在 summary 分开写明各脚本实读路径、决定结果的代码条件和实测依据。"
+            "脚本原文与结论有矛盾时引用具体语句，切勿照抄生成者的自述。"
+        )
     return (
         optional
         + "请独立评审。本轮核查材料已有文件目录、" + code
         + "、原表与交付表的抽样、复跑记录。" + copies + "\n"
         + focus + "\n"
-        "沿代码核对输入路径、计算逻辑、输出和判据。逐项核对假设与实测证据，"
+        + trace + "逐项核对假设与实测证据，"
         "不能由抽样相符推断整表无误。明确哪些结论没有验证。"
         "关键证据不足、影响结论可信度或违反关键约束时，必须 reject 并说明具体 blocker 或 major。\n"
         "请给出本轮判定。证据足以判断时直接提交审稿 JSON，"
-        "只含 " + keys + "。summary 写明据以判断的代码和实测记录。"
+        "只含 " + keys + "。summary 写明据以判断的代码和实测记录。" + evidence
     )
 
 
@@ -347,7 +374,9 @@ def rerun_material(rerun: Mapping[str, Any]) -> str:
         lines = ["已执行复跑，但缺少首跑采用表的对应回执。"]
         lines.extend(f"- {line}" for line in diff)
     elif rerun.get("comparison_status") == "execution_failed" or str(rerun.get("reason") or "").startswith("复跑失败"):
-        lines = ["复跑脚本执行失败，未完成指标比较：", "- " + str(rerun.get("reason") or "无原因说明")]
+        lines = [
+            "复跑脚本执行失败，未完成指标比较：", "- " + str(rerun.get("reason") or "无原因说明"),
+        ]
     else:
         lines = ["已复跑一次，但结果**与首跑不一致**（可复现性存疑）："]
         if rerun.get("reason"):
@@ -464,7 +493,10 @@ def review_feedback(
 
 def _unresolved_review_text(review: Mapping[str, Any], count: int, subject: str = "") -> str:
     if prior := review.get("findings_round"):
-        return f"{subject}修复稿未经独立审稿，第 {prior} 轮的意见仍待核实，当前记录 {count} 条阻断性意见"
+        return (
+            f"{subject}修复稿未经独立审稿，第 {prior} 轮的意见仍待核实，"
+            f"当前记录 {count} 条阻断性意见"
+        )
     source = "独立审稿" if review.get("executed") else "静态检查"
     if not review.get("executed") and any(item.get("id") == "device_rerun" for item in blocking_findings(review)):
         source = "设备复算"
